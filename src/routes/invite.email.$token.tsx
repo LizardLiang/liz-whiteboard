@@ -5,8 +5,14 @@
 // carries the return path). Landing here never joins the project; only the
 // explicit Accept click does.
 
-import { createFileRoute, redirect, useRouter } from '@tanstack/react-router'
+import {
+  Link,
+  createFileRoute,
+  redirect,
+  useRouter,
+} from '@tanstack/react-router'
 import { useMutation, useQuery } from '@tanstack/react-query'
+import { useEffect, useRef } from 'react'
 import { toast } from 'sonner'
 import {
   acceptEmailInvite,
@@ -70,6 +76,19 @@ export function EmailInvitePage() {
     },
   })
 
+  // An owner or member whose role already covers the invite needs no grant.
+  // Accepting only consumes the invite, so it leaves the pending list. The
+  // message shows whether or not that call succeeds.
+  const alreadyHasAccess =
+    !!preview && 'valid' in preview && preview.valid && preview.alreadyHasAccess
+  const consumed = useRef(false)
+  useEffect(() => {
+    if (alreadyHasAccess && !consumed.current) {
+      consumed.current = true
+      void acceptEmailInvite({ data: { token } }).catch(() => undefined)
+    }
+  }, [alreadyHasAccess, token])
+
   if (isLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center">
@@ -86,6 +105,24 @@ export function EmailInvitePage() {
     return (
       <div className="container mx-auto px-4 py-8">
         <InviteInvalid reason={reason} />
+      </div>
+    )
+  }
+
+  if (preview.alreadyHasAccess) {
+    return (
+      <div className="flex min-h-screen items-center justify-center px-4">
+        <div className="w-full max-w-sm text-center">
+          <h1 className="text-2xl font-bold">{t('invite.alreadyHasAccess')}</h1>
+          <p className="mt-2 font-semibold">{preview.projectName}</p>
+          <Link
+            to="/project/$projectId"
+            params={{ projectId: preview.projectId }}
+            className="mt-6 inline-block text-sm text-primary underline underline-offset-4"
+          >
+            {t('invite.openProject')}
+          </Link>
+        </div>
       </div>
     )
   }

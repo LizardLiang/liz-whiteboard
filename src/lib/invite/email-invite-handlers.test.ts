@@ -16,6 +16,7 @@ import { findEffectiveRole, upsertProjectMember } from '@/data/permission'
 import { createEmailInvite } from '@/data/project-email-invite'
 import { deleteProject } from '@/data/project'
 import { db } from '@/db'
+import { hashOpaqueToken } from '@/lib/auth/opaque-token'
 import { makeProject, makeUser, resetDb } from '@/test/db-helpers'
 
 const sendEmail = vi.hoisted(() => vi.fn())
@@ -589,7 +590,9 @@ describe('an in-flight or failed send', () => {
     settle(false)
     await new Promise((r) => setTimeout(r, 0))
     const revoked = db
-      .prepare('SELECT "revokedAt" AS r FROM "ProjectEmailInvite" WHERE "id" = ?')
+      .prepare(
+        'SELECT "revokedAt" AS r FROM "ProjectEmailInvite" WHERE "id" = ?',
+      )
       .get(oldId) as { r: number | null }
     expect(revoked.r).not.toBeNull()
     expect(pendingCount()).toBe(0)
@@ -677,7 +680,7 @@ describe('accept', () => {
     ).toMatchObject({ success: false, error: 'INVALID' })
   })
 
-  it('an ADMIN-invited change of an existing ADMIN is refused at accept time', async () => {
+  it('an existing ADMIN invited at a lower role keeps ADMIN and the invite is consumed', async () => {
     const other = makeUser({ email: 'otheradmin@example.com' })
     await upsertProjectMember({ projectId, userId: other.id, role: 'ADMIN' })
     await grant('otheradmin@example.com', 'VIEWER')
@@ -685,7 +688,11 @@ describe('accept', () => {
       ctx({ id: other.id, email: 'otheradmin@example.com' }),
       { token: sentToken() },
     )
-    expect(result).toMatchObject({ success: false, error: 'FORBIDDEN' })
+    expect(result).toMatchObject({
+      success: true,
+      role: 'ADMIN',
+      alreadyHasAccess: true,
+    })
     expect(await findEffectiveRole(other.id, projectId)).toBe('ADMIN')
   })
 
@@ -701,20 +708,161 @@ describe('accept', () => {
     expect(await findEffectiveRole(target.id, projectId)).toBeNull()
   })
 
-  it('the owner guard runs again at accept time', async () => {
-    await grant('known@example.com', 'EDITOR')
-    db.prepare('UPDATE "Project" SET "ownerId" = ? WHERE "id" = ?').run(
-      makeUser({ email: 'known@example.com', username: 'k2' }).id,
-      projectId,
-    )
-    const ownerNow = db
-      .prepare('SELECT "ownerId" FROM "Project" WHERE "id" = ?')
-      .get(projectId) as { ownerId: string }
-    const result = await acceptEmailInviteHandler(
-      ctx({ id: ownerNow.ownerId, email: 'known@example.com' }),
+  it('an admin target who is an equal-or-lower role invite is never downgraded by an admin inviter', async () => {
+    const other = makeUser({ email: 'otheradmin@example.com' })
+    await upsertProjectMember({ projectId, userId: other.id, role: 'ADMIN' })
+    await grant('otheradmin@example.com', 'EDITOR')
+    await acceptEmailInviteHandler(
+      ctx({ id: other.id, email: 'otheradmin@example.com' }),
       { token: sentToken() },
     )
-    expect(result).toMatchObject({ success: false, error: 'FORBIDDEN' })
+    expect(await findEffectiveRole(other.id, projectId)).toBe('ADMIN')
+  })
+})
+
+describe('invite addressed to someone who already has access', () => {
+  async function invitedPending() {
+    return ((await listEmailInvitesHandler(asAdmin(), projectId)) as any)
+      .invites as Array<unknown>
+  }
+
+  it('the owner sees alreadyHasAccess in the preview, and accept consumes the invite without a role write', async () => {
+    createEmailInvite({
+      projectId,
+      email: ownerEmail,
+      role: 'EDITOR',
+      tokenHash: hashOpaqueToken('owner-tok'),
+      invitedByUserId: admin.id,
+    })
+    const c = asOwner()
+    expect(await previewEmailInviteHandler(c, 'owner-tok')).toMatchObject({
+      valid: true,
+      alreadyHasAccess: true,
+      projectId,
+    })
+    expect(await invitedPending()).toHaveLength(1)
+    expect(await acceptEmailInviteHandler(c, { token: 'owner-tok' })).toEqual({
+      success: true,
+      projectId,
+      role: 'OWNER',
+      alreadyHasAccess: true,
+    })
+    expect(await invitedPending()).toHaveLength(0)
+    expect(await findEffectiveRole(owner.id, projectId)).toBe('OWNER')
+    expect(
+      db
+        .prepare('SELECT count(*) AS c FROM "ProjectMember" WHERE "userId" = ?')
+        .get(owner.id),
+    ).toMatchObject({ c: 0 })
+  })
+
+  it('a member at the same role is consumed and unchanged', async () => {
+    const m = makeUser({ email: 'same@example.com' })
+    await upsertProjectMember({ projectId, userId: m.id, role: 'EDITOR' })
+    await grant('same@example.com', 'EDITOR')
+    const c = ctx({ id: m.id, email: 'same@example.com' })
+    expect(await previewEmailInviteHandler(c, sentToken())).toMatchObject({
+      valid: true,
+      alreadyHasAccess: true,
+    })
+    expect(
+      await acceptEmailInviteHandler(c, { token: sentToken() }),
+    ).toMatchObject({
+      success: true,
+      role: 'EDITOR',
+      alreadyHasAccess: true,
+    })
+    expect(await invitedPending()).toHaveLength(0)
+    expect(await findEffectiveRole(m.id, projectId)).toBe('EDITOR')
+  })
+
+  it('a member at a higher role is not downgraded', async () => {
+    const m = makeUser({ email: 'high@example.com' })
+    await upsertProjectMember({ projectId, userId: m.id, role: 'EDITOR' })
+    await grant('high@example.com', 'VIEWER')
+    const result = await acceptEmailInviteHandler(
+      ctx({ id: m.id, email: 'high@example.com' }),
+      { token: sentToken() },
+    )
+    expect(result).toMatchObject({ success: true, role: 'EDITOR' })
+    expect(await findEffectiveRole(m.id, projectId)).toBe('EDITOR')
+  })
+
+  it('a member at a lower role is upgraded by the normal accept', async () => {
+    const m = makeUser({ email: 'low@example.com' })
+    await upsertProjectMember({ projectId, userId: m.id, role: 'VIEWER' })
+    await grant('low@example.com', 'EDITOR')
+    const c = ctx({ id: m.id, email: 'low@example.com' })
+    expect(await previewEmailInviteHandler(c, sentToken())).toMatchObject({
+      valid: true,
+      alreadyHasAccess: false,
+      role: 'EDITOR',
+    })
+    const result = await acceptEmailInviteHandler(c, { token: sentToken() })
+    expect(result).toEqual({ success: true, projectId, role: 'EDITOR' })
+    expect(await findEffectiveRole(m.id, projectId)).toBe('EDITOR')
+  })
+
+  it('a wrong-email user still gets the plain denial and the invite stays pending', async () => {
+    const m = makeUser({ email: 'same@example.com' })
+    await upsertProjectMember({ projectId, userId: m.id, role: 'EDITOR' })
+    await grant('someone-else@example.com', 'VIEWER')
+    const c = ctx({ id: m.id, email: 'same@example.com' })
+    expect(await previewEmailInviteHandler(c, sentToken())).toEqual({
+      valid: false,
+      reason: 'WRONG_ACCOUNT',
+      message: expect.any(String),
+    })
+    expect(
+      await acceptEmailInviteHandler(c, { token: sentToken() }),
+    ).toMatchObject({ success: false, error: 'WRONG_ACCOUNT' })
+    expect(await invitedPending()).toHaveLength(1)
+  })
+
+  it('a revoked invite stays invalid for a member who has access', async () => {
+    const m = makeUser({ email: 'same@example.com' })
+    await upsertProjectMember({ projectId, userId: m.id, role: 'EDITOR' })
+    await grant('same@example.com', 'VIEWER')
+    const invites = (await invitedPending()) as Array<{ id: string }>
+    await revokeEmailInviteHandler(asAdmin(), {
+      projectId,
+      inviteId: invites[0].id,
+    })
+    expect(
+      await previewEmailInviteHandler(
+        ctx({ id: m.id, email: 'same@example.com' }),
+        sentToken(),
+      ),
+    ).toMatchObject({ valid: false, reason: 'REVOKED' })
+  })
+})
+
+describe('pending-invite cap through the handler', () => {
+  it('refuses with the existing FORBIDDEN reply once 200 invites are pending', async () => {
+    const now = Date.now()
+    const stmt = db.prepare(
+      `INSERT INTO "ProjectEmailInvite"
+       ("id","projectId","email","role","tokenHash","invitedByUserId","expiresAt","acceptedAt","revokedAt","createdAt")
+       VALUES (?,?,?,?,?,?,?,NULL,NULL,?)`,
+    )
+    for (let i = 0; i < 200; i++) {
+      stmt.run(
+        `c-${i}`,
+        projectId,
+        `c${i}@example.com`,
+        'VIEWER',
+        `c-h-${i}`,
+        admin.id,
+        now + 1e9,
+        now - 1e6,
+      )
+    }
+    expect(await grant('new@example.com', 'VIEWER')).toEqual({
+      error: 'FORBIDDEN',
+      status: 403,
+      message: 'Too many pending invites. Revoke some before sending more.',
+    })
+    expect(sendEmail).not.toHaveBeenCalled()
   })
 })
 

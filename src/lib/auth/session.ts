@@ -24,6 +24,27 @@ export interface AuthSession {
 }
 
 /**
+ * Generate the raw cookie token, its stored hash and the expiry of a new
+ * session, without writing anything. A caller that writes the session row
+ * inside its own transaction (completeSignup) uses this.
+ */
+export function newSessionSecret(rememberMe: boolean): {
+  token: string
+  tokenHash: string
+  expiresAt: Date
+} {
+  const token = generateOpaqueToken()
+  return {
+    token,
+    tokenHash: hashOpaqueToken(token),
+    expiresAt: new Date(
+      Date.now() +
+        (rememberMe ? SESSION_EXPIRY_REMEMBER : SESSION_EXPIRY_DEFAULT),
+    ),
+  }
+}
+
+/**
  * Create a new auth session for a user.
  *
  * @param userId - User UUID
@@ -34,12 +55,7 @@ export async function createUserSession(
   userId: string,
   rememberMe: boolean,
 ): Promise<{ session: AuthSession; token: string }> {
-  const token = generateOpaqueToken()
-  const tokenHash = hashOpaqueToken(token)
-  const expiresAt = new Date(
-    Date.now() +
-      (rememberMe ? SESSION_EXPIRY_REMEMBER : SESSION_EXPIRY_DEFAULT),
-  )
+  const { token, tokenHash, expiresAt } = newSessionSecret(rememberMe)
 
   const session = await createAuthSession({ tokenHash, userId, expiresAt })
 

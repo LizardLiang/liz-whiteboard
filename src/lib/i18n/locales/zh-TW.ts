@@ -124,6 +124,8 @@ export const zhTW: DeepStringRecord<Dictionary> = {
     loading: '正在載入邀請...',
     unavailable: '邀請連結無法使用',
     acceptFailed: '接受邀請時發生錯誤。',
+    alreadyHasAccess: '您已擁有此專案的存取權',
+    openProject: '開啟專案',
     roles: {
       VIEWER: '檢視者',
       EDITOR: '編輯者',

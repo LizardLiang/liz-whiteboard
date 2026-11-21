@@ -94,4 +94,28 @@ describe('Email invite accept page', () => {
     expect(await screen.findByText(/different email address/i)).toBeTruthy()
     expect(screen.queryByRole('button', { name: /accept invite/i })).toBeNull()
   })
+
+  it('a visitor who already has access sees the message and a project link, and no Accept button', async () => {
+    vi.mocked(previewEmailInvite).mockResolvedValue({
+      valid: true,
+      projectName: 'Acme',
+      role: 'EDITOR',
+      projectId: 'proj-1',
+      alreadyHasAccess: true,
+    } as any)
+    vi.mocked(acceptEmailInvite).mockResolvedValue({
+      success: true,
+      projectId: 'proj-1',
+      role: 'OWNER',
+      alreadyHasAccess: true,
+    } as any)
+
+    await renderPage()
+    expect(
+      await screen.findByText(/you already have access to this project/i),
+    ).toBeTruthy()
+    expect(screen.getByRole('link', { name: /open project/i })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /accept invite/i })).toBeNull()
+    await waitFor(() => expect(acceptEmailInvite).toHaveBeenCalledTimes(1))
+  })
 })

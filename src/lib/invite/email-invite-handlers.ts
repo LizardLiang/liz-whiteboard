@@ -22,6 +22,7 @@ import type {
 } from '@/data/schema'
 import type { InviteDenialReason } from '@/lib/invite/denial-reasons'
 import type { Locale } from '@/lib/i18n/resolve-locale'
+import type { EffectiveRole } from '@/data/permission'
 import { hasMinimumRole } from '@/lib/auth/permissions'
 import { checkAdminRoleChange } from '@/lib/auth/admin-role-guard'
 import { buildEmailInviteHtml } from '@/lib/auth/escape-html'
@@ -30,10 +31,8 @@ import { findEffectiveRole, setProjectMemberRole } from '@/data/permission'
 import { findProjectById } from '@/data/project'
 import { findUserById } from '@/data/user'
 import {
-  EMAIL_INVITE_PENDING_MAX,
   claimEmailInvite,
   classifyEmailInvite,
-  countPendingEmailInvites,
   findEmailInviteByTokenHash,
   findPendingEmailInvites,
   markEmailInviteSent,
@@ -147,14 +146,6 @@ export async function grantPermissionHandler(
   })
   if (adminDenial) return adminDenial
 
-  if (countPendingEmailInvites(data.projectId) >= EMAIL_INVITE_PENDING_MAX) {
-    return {
-      error: 'FORBIDDEN' as const,
-      status: 403,
-      message: 'Too many pending invites. Revoke some before sending more.',
-    }
-  }
-
   const rawToken = generateOpaqueToken()
   const created = tryCreateEmailInvite({
     projectId: data.projectId,
@@ -163,6 +154,13 @@ export async function grantPermissionHandler(
     tokenHash: hashOpaqueToken(rawToken),
     invitedByUserId: user.id,
   })
+  // The cap is counted inside the insert transaction, so it holds under
+  // concurrent calls.
+  if (created.status === 'pending_cap') {
+    return forbidden(
+      'Too many pending invites. Revoke some before sending more.',
+    )
+  }
   // Inside the (project, address) cooldown the reply is the same as for a
   // send, so it cannot be told apart; nothing goes out.
   if (created.status === 'cooldown') {
@@ -270,6 +268,8 @@ type Checked =
       ok: true
       invite: NonNullable<ReturnType<typeof findEmailInviteByTokenHash>>
       projectName: string
+      /** The visitor already holds this role or a higher one: nothing to grant. */
+      currentRole: EffectiveRole | null
     }
   | {
       ok: false
@@ -300,13 +300,17 @@ async function checkInvite(
 
   const project = await findProjectById(invite.projectId)
   if (!project) return { ok: false, denial: deny('INVALID') }
-  if (project.ownerId === user.id) {
+
+  // Only the invited address reaches this point, so saying "you already have
+  // access" tells the visitor nothing about anyone else. An owner or a member
+  // at an equal or higher role needs no grant and is never downgraded.
+  const targetRole = await findEffectiveRole(user.id, invite.projectId)
+  if (targetRole && hasMinimumRole(targetRole, invite.role)) {
     return {
-      ok: false,
-      denial: {
-        success: false as const,
-        ...forbidden("Cannot modify the project owner's access"),
-      },
+      ok: true,
+      invite,
+      projectName: project.name,
+      currentRole: targetRole,
     }
   }
 
@@ -318,7 +322,6 @@ async function checkInvite(
   if (!hasMinimumRole(inviterRole, 'ADMIN')) {
     return { ok: false, denial: deny('REVOKED') }
   }
-  const targetRole = await findEffectiveRole(user.id, invite.projectId)
   const adminDenial = checkAdminRoleChange(inviterRole, {
     newRole: invite.role,
     targetRole,
@@ -327,7 +330,7 @@ async function checkInvite(
     return { ok: false, denial: { success: false as const, ...adminDenial } }
   }
 
-  return { ok: true, invite, projectName: project.name }
+  return { ok: true, invite, projectName: project.name, currentRole: null }
 }
 
 /**
@@ -355,13 +358,16 @@ export async function previewEmailInviteHandler(
     valid: true as const,
     projectName: checked.projectName,
     role: checked.invite.role,
+    projectId: checked.invite.projectId,
+    alreadyHasAccess: checked.currentRole !== null,
   }
 }
 
 /**
  * Accept an email invite. The session email must equal the invited email
- * (case-insensitive). The owner guard and role rules run again, then the role
- * is written and acceptedAt is set. A wrong user, or an expired, revoked or
+ * (case-insensitive). The role rules run again, then the role is written and
+ * acceptedAt is set. A visitor who already holds the invited role or a higher
+ * one (the owner included) only consumes the invite; their role is not changed. A wrong user, or an expired, revoked or
  * used invite, grants nothing.
  *
  * @requires authenticated
@@ -376,6 +382,16 @@ export async function acceptEmailInviteHandler(
 
   // Exactly one caller wins the claim, so a replayed link cannot join twice.
   if (!claimEmailInvite(invite.id)) return deny('EXHAUSTED')
+  // Already an owner or a member at an equal or higher role: consume the
+  // invite, write no role, so nobody is downgraded.
+  if (checked.currentRole) {
+    return {
+      success: true as const,
+      projectId: invite.projectId,
+      role: checked.currentRole,
+      alreadyHasAccess: true as const,
+    }
+  }
   try {
     await setProjectMemberRole({
       projectId: invite.projectId,

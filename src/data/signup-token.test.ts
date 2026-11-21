@@ -128,6 +128,50 @@ describe('completeSignup', () => {
     expect(getSignupTokenState('ok').state).toBe('used')
   })
 
+  it('writes the session row in the same transaction as the user', () => {
+    create({ tokenHash: 'sess' })
+    const result = completeSignup({
+      tokenHash: 'sess',
+      username: 'newbie',
+      passwordHash: 'h',
+      session: {
+        tokenHash: 'session-hash',
+        expiresAt: new Date(Date.now() + 1e6),
+      },
+    })
+    expect(result.ok).toBe(true)
+    const row = db
+      .prepare('SELECT "userId" FROM "Session" WHERE "tokenHash" = ?')
+      .get('session-hash') as { userId: string }
+    expect(row.userId).toBe((result as { user: { id: string } }).user.id)
+  })
+
+  it('rolls back the user and keeps the token usable when the session write fails', () => {
+    create({ tokenHash: 'fail' })
+    db.exec(
+      `CREATE TRIGGER "test_fail_session" BEFORE INSERT ON "Session"
+       BEGIN SELECT RAISE(ABORT, 'session write failed'); END`,
+    )
+    const params = {
+      tokenHash: 'fail',
+      username: 'newbie',
+      passwordHash: 'h',
+      session: {
+        tokenHash: 'session-hash',
+        expiresAt: new Date(Date.now() + 1e6),
+      },
+    }
+    try {
+      expect(() => completeSignup(params)).toThrow(/session write failed/)
+    } finally {
+      db.exec('DROP TRIGGER "test_fail_session"')
+    }
+    expect(userCount()).toBe(0)
+    expect(getSignupTokenState('fail').state).toBe('valid')
+    expect(completeSignup(params).ok).toBe(true)
+    expect(userCount()).toBe(1)
+  })
+
   it('is single-use', () => {
     create({ tokenHash: 'once' })
     completeSignup({ tokenHash: 'once', username: 'newbie', passwordHash: 'h' })
@@ -190,7 +234,9 @@ describe('the return path holds a raw invite token, so it is short-lived', () =>
   const redirectOf = (hash: string) =>
     (
       db
-        .prepare('SELECT "redirectTo" AS r FROM "SignupToken" WHERE "tokenHash" = ?')
+        .prepare(
+          'SELECT "redirectTo" AS r FROM "SignupToken" WHERE "tokenHash" = ?',
+        )
         .get(hash) as { r: string | null }
     ).r
 
@@ -208,7 +254,11 @@ describe('the return path holds a raw invite token, so it is short-lived', () =>
   it('the sweep wipes the return path of an expired link and keeps a live one', () => {
     create({ tokenHash: 'dead', redirectTo: '/invite/raw' })
     db.prepare('UPDATE "SignupToken" SET "expiresAt" = 1').run()
-    create({ email: 'other@example.com', tokenHash: 'live', redirectTo: '/invite/raw2' })
+    create({
+      email: 'other@example.com',
+      tokenHash: 'live',
+      redirectTo: '/invite/raw2',
+    })
     expect(clearExpiredSignupRedirects()).toBe(1)
     expect(redirectOf('dead')).toBeNull()
     expect(redirectOf('live')).toBe('/invite/raw2')

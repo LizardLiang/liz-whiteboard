@@ -1,6 +1,7 @@
 // src/data/project-email-invite.test.ts
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  EMAIL_INVITE_PENDING_MAX,
   EMAIL_INVITE_TTL_MS,
   claimEmailInvite,
   classifyEmailInvite,
@@ -11,6 +12,7 @@ import {
   findPendingEmailInvites,
   releaseEmailInvite,
   revokeEmailInvite,
+  tryCreateEmailInvite,
 } from './project-email-invite'
 import { db } from '@/db'
 import { makeProject, makeUser, resetDb } from '@/test/db-helpers'
@@ -153,5 +155,91 @@ describe('send log', () => {
     ).run('a@example.com')
     expect(deleteEmailInviteSendsOlderThan(60_000)).toBe(1)
     expect(sends()).toBe(1)
+  })
+})
+
+describe('pending-invite cap', () => {
+  const sends = () =>
+    Number(
+      (
+        db.prepare('SELECT count(*) AS c FROM "EmailInviteSend"').get() as {
+          c: number
+        }
+      ).c,
+    )
+  const tryCreate = (n: number) =>
+    tryCreateEmailInvite({
+      projectId,
+      email: `cap${n}@example.com`,
+      role: 'EDITOR',
+      tokenHash: `cap-${n}`,
+      invitedByUserId: adminId,
+    })
+  const fill = (count: number) => {
+    const now = Date.now()
+    const stmt = db.prepare(
+      `INSERT INTO "ProjectEmailInvite"
+       ("id","projectId","email","role","tokenHash","invitedByUserId","expiresAt","acceptedAt","revokedAt","createdAt")
+       VALUES (?,?,?,?,?,?,?,NULL,NULL,?)`,
+    )
+    for (let i = 0; i < count; i++) {
+      stmt.run(
+        `fill-${i}`,
+        projectId,
+        `fill${i}@example.com`,
+        'EDITOR',
+        `fill-hash-${i}`,
+        adminId,
+        now + EMAIL_INVITE_TTL_MS,
+        now - 60 * 60 * 1000,
+      )
+    }
+  }
+
+  it('refuses the insert at the cap and writes neither a row nor a log entry', () => {
+    fill(EMAIL_INVITE_PENDING_MAX)
+    expect(tryCreate(1)).toEqual({ status: 'pending_cap' })
+    expect(findPendingEmailInvites(projectId)).toHaveLength(
+      EMAIL_INVITE_PENDING_MAX,
+    )
+    expect(sends()).toBe(0)
+  })
+
+  it('accepts the invite that reaches the cap, then refuses the next', () => {
+    fill(EMAIL_INVITE_PENDING_MAX - 1)
+    expect(tryCreate(1).status).toBe('created')
+    expect(tryCreate(2)).toEqual({ status: 'pending_cap' })
+  })
+
+  it('counts the cap inside the write transaction that inserts', () => {
+    fill(EMAIL_INVITE_PENDING_MAX - 1)
+    const events: Array<string> = []
+    const realExec = db.exec.bind(db)
+    const realPrepare = db.prepare.bind(db)
+    vi.spyOn(db, 'exec').mockImplementation((sql: string) => {
+      events.push(sql)
+      return realExec(sql)
+    })
+    vi.spyOn(db, 'prepare').mockImplementation((sql: string) => {
+      events.push(sql)
+      return realPrepare(sql)
+    })
+    try {
+      expect(tryCreate(1).status).toBe('created')
+    } finally {
+      vi.restoreAllMocks()
+    }
+    const begin = events.indexOf('BEGIN IMMEDIATE')
+    const count = events.findIndex(
+      (e) => e.includes('count(*)') && e.includes('"ProjectEmailInvite"'),
+    )
+    const insert = events.findIndex((e) =>
+      e.startsWith('INSERT INTO "ProjectEmailInvite"'),
+    )
+    const commit = events.indexOf('COMMIT')
+    expect(begin).toBe(0)
+    expect(count).toBeGreaterThan(begin)
+    expect(insert).toBeGreaterThan(count)
+    expect(commit).toBeGreaterThan(insert)
   })
 })

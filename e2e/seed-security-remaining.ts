@@ -6,7 +6,7 @@
 // spec makes its own raw token and passes the hash here. Every account this
 // helper makes has an email that starts with `sec-`, which `reset` removes.
 //
-// Ops: reset | user | signup | invite | comment | role | hasuser
+// Ops: reset | user | signup | invite | comment | role | member | pending | hasuser
 import './busy-report'
 import { createHash, randomUUID } from 'node:crypto'
 import { Database } from 'bun:sqlite'
@@ -103,6 +103,24 @@ if (op === 'reset') {
     )
     .get(IDS.project, args.email) as { role: string } | null
   console.log(row ? row.role : 'NONE')
+} else if (op === 'member') {
+  db.query(
+    'INSERT INTO "ProjectMember" (id, projectId, userId, role, createdAt, updatedAt) VALUES (?,?,?,?,?,?)',
+  ).run(
+    randomUUID(),
+    IDS.project,
+    userIdByEmail(args.email),
+    args.role,
+    now,
+    now,
+  )
+} else if (op === 'pending') {
+  const row = db
+    .query(
+      'SELECT count(*) AS c FROM "ProjectEmailInvite" WHERE projectId = ? AND email = ? AND acceptedAt IS NULL AND revokedAt IS NULL AND expiresAt > ?',
+    )
+    .get(IDS.project, args.email, now) as { c: number }
+  console.log(String(row.c))
 } else if (op === 'hasuser') {
   const row = db
     .query('SELECT 1 AS x FROM "User" WHERE email = ?')

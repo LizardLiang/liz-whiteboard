@@ -392,6 +392,50 @@ test.describe('Grant-by-email invites', () => {
     expect(seed('role', { email: emailOf('invitee') })).toBe('EDITOR')
     await invitee.context().close()
   })
+
+  // A member who opens an invite addressed to their own email (here a higher
+  // role than the invite) sees "already have access", gets a project link, is
+  // not downgraded, and the invite leaves the pending list.
+  test('an existing member opening their own invite sees they already have access', async ({
+    browser,
+  }) => {
+    seedUser('member')
+    seed('member', { email: emailOf('member'), role: 'EDITOR' })
+    const { raw, hash } = newToken()
+    seed('invite', {
+      email: emailOf('member'),
+      role: 'VIEWER',
+      hash,
+      ttlMs: 60 * 60 * 1000,
+    })
+    expect(seed('pending', { email: emailOf('member') })).toBe('1')
+
+    const member = await loggedInPage(browser, emailOf('member'))
+    await member.goto(`/invite/email/${raw}`)
+    await expect(
+      member.getByText('You already have access to this project'),
+    ).toBeVisible({ timeout: 20_000 })
+    await expect(member.getByText('This invite link is invalid')).toHaveCount(0)
+    await expect(
+      member.getByRole('button', { name: 'Accept invite' }),
+    ).toHaveCount(0)
+    const link = member.getByRole('link', { name: 'Open project' })
+    await expect(link).toHaveAttribute('href', `/project/${IDS.project}`)
+
+    // Consumed, and never downgraded.
+    await expect
+      .poll(() => seed('pending', { email: emailOf('member') }), {
+        timeout: 20_000,
+      })
+      .toBe('0')
+    expect(seed('role', { email: emailOf('member') })).toBe('EDITOR')
+
+    await link.click()
+    await expect(member).toHaveURL(new RegExp(`/project/${IDS.project}`), {
+      timeout: 20_000,
+    })
+    await member.context().close()
+  })
 })
 
 test.describe('Invite return path through login and register (W3)', () => {

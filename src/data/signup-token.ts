@@ -8,6 +8,7 @@ import {
   RESET_DAILY_WINDOW_MS,
   RESET_PER_USER_DAILY_MAX,
 } from '@/data/password-reset'
+import { insertAuthSession } from '@/data/session'
 import { db, genId, insert, mapSignupToken, nowMs, transaction } from '@/db'
 import { insertRegisteredUser } from '@/lib/auth/register-user'
 import { SIGNUP_TOKEN_TTL_MS } from '@/lib/auth/signup-token'
@@ -114,11 +115,16 @@ export type CompleteSignupResult =
  * transaction, insert the user, and void every unused row of that email. The
  * caller hashes the password before the call, because bcrypt is async and a
  * transaction cannot span an await.
+ *
+ * With `session`, the session row is written in the same transaction, so
+ * either the user, the used token and the session all commit, or none does and
+ * the link stays usable. The caller sets the cookie only after this returns.
  */
 export function completeSignup(params: {
   tokenHash: string
   username: string
   passwordHash: string
+  session?: { tokenHash: string; expiresAt: Date }
 }): CompleteSignupResult {
   return transaction(() => {
     const { state, token } = getSignupTokenState(params.tokenHash)
@@ -147,6 +153,10 @@ export function completeSignup(params: {
     db.prepare(
       'UPDATE "SignupToken" SET "redirectTo" = NULL WHERE "email" = ?',
     ).run(token.email)
+
+    if (params.session) {
+      insertAuthSession({ userId: user.id, ...params.session })
+    }
 
     return { ok: true, user, redirectTo: token.redirectTo }
   })

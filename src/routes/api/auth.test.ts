@@ -13,14 +13,7 @@
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
-import {
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { getRequest, setResponseHeader } from '@tanstack/react-start/server'
 import { db } from '@/db'
@@ -30,6 +23,7 @@ import { deleteAuthSession } from '@/data/session'
 import { hashPassword, verifyPassword } from '@/lib/auth/password'
 import {
   createUserSession,
+  newSessionSecret,
   validateSessionToken,
 } from '@/lib/auth/session'
 import {
@@ -92,20 +86,26 @@ async function completeSignupHandler(data: {
     return { success: false as const, error: 'INVALID_TOKEN' }
   }
   const passwordHash = await hashPassword(data.password)
+  const secret = newSessionSecret(false)
   const result = completeSignupRow({
     tokenHash,
     username: data.username,
     passwordHash,
+    session: { tokenHash: secret.tokenHash, expiresAt: secret.expiresAt },
   })
   if (!result.ok) {
     return {
       success: false as const,
       error:
-        result.reason === 'username_taken' ? 'VALIDATION_ERROR' : 'INVALID_TOKEN',
+        result.reason === 'username_taken'
+          ? 'VALIDATION_ERROR'
+          : 'INVALID_TOKEN',
     }
   }
-  const { token } = await createUserSession(result.user.id, false)
-  ;(setResponseHeader as any)('Set-Cookie', buildSetCookieHeader(token, false))
+  ;(setResponseHeader as any)(
+    'Set-Cookie',
+    buildSetCookieHeader(secret.token, false),
+  )
   return {
     success: true as const,
     redirect: sanitizeRedirect(result.redirectTo ?? '/'),
@@ -331,7 +331,11 @@ describe('registerUser', () => {
   it('TC-P3-06e: a used link is refused', async () => {
     await registerUserHandler({ username: 'once', email: 'once@example.com' })
     const token = lastSignupToken()
-    await completeSignupHandler({ token, username: 'once', password: 'secure123' })
+    await completeSignupHandler({
+      token,
+      username: 'once',
+      password: 'secure123',
+    })
     const again = await completeSignupHandler({
       token,
       username: 'once2',
@@ -379,7 +383,10 @@ describe('registerUser', () => {
     const first = makeUser({ email: 'first@example.com' })
     const proj = makeProject({ name: 'Owned', ownerId: first.id })
 
-    await registerUserHandler({ username: 'second', email: 'second@example.com' })
+    await registerUserHandler({
+      username: 'second',
+      email: 'second@example.com',
+    })
     await completeSignupHandler({
       token: lastSignupToken(),
       username: 'second',
@@ -464,11 +471,19 @@ describe('loginUser', () => {
     })
     for (const email of ['alice@example.com', 'ghost@example.com']) {
       for (let i = 0; i < 4; i++) {
-        const r = await loginUserHandler({ email, password: 'bad', rememberMe: false })
+        const r = await loginUserHandler({
+          email,
+          password: 'bad',
+          rememberMe: false,
+        })
         expect(r.error).toBe('AUTH_FAILED')
       }
       // The 5th failure already answers with the challenge, for both emails.
-      const fifth = await loginUserHandler({ email, password: 'bad', rememberMe: false })
+      const fifth = await loginUserHandler({
+        email,
+        password: 'bad',
+        rememberMe: false,
+      })
       expect(fifth.error).toBe('CHALLENGE_REQUIRED')
     }
 

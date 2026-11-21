@@ -134,7 +134,7 @@ export const completeSignup = createServerFn({ method: 'POST' })
   .handler(async ({ data }) => {
     const { setResponseHeader } = await import('@tanstack/react-start/server')
     const { hashPassword } = await import('@/lib/auth/password')
-    const { createUserSession } = await import('@/lib/auth/session')
+    const { newSessionSecret } = await import('@/lib/auth/session')
     const { buildSetCookieHeader } = await import('@/lib/auth/cookies')
     const { hashOpaqueToken } = await import('@/lib/auth/opaque-token')
     const { completeSignup: completeSignupRow, getSignupTokenState } =
@@ -147,10 +147,14 @@ export const completeSignup = createServerFn({ method: 'POST' })
     }
 
     const passwordHash = await hashPassword(data.password)
+    // The session row commits with the user and the used token, so a failure
+    // leaves no user and the link still works. The cookie is set only after.
+    const secret = newSessionSecret(false)
     const result = completeSignupRow({
       tokenHash,
       username: data.username,
       passwordHash,
+      session: { tokenHash: secret.tokenHash, expiresAt: secret.expiresAt },
     })
     if (!result.ok) {
       if (result.reason === 'username_taken') {
@@ -163,8 +167,7 @@ export const completeSignup = createServerFn({ method: 'POST' })
       return { success: false as const, error: AUTH_ERROR_CODES.INVALID_TOKEN }
     }
 
-    const { token } = await createUserSession(result.user.id, false)
-    setResponseHeader('Set-Cookie', buildSetCookieHeader(token, false))
+    setResponseHeader('Set-Cookie', buildSetCookieHeader(secret.token, false))
 
     console.log(`[auth] User registered: ${result.user.id}`)
 

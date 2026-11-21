@@ -23,6 +23,18 @@ export async function createAuthSession(data: {
   userId: string
   expiresAt: Date
 }): Promise<Session> {
+  return insertAuthSession(data)
+}
+
+/**
+ * Synchronous form of createAuthSession, so a caller can write the session
+ * row inside its own transaction (a transaction cannot span an await).
+ */
+export function insertAuthSession(data: {
+  tokenHash: string
+  userId: string
+  expiresAt: Date
+}): Session {
   const id = genId()
   const ts = nowMs()
   insert('Session', {

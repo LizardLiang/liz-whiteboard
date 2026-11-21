@@ -128,6 +128,8 @@ export const en = {
     loading: 'Loading invite...',
     unavailable: 'Invite link unavailable',
     acceptFailed: 'Something went wrong accepting this invite.',
+    alreadyHasAccess: 'You already have access to this project',
+    openProject: 'Open project',
     roles: {
       VIEWER: 'Viewer',
       EDITOR: 'Editor',

@@ -86,6 +86,8 @@ export type TryCreateEmailInviteResult =
       suppressEmail: boolean
     }
   | { status: 'cooldown' }
+  /** The project already holds EMAIL_INVITE_PENDING_MAX pending invites. */
+  | { status: 'pending_cap' }
   /** Silent ceiling hit and a sent pending row was kept (role updated if it differed). */
   | { status: 'suppressed' }
   | { status: 'inviter_limit' }
@@ -93,7 +95,9 @@ export type TryCreateEmailInviteResult =
 
 /**
  * Check the send limits and, if they pass, store one invite, in ONE
- * synchronous transaction. Order: the (project, email) cooldown first (the
+ * synchronous transaction (BEGIN IMMEDIATE, so the pending-invite cap is
+ * counted under the write lock and concurrent callers cannot pass it
+ * together). Order: the project's pending-invite cap, then the (project, email) cooldown (the
  * caller replies as for a send, and sends nothing; a changed role updates
  * the pending row in place), then the per-inviter limits, then the visible
  * (inviter, address) limits, then the silent per-address ceiling.
@@ -107,6 +111,11 @@ export function tryCreateEmailInvite(params: {
 }): TryCreateEmailInviteResult {
   return transaction(() => {
     const now = nowMs()
+    if (
+      countPendingEmailInvites(params.projectId) >= EMAIL_INVITE_PENDING_MAX
+    ) {
+      return { status: 'pending_cap' as const }
+    }
     // The cooldown holds only while a PENDING row of this pair was stored
     // inside the window. After a revoke or a member removal there is none, so a
     // re-invite sends at once (the visible pair limit still bounds a loop).
@@ -117,8 +126,7 @@ export function tryCreateEmailInvite(params: {
          ORDER BY "createdAt" DESC LIMIT 1`,
       )
       .get(params.projectId, params.email, now) as
-      | { id: string; createdAt: number }
-      | undefined
+      { id: string; createdAt: number } | undefined
     if (
       pendingRow &&
       now - Number(pendingRow.createdAt) < EMAIL_INVITE_COOLDOWN_MS
@@ -146,8 +154,7 @@ export function tryCreateEmailInvite(params: {
     if (
       countSince('inviterId', by, now - HOUR_MS) >=
         EMAIL_INVITE_INVITER_PER_HOUR ||
-      countSince('inviterId', by, now - DAY_MS) >=
-        EMAIL_INVITE_INVITER_PER_DAY
+      countSince('inviterId', by, now - DAY_MS) >= EMAIL_INVITE_INVITER_PER_DAY
     ) {
       return { status: 'inviter_limit' as const }
     }
