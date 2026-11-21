@@ -217,6 +217,6 @@ whether anything else (e.g. the MCP integration, which also emits
 
 ## Email invite and signup leftovers (2026-11-21, review of 87cae1e..f8188ae)
 
-- The 200-pending-invite cap in `grantPermissionHandler` is counted outside the insert transaction, so concurrent invites can pass it by a few rows. The per-inviter limits bound it.
-- `completeSignup` in `src/routes/api/auth.ts`: if `createUserSession` throws after the commit, the user exists with no session and sees an error. They recover by logging in.
-- `/invite/email/$token`: an owner who opens their own invite sees "This invite link is invalid". The send path refuses the owner address, so it arises only after an ownership transfer.
+- FIXED (060e75b): the 200-pending-invite cap is now counted inside the `tryCreateEmailInvite` BEGIN IMMEDIATE transaction, before the insert.
+- FIXED (060e75b): `completeSignup` writes the session row in the same transaction as the user insert and token use, and sets the cookie after commit. A session failure rolls everything back and the link stays usable.
+- FIXED (060e75b): `/invite/email/$token` shows "You already have access to this project" to an owner or member whose role covers the invite, and consumes the invite without a role write.
