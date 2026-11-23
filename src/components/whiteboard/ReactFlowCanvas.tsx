@@ -945,7 +945,9 @@ export function ReactFlowCanvas({
 
   // Header-icon affordance click (note / comment / relations) → open the
   // in-place popover/panel without the edit overlay. A fresh object each call
-  // so clicking the same icon twice re-fires (TableNode consumes by identity).
+  // so clicking the same icon twice re-fires. The target TableNode calls
+  // `consumeAffordance` once it has handled the request, which clears it — a
+  // table that unmounts and remounts (viewport culling) must not replay it.
   const [affordanceRequest, setAffordanceRequest] =
     useState<AffordanceRequest | null>(null)
   const requestAffordance = useCallback(
@@ -954,6 +956,9 @@ export function ReactFlowCanvas({
     },
     [],
   )
+  const consumeAffordance = useCallback((request: AffordanceRequest) => {
+    setAffordanceRequest((current) => (current === request ? null : current))
+  }, [])
 
   // Escape closes the overlay (locked decision #2) — listener only active
   // while an overlay is actually open, so it never intercepts Escape
@@ -1008,6 +1013,7 @@ export function ReactFlowCanvas({
       affordanceRequest,
       requestEdit,
       requestAffordance,
+      consumeAffordance,
       exitEdit,
       registerEditPress,
       cancelEditPress,
@@ -1018,6 +1024,7 @@ export function ReactFlowCanvas({
       affordanceRequest,
       requestEdit,
       requestAffordance,
+      consumeAffordance,
       exitEdit,
       registerEditPress,
       cancelEditPress,

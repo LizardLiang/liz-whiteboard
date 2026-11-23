@@ -411,6 +411,7 @@ export const whiteboardZhTW: DeepStringRecord<typeof whiteboardEn> = {
     none: '沒有相關資料表',
     jumpTo: '跳到 {name}',
     noneShort: '無',
+    tooltip: '相關資料表 (R)',
   },
   focus: {
     back: '返回上一個',

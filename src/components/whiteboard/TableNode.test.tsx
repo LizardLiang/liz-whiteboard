@@ -13,9 +13,17 @@ import { TableNode } from './TableNode'
 import { WhiteboardPermissionsProvider } from './whiteboard-permissions-context'
 import type { Column } from '@/data/models'
 import type {
+  AffordanceRequest,
+  CanvasEditContextValue,
+} from '@/lib/react-flow/canvas-mode'
+import type {
   RelationshipEdgeType,
   TableNodeData,
 } from '@/lib/react-flow/types'
+import {
+  CanvasEditContext,
+  CanvasModeContext,
+} from '@/lib/react-flow/canvas-mode'
 
 // WhiteboardPermissionsContext now defaults to canEdit: false (fail-closed).
 // This suite exercises drag/column behavior that requires write access, so
@@ -1084,5 +1092,73 @@ describe('TableNode LOD collapse during active edit (GH #121 data-loss fix)', ()
       </WhiteboardPermissionsProvider>,
     )
     expect(screen.queryByTestId('data-type-selector')).toBeNull()
+  })
+})
+
+// ============================================================================
+// Affordance request replay (header glyph click → relations panel)
+// ============================================================================
+
+describe('TableNode affordance request handling', () => {
+  // Mirrors ReactFlowCanvas: holds the request in state and clears it when a
+  // table reports it consumed.
+  function CanvasHarness({
+    initial,
+    children,
+    onState,
+  }: {
+    initial: AffordanceRequest
+    children: React.ReactNode
+    onState?: (request: AffordanceRequest | null) => void
+  }) {
+    const [request, setRequest] = React.useState<AffordanceRequest | null>(
+      initial,
+    )
+    onState?.(request)
+    const value = React.useMemo(
+      () =>
+        ({
+          editingTableId: null,
+          initialEditingField: null,
+          affordanceRequest: request,
+          requestEdit: () => {},
+          requestAffordance: () => {},
+          consumeAffordance: (r: AffordanceRequest) =>
+            setRequest((cur) => (cur === r ? null : cur)),
+          exitEdit: () => {},
+          registerEditPress: () => {},
+          cancelEditPress: () => {},
+        }) satisfies CanvasEditContextValue,
+      [request],
+    )
+    return (
+      <CanvasModeContext.Provider value={true}>
+        <CanvasEditContext.Provider value={value}>
+          {children}
+        </CanvasEditContext.Provider>
+      </CanvasModeContext.Provider>
+    )
+  }
+
+  it('handles a relations request once and does not replay it when the table remounts', () => {
+    const onPreviewRelations = vi.fn()
+    const data = makeTableData({ onPreviewRelations })
+    const request: AffordanceRequest = { tableId: TABLE_ID, kind: 'relations' }
+    const seen: Array<AffordanceRequest | null> = []
+
+    const tree = (key: string) => (
+      <CanvasHarness initial={request} onState={(r) => seen.push(r)}>
+        <TableNode key={key} id={TABLE_ID} data={data} />
+      </CanvasHarness>
+    )
+    const { rerender } = render(tree('a'))
+    expect(onPreviewRelations).toHaveBeenCalledTimes(1)
+    expect(onPreviewRelations).toHaveBeenCalledWith(TABLE_ID)
+    expect(seen.at(-1)).toBeNull()
+
+    // A different key unmounts the TableNode and mounts a fresh one inside
+    // the SAME provider — what viewport culling does to an off-screen node.
+    rerender(tree('b'))
+    expect(onPreviewRelations).toHaveBeenCalledTimes(1)
   })
 })

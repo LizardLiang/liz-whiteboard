@@ -722,6 +722,12 @@ function ReactFlowWhiteboardInner({
       }
       const node = nodesRef.current.find((n) => n.id === nodeId)
       if (node?.type !== 'table') return
+      // Selecting a different table closes the relations panel; the same
+      // table keeps it (a row inside the panel is handled by the canvas
+      // layer's capture-phase click and never reaches here).
+      setRelationsPreviewTableId((current) =>
+        current === nodeId ? current : null,
+      )
       if (event.ctrlKey || event.metaKey) fieldWindowActions.toggle(nodeId)
       else fieldWindowActions.plainClick(nodeId)
     },
@@ -2115,6 +2121,24 @@ function ReactFlowWhiteboardInner({
       current === tableId ? null : tableId,
     )
   }, [])
+
+  // Escape closes an open relations panel. Skips an Escape a nested layer
+  // already consumed (`defaultPrevented`, same guard as the edit overlay's
+  // handler) and an Escape typed inside a form field or editable element.
+  useEffect(() => {
+    if (relationsPreviewTableId === null) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      const target = e.target as HTMLElement | null
+      const tag = target?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) {
+        return
+      }
+      setRelationsPreviewTableId(null)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [relationsPreviewTableId])
 
   // Force-close an open relations panel when the Focus Overlay opens —
   // defensive cleanliness; the panel would otherwise just sit harmlessly

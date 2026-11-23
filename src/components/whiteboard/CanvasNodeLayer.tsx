@@ -276,6 +276,30 @@ function drawIconHoverChip(
   ctx.restore()
 }
 
+/** Footprint (px) of the relations panel's close "×" button. */
+const REL_CLOSE_BOX = 16
+
+/** Draw the relations panel's close "×" centered at (cx, cy). */
+function drawCloseGlyph(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  color: string,
+) {
+  const r = 3.5
+  ctx.save()
+  ctx.strokeStyle = color
+  ctx.lineWidth = ICON_STROKE
+  ctx.lineCap = 'round'
+  ctx.beginPath()
+  ctx.moveTo(cx - r, cy - r)
+  ctx.lineTo(cx + r, cy + r)
+  ctx.moveTo(cx + r, cy - r)
+  ctx.lineTo(cx - r, cy + r)
+  ctx.stroke()
+  ctx.restore()
+}
+
 /**
  * Draw a drag-to-connect handle dot at world-space (cx, cy) — the canvas
  * equivalent of react-flow-theme.css's `.react-flow__handle::before` rule
@@ -530,6 +554,12 @@ export function CanvasNodeLayer({
     Array<{ key: string; wx: number; wy: number; hw: number; hh: number }>
   >([])
   const [hoveredKey, setHoveredKey] = useState<string | null>(null)
+  // Screen-space anchor (px, relative to the pane) of the relations-glyph
+  // tooltip while that glyph is hovered; null otherwise.
+  const [relationsTip, setRelationsTip] = useState<{
+    x: number
+    y: number
+  } | null>(null)
   // Latest world-space pointer position (bug fix: canvas-handle-visibility)
   // — read by the draw loop (via ref, same imperative-data pattern as
   // `iconHitboxesRef`) to tell which of a hovered row's two source handles
@@ -733,6 +763,20 @@ export function CanvasNodeLayer({
       const found = hitTest(world)
       parent.style.cursor = found ? 'pointer' : ''
       setHoveredKey((prev) => (prev === found ? prev : found))
+      const tipHitbox =
+        found?.endsWith('|relations') === true
+          ? iconHitboxesRef.current.find((hb) => hb.key === found)
+          : undefined
+      if (tipHitbox) {
+        const [tx, ty, zoom] = transformRef.current
+        const x = tipHitbox.wx * zoom + tx
+        const y = (tipHitbox.wy + tipHitbox.hh) * zoom + ty + 6
+        setRelationsTip((prev) =>
+          prev?.x === x && prev.y === y ? prev : { x, y },
+        )
+      } else {
+        setRelationsTip((prev) => (prev === null ? prev : null))
+      }
 
       // Safe-corridor bookkeeping (bug fix: canvas-handle-visibility) — see
       // the refs' doc comments above for the full mechanism.
@@ -784,6 +828,7 @@ export function CanvasNodeLayer({
       parent.style.cursor = ''
       pointerWorldRef.current = null
       setHoveredKey(null)
+      setRelationsTip(null)
       lastInsideRef.current = null
       disarmCorridor()
     }
@@ -803,7 +848,13 @@ export function CanvasNodeLayer({
       if (parts[1] === 'columnrow') return
       e.preventDefault()
       e.stopPropagation()
-      if (parts[1] === 'fieldnote') {
+      if (parts[1] === 'relclose') {
+        // Panel header ×: the board's relations toggle closes the panel it
+        // opened (the × only exists while this table's panel is open).
+        const sourceData = rf.getNode(parts[0])?.data as unknown as
+          TableNodeData | undefined
+        sourceData?.onPreviewRelations?.(parts[0])
+      } else if (parts[1] === 'fieldnote') {
         // Canvas-native column-note popover (tactical plan:
         // canvas-field-note-popover) — opens ColumnNotePopover in place,
         // anchored beside this column's row; never mounts the edit overlay
@@ -1413,7 +1464,10 @@ export function CanvasNodeLayer({
       const REL_ROW_H = 32
 
       ctx.font = '600 11px Inter, system-ui, sans-serif'
-      let listW = ctx.measureText(t('whiteboard.relations.title')).width
+      let listW =
+        ctx.measureText(t('whiteboard.relations.title')).width +
+        REL_CLOSE_BOX +
+        4
       for (const r of rl.related) {
         ctx.font = NAME_FONT
         listW = Math.max(listW, ctx.measureText(r.name).width)
@@ -1445,6 +1499,27 @@ export function CanvasNodeLayer({
         px + PANEL_PAD,
         py + HEADER / 2 + 2,
       )
+
+      const closeCx = px + panelW - PANEL_PAD - REL_CLOSE_BOX / 2
+      const closeCy = py + HEADER / 2 + 1
+      const closeKey = `${rl.tableId}|relclose`
+      if (hoveredKey === closeKey) {
+        drawIconHoverChip(
+          ctx,
+          closeCx,
+          closeCy,
+          colors.headerText,
+          REL_CLOSE_BOX,
+        )
+      }
+      drawCloseGlyph(ctx, closeCx, closeCy, colors.headerText)
+      iconHitboxesRef.current.push({
+        key: closeKey,
+        wx: closeCx,
+        wy: closeCy,
+        hw: REL_CLOSE_BOX / 2,
+        hh: REL_CLOSE_BOX / 2,
+      })
 
       if (rl.related.length === 0) {
         ctx.font = NAME_FONT
@@ -1544,10 +1619,22 @@ export function CanvasNodeLayer({
   if (!enabled || forceFullDetail) return null
 
   return (
-    <canvas
-      ref={canvasRef}
-      data-testid="canvas-node-layer"
-      className="pointer-events-none absolute inset-0 z-[4]"
-    />
+    <>
+      <canvas
+        ref={canvasRef}
+        data-testid="canvas-node-layer"
+        className="pointer-events-none absolute inset-0 z-[4]"
+      />
+      {relationsTip && (
+        <div
+          role="tooltip"
+          data-testid="relations-glyph-tooltip"
+          className="pointer-events-none absolute z-[5] -translate-x-1/2 rounded-md bg-primary px-3 py-1.5 text-xs whitespace-nowrap text-primary-foreground shadow-md"
+          style={{ left: relationsTip.x, top: relationsTip.y }}
+        >
+          {t('whiteboard.relations.tooltip')}
+        </div>
+      )}
+    </>
   )
 }

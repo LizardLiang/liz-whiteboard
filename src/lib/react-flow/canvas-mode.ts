@@ -83,6 +83,13 @@ export interface CanvasEditContextValue {
     kind: AffordanceRequest['kind'],
     columnId?: string,
   ) => void
+  /**
+   * Mark `request` as handled. The canvas clears the stored request when it
+   * is still the current one, so a TableNode that unmounts and remounts
+   * (viewport culling) never sees, and never replays, a request that was
+   * already handled.
+   */
+  consumeAffordance: (request: AffordanceRequest) => void
   /** Close the overlay entirely (pane click, Escape). */
   exitEdit: () => void
   /**
@@ -124,6 +131,7 @@ export const CanvasEditContext = createContext<CanvasEditContextValue>({
   affordanceRequest: null,
   requestEdit: noop,
   requestAffordance: noop,
+  consumeAffordance: noop,
   exitEdit: noop,
   registerEditPress: noop,
   cancelEditPress: noop,

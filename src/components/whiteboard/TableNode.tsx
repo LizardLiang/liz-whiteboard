@@ -279,6 +279,7 @@ export const TableNode = memo(
       editingTableId,
       initialEditingField,
       affordanceRequest,
+      consumeAffordance,
       requestEdit,
       registerEditPress,
       cancelEditPress,
@@ -340,14 +341,12 @@ export const TableNode = memo(
     // Consume a header-icon affordance click (note / comment / relations) for
     // THIS table — clicking a canvas-drawn header icon opens the matching
     // in-place popover (note/comment) or the relations panel, WITHOUT entering
-    // the edit overlay. Same per-instance object-identity ref guard as
-    // `initialEditingField` so it fires exactly once per click.
-    const consumedAffordanceRef = useRef<typeof affordanceRequest>(null)
+    // the edit overlay. The request is cleared on the canvas once handled, so
+    // it fires exactly once per click even if this node later remounts.
     useEffect(() => {
       if (!canvasMode || !affordanceRequest) return
       if (affordanceRequest.tableId !== table.id) return
-      if (consumedAffordanceRef.current === affordanceRequest) return
-      consumedAffordanceRef.current = affordanceRequest
+      consumeAffordance(affordanceRequest)
       // Mutually exclusive open state (tactical plan:
       // canvas-field-note-popover) — opening one popover/panel always
       // closes any other so two note popovers can never both be open.
@@ -361,7 +360,13 @@ export const TableNode = memo(
         setChromeLightFieldNote(null)
         setChromeLightPopover(affordanceRequest.kind)
       }
-    }, [canvasMode, affordanceRequest, table.id, onPreviewRelations])
+    }, [
+      canvasMode,
+      affordanceRequest,
+      consumeAffordance,
+      table.id,
+      onPreviewRelations,
+    ])
 
     // LOD parity (tactical plan Phase 4, item 4): below LOD_ZOOM_THRESHOLD,
     // the chrome-light DOM must collapse to header-only the SAME way

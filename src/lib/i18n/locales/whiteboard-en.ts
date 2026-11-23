@@ -424,6 +424,7 @@ export const whiteboardEn = {
     none: 'No related tables',
     jumpTo: 'Jump to {name}',
     noneShort: 'None',
+    tooltip: 'Related tables (R)',
   },
   focus: {
     back: 'Go back',
