@@ -41,13 +41,27 @@ for (const u of COLLAB_USERS) {
 for (const u of COLLAB_USERS) {
   db.query(
     'INSERT INTO "User" (id, username, email, passwordHash, createdAt, updatedAt) VALUES (?,?,?,?,?,?)',
-  ).run(u.id, u.username, u.email, await hashPassword(COLLAB_PASSWORD), now, now)
+  ).run(
+    u.id,
+    u.username,
+    u.email,
+    await hashPassword(COLLAB_PASSWORD),
+    now,
+    now,
+  )
 }
 
 // --- Project (owned by alice) ---
 db.query(
   'INSERT INTO "Project" (id, name, description, createdAt, updatedAt, ownerId) VALUES (?,?,?,?,?,?)',
-).run(ID.project, 'Co-Editing Dogfood', '3-user real-time test', now, now, ID.alice)
+).run(
+  ID.project,
+  'Co-Editing Dogfood',
+  '3-user real-time test',
+  now,
+  now,
+  ID.alice,
+)
 
 // --- Members: alice OWNER, bob + carol EDITOR (all can edit) ---
 for (const u of COLLAB_USERS) {
@@ -65,8 +79,30 @@ db.query(
 const table = db.query(
   'INSERT INTO "DiagramTable" (id, whiteboardId, name, description, positionX, positionY, width, height, createdAt, updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?)',
 )
-table.run(ID.usersTable, ID.whiteboard, 'users', 'app users', 160, 160, 240, 160, now, now)
-table.run(ID.ordersTable, ID.whiteboard, 'orders', 'customer orders', 560, 360, 240, 160, now, now)
+table.run(
+  ID.usersTable,
+  ID.whiteboard,
+  'users',
+  'app users',
+  160,
+  160,
+  240,
+  160,
+  now,
+  now,
+)
+table.run(
+  ID.ordersTable,
+  ID.whiteboard,
+  'orders',
+  'customer orders',
+  560,
+  360,
+  240,
+  160,
+  now,
+  now,
+)
 
 const col = (
   id: string,

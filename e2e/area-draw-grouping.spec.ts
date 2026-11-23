@@ -143,26 +143,29 @@ async function paintedPixels(
   page: Page,
   rect: { x: number; y: number; w: number; h: number },
 ): Promise<number> {
-  return page.evaluate(({ rect: crop }) => {
-    // The table layer is the one full-size canvas in the pane.
-    const canvas = [...document.querySelectorAll('canvas')].find(
-      (c) => c.width > 500,
-    )
-    if (!canvas) throw new Error('table canvas layer not found')
-    const box = canvas.getBoundingClientRect()
-    // CSS px -> backing-store px (the canvas is sized for devicePixelRatio).
-    const sx = canvas.width / box.width
-    const sy = canvas.height / box.height
-    const x = Math.max(0, Math.round((crop.x - box.x) * sx))
-    const y = Math.max(0, Math.round((crop.y - box.y) * sy))
-    const w = Math.min(canvas.width - x, Math.round(crop.w * sx))
-    const h = Math.min(canvas.height - y, Math.round(crop.h * sy))
-    if (w <= 0 || h <= 0) return 0
-    const data = canvas.getContext('2d')!.getImageData(x, y, w, h).data
-    let painted = 0
-    for (let k = 3; k < data.length; k += 4) if (data[k] > 16) painted++
-    return painted
-  }, { rect })
+  return page.evaluate(
+    ({ rect: crop }) => {
+      // The table layer is the one full-size canvas in the pane.
+      const canvas = [...document.querySelectorAll('canvas')].find(
+        (c) => c.width > 500,
+      )
+      if (!canvas) throw new Error('table canvas layer not found')
+      const box = canvas.getBoundingClientRect()
+      // CSS px -> backing-store px (the canvas is sized for devicePixelRatio).
+      const sx = canvas.width / box.width
+      const sy = canvas.height / box.height
+      const x = Math.max(0, Math.round((crop.x - box.x) * sx))
+      const y = Math.max(0, Math.round((crop.y - box.y) * sy))
+      const w = Math.min(canvas.width - x, Math.round(crop.w * sx))
+      const h = Math.min(canvas.height - y, Math.round(crop.h * sy))
+      if (w <= 0 || h <= 0) return 0
+      const data = canvas.getContext('2d')!.getImageData(x, y, w, h).data
+      let painted = 0
+      for (let k = 3; k < data.length; k += 4) if (data[k] > 16) painted++
+      return painted
+    },
+    { rect },
+  )
 }
 
 /** A locator's size in FLOW units (screen box / live zoom).
@@ -282,7 +285,9 @@ async function waitUntilHittable(
       async () =>
         page.evaluate((p) => {
           const el = document.elementFromPoint(p.x, p.y)
-          return el?.closest('.react-flow__node')?.getAttribute('data-id') ?? null
+          return (
+            el?.closest('.react-flow__node')?.getAttribute('data-id') ?? null
+          )
         }, point),
       { timeout: 10_000, intervals: [50] },
     )
@@ -354,7 +359,9 @@ async function waitForDropPersisted(page: Page, name: keyof typeof TABLE_IDS) {
           },
           encoding: 'utf8',
         })
-        const persisted = JSON.parse(out.trim().split('\n').pop() as string) as {
+        const persisted = JSON.parse(
+          out.trim().split('\n').pop() as string,
+        ) as {
           y: number
           members: Array<string>
         }
@@ -495,7 +502,9 @@ test.describe('draw an area around existing tables (todo #55)', () => {
     // position in one server-side transaction, so a reload must show `audit`
     // at its post-move position.
     await page.reload()
-    await expect(page.getByRole('heading', { name: 'E2E Area Draw' })).toBeVisible()
+    await expect(
+      page.getByRole('heading', { name: 'E2E Area Draw' }),
+    ).toBeVisible()
     await waitForSettled(nodeById(page, TABLE_IDS.audit))
     const reloaded = await tablePosition(page, 'audit')
     expect(reloaded.y).toBeCloseTo(after.y, 0)
@@ -534,7 +543,9 @@ test.describe('draw an area around existing tables (todo #55)', () => {
     // A reload re-renders from the DB, so the table must come back on the same
     // pixel it was dropped on.
     await page.reload()
-    await expect(page.getByRole('heading', { name: 'E2E Area Draw' })).toBeVisible()
+    await expect(
+      page.getByRole('heading', { name: 'E2E Area Draw' }),
+    ).toBeVisible()
     await waitForSettled(nodeById(page, TABLE_IDS.accounts))
     // Flow coordinates, not screen: the reload re-runs fitView, so the same
     // position comes back at a different zoom. `accounts` is still a member
@@ -663,7 +674,9 @@ test.describe('draw an area around existing tables (todo #55)', () => {
     // And the user can still resize it BY HAND, members and all — the resize
     // handles used to be hidden entirely once an area had members, because
     // auto-fit owned the bounds.
-    await areaNodes(page).first().click({ position: { x: 40, y: 6 } })
+    await areaNodes(page)
+      .first()
+      .click({ position: { x: 40, y: 6 } })
     const handle = page.locator('.react-flow__resize-control.bottom.right')
     await expect(handle).toBeVisible()
     const grip = await handle.boundingBox()
@@ -684,7 +697,9 @@ test.describe('draw an area around existing tables (todo #55)', () => {
     // The hand-picked size persists — nothing recomputes it on reload. Compared
     // in FLOW units, since the reload re-runs fitView at a different zoom.
     await page.reload()
-    await expect(page.getByRole('heading', { name: 'E2E Area Draw' })).toBeVisible()
+    await expect(
+      page.getByRole('heading', { name: 'E2E Area Draw' }),
+    ).toBeVisible()
     await waitForSettled(areaNodes(page).first())
     const reloadedFlow = await flowSize(page, areaNodes(page).first())
     expect(Math.abs(reloadedFlow.width - resizedFlow.width)).toBeLessThan(4)
