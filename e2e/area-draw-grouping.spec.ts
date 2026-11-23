@@ -327,6 +327,48 @@ async function dragTableIntoArea(page: Page, name: keyof typeof TABLE_IDS) {
   await waitForSettled(areaNodes(page).first())
 }
 
+const PERSISTED_AUDIT_SCRIPT = `
+import { Database } from 'bun:sqlite'
+const db = new Database(process.env.E2E_DB_PATH ?? 'data/app.db', { readonly: true })
+db.exec('PRAGMA busy_timeout = 30000')
+const t = db.query('SELECT positionY AS y FROM "DiagramTable" WHERE id = ?').get(process.env.TABLE_ID)
+const a = db.query('SELECT memberTableIds AS m FROM "Area" WHERE whiteboardId = ?').get(process.env.WB_ID)
+console.log(JSON.stringify({ y: t.y, members: JSON.parse(a.m ?? '[]') }))
+`
+
+/** Block until the drag-in has reached the database: the table is a persisted
+ * member of the area AND its persisted y equals the y on screen. Until then the
+ * drop is still in flight (position write, membership write, the state
+ * re-anchor that follows them), so a position read — or an area drag started —
+ * can land mid-reconcile under load and measure a table that is still moving
+ * into place. */
+async function waitForDropPersisted(page: Page, name: keyof typeof TABLE_IDS) {
+  await expect
+    .poll(
+      async () => {
+        const out = execFileSync('bun', ['-e', PERSISTED_AUDIT_SCRIPT], {
+          env: {
+            ...process.env,
+            TABLE_ID: TABLE_IDS[name],
+            WB_ID: IDS.adWhiteboard,
+          },
+          encoding: 'utf8',
+        })
+        const persisted = JSON.parse(out.trim().split('\n').pop() as string) as {
+          y: number
+          members: Array<string>
+        }
+        const shown = await tablePosition(page, name)
+        return (
+          persisted.members.includes(TABLE_IDS[name]) &&
+          Math.abs(persisted.y - shown.y) < 0.5
+        )
+      },
+      { timeout: 15000, intervals: [200] },
+    )
+    .toBe(true)
+}
+
 /** Drag the created area by its header (the label strip — the area body's own
  * drag surface) and return the flow-space delta it actually moved. */
 async function dragAreaBy(page: Page, delta: { dx: number; dy: number }) {
@@ -436,6 +478,7 @@ test.describe('draw an area around existing tables (todo #55)', () => {
     // `audit` starts far outside the drawn rectangle — the previous cases
     // prove it is NOT a member. Dragging it in is the other half of #55.
     await dragTableIntoArea(page, 'audit')
+    await waitForDropPersisted(page, 'audit')
 
     const before = await tablePosition(page, 'audit')
 
