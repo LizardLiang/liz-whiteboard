@@ -757,7 +757,11 @@ export const RelationshipEdge = memo(
             style={{
               position: 'absolute',
               transform: `translate(-50%, -50%) translate(${placement.x}px,${placement.y}px)`,
-              pointerEvents: 'all',
+              // An unlabelled edge at rest paints nothing here, so it must not
+              // swallow clicks either: the hidden slot sits at the line's
+              // midpoint, which can be on top of a node's own buttons. The
+              // path's hover handler reveals the controls and re-enables this.
+              pointerEvents: isVisible || label || isEditing ? 'all' : 'none',
               zIndex: Z_INDEX.EDGE_LABEL,
               // The top layer has zero width; without this the pill wraps per word.
               whiteSpace: 'nowrap',
