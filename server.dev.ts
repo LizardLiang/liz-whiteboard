@@ -26,6 +26,15 @@ process.on('uncaughtException', (error) => {
   console.error('Uncaught exception:', error)
 })
 
+// A listen failure (EADDRINUSE: another app holds the port) is fatal. Without
+// this handler the uncaughtException backstop above swallows it and the
+// process stays alive with no socket server, so the dev or e2e stack looks
+// healthy while every socket call hangs.
+httpServer.on('error', (error) => {
+  console.error(`[socket-io-dev] Cannot listen on port ${PORT}:`, error)
+  process.exit(1)
+})
+
 initializeSocketIO(httpServer)
 
 httpServer.listen(PORT, '0.0.0.0', () => {

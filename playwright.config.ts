@@ -47,7 +47,12 @@ const SERVER_PATH = `${resolve('node_modules/.bin')}${delimiter}${process.env[PA
 function slotServer(i: number) {
   const { web, socket } = slotPorts(i)
   return {
-    command: `concurrently "vite dev --host 0.0.0.0 --port ${web} --strictPort" "dotenv -e .env.local -- bun run server.dev.ts"${process.env.E2E_SRV_LOG ? ` > ${process.env.E2E_SRV_LOG}/srv-${i}.log 2>&1` : ''}`,
+    // --kill-others: if one process dies (e.g. server.dev.ts on EADDRINUSE
+    // because another app holds the socket port), the whole stack exits and
+    // Playwright fails at startup. Without it, Vite alone still answers on
+    // the web port, the stack looks healthy, and every socket-ack test fails
+    // later with no hint of the cause.
+    command: `concurrently --kill-others "vite dev --host 0.0.0.0 --port ${web} --strictPort" "dotenv -e .env.local -- bun run server.dev.ts"${process.env.E2E_SRV_LOG ? ` > ${process.env.E2E_SRV_LOG}/srv-${i}.log 2>&1` : ''}`,
     url: `http://localhost:${web}`,
     // A stale stack on a slot port would serve another database. Fail instead.
     reuseExistingServer: false,
