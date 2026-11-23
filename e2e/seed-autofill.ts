@@ -16,6 +16,8 @@ const DB_PATH =
   process.env.E2E_DB_PATH ?? new URL('../data/app.db', import.meta.url).pathname
 
 const db = new Database(DB_PATH)
+// Retry on a held write lock instead of throwing SQLITE_BUSY (the live server writes concurrently).
+db.exec('PRAGMA busy_timeout = 30000')
 db.exec('PRAGMA foreign_keys = ON')
 
 const owned = db

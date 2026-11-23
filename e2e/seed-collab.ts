@@ -26,6 +26,8 @@ async function hashPassword(password: string): Promise<string> {
 }
 
 const db = new Database(DB_PATH)
+// Retry on a held write lock instead of throwing SQLITE_BUSY (the live server writes concurrently).
+db.exec('PRAGMA busy_timeout = 30000')
 db.exec('PRAGMA foreign_keys = ON')
 const now = Date.now()
 
