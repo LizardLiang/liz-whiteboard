@@ -88,6 +88,52 @@ describe('ColumnDetailsPopover', () => {
     fireEvent.blur(input)
     expect(onSave).toHaveBeenCalledWith({ displayName: '' })
   })
+
+  it('never writes an untouched field a peer changed while open', () => {
+    const onSave = vi.fn()
+    const { rerender } = render(
+      <ColumnDetailsPopover column={empty} onSave={onSave} />,
+    )
+    fireEvent.click(screen.getByTestId('column-details-trigger'))
+    rerender(
+      <ColumnDetailsPopover column={{ ...empty, length: '50' }} onSave={onSave} />,
+    )
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: 'Escape',
+    })
+    expect(onSave).not.toHaveBeenCalled()
+  })
+
+  it('sends two changed fields as one patch on close', () => {
+    const onSave = vi.fn()
+    render(<ColumnDetailsPopover column={empty} onSave={onSave} />)
+    fireEvent.click(screen.getByTestId('column-details-trigger'))
+    fireEvent.change(screen.getByTestId('column-details-length'), {
+      target: { value: '8' },
+    })
+    fireEvent.change(screen.getByTestId('column-details-codeTable'), {
+      target: { value: 'ROLE' },
+    })
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: 'Escape',
+    })
+    expect(onSave).toHaveBeenCalledTimes(1)
+    expect(onSave).toHaveBeenCalledWith({ length: '8', codeTable: 'ROLE' })
+  })
+
+  it('flushes a dirty field when unmounted without a blur', () => {
+    const onSave = vi.fn()
+    const { unmount } = render(
+      <ColumnDetailsPopover column={empty} onSave={onSave} />,
+    )
+    fireEvent.click(screen.getByTestId('column-details-trigger'))
+    fireEvent.change(screen.getByTestId('column-details-length'), {
+      target: { value: '9' },
+    })
+    unmount()
+    expect(onSave).toHaveBeenCalledTimes(1)
+    expect(onSave).toHaveBeenCalledWith({ length: '9' })
+  })
 })
 
 describe('ColumnRow details trigger', () => {
@@ -143,5 +189,18 @@ describe('TableDisplayNamePopover', () => {
     fireEvent.change(input, { target: { value: '角色檔' } })
     fireEvent.blur(input)
     expect(onSave).toHaveBeenCalledWith('角色檔')
+  })
+
+  it('never writes an untouched 中文名稱 a peer changed while open', () => {
+    const onSave = vi.fn()
+    const { rerender } = render(
+      <TableDisplayNamePopover displayName={null} onSave={onSave} />,
+    )
+    fireEvent.click(screen.getByTestId('table-display-name-trigger'))
+    rerender(<TableDisplayNamePopover displayName="同事改的" onSave={onSave} />)
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: 'Escape',
+    })
+    expect(onSave).not.toHaveBeenCalled()
   })
 })

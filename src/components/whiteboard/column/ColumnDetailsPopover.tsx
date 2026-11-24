@@ -5,7 +5,7 @@
  * flex sibling, so it never covers the row text. A field saves on blur.
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { SlidersHorizontal } from 'lucide-react'
 import type { Column } from '@/data/models'
 import {
@@ -57,25 +57,44 @@ export function ColumnDetailsPopover({
   const t = useT()
   const [open, setOpen] = useState(false)
   const [values, setValues] = useState(() => readValues(column))
+  // Values as they were when the inputs were last synced; a field is dirty
+  // only when the user moved it away from this snapshot.
+  const baseline = useRef(values)
+  const latest = useRef({ values, onSave })
+  latest.current = { values, onSave }
 
   // Inbound real-time edits refresh the inputs while the popover is closed.
   const { displayName, length, defaultValue, codeTable } = column
   useEffect(() => {
-    if (!open)
-      setValues(readValues({ displayName, length, defaultValue, codeTable }))
+    if (open) return
+    const next = readValues({ displayName, length, defaultValue, codeTable })
+    baseline.current = next
+    setValues(next)
   }, [displayName, length, defaultValue, codeTable, open])
 
   const hasDetails = FIELDS.some(({ key }) => Boolean(column[key]))
 
-  const commit = (key: ColumnDetailsField) => {
-    const saved = column[key] ?? ''
-    if (values[key] !== saved) onSave({ [key]: values[key] })
+  // Sends every dirty field as one patch, then moves the snapshot forward so
+  // the same edit is never sent twice.
+  const flushRef = useRef(() => {})
+  flushRef.current = () => {
+    const { values: current, onSave: save } = latest.current
+    const patch: ColumnDetailsPatch = {}
+    for (const { key } of FIELDS) {
+      if (current[key] !== baseline.current[key]) patch[key] = current[key]
+    }
+    if (Object.keys(patch).length === 0) return
+    baseline.current = { ...baseline.current, ...patch }
+    save(patch)
   }
+
+  // Zoom-out swaps the row and unmounts the popover without a blur.
+  useEffect(() => () => flushRef.current(), [])
 
   // Closing (Escape, outside click) unmounts the inputs without a blur, so
   // flush every changed field here.
   const handleOpenChange = (next: boolean) => {
-    if (!next) FIELDS.forEach(({ key }) => commit(key))
+    if (!next) flushRef.current()
     setOpen(next)
   }
 
@@ -131,7 +150,7 @@ export function ColumnDetailsPopover({
                     [key]: e.target.value.slice(0, max),
                   }))
                 }
-                onBlur={() => commit(key)}
+                onBlur={() => flushRef.current()}
                 onKeyDown={(e) => {
                   e.stopPropagation()
                   if (e.key === 'Enter') e.currentTarget.blur()

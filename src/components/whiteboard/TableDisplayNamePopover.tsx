@@ -4,7 +4,7 @@
  * the value saves on blur through the table:update pipeline.
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Languages } from 'lucide-react'
 import { MAX_DISPLAY_NAME_LENGTH } from '@/data/schema'
 import {
@@ -27,14 +27,28 @@ export function TableDisplayNamePopover({
   const t = useT()
   const [open, setOpen] = useState(false)
   const [value, setValue] = useState(displayName ?? '')
+  // Value when the input was last synced; only a move away from it is saved.
+  const baseline = useRef(value)
+  const latest = useRef({ value, onSave })
+  latest.current = { value, onSave }
 
   useEffect(() => {
-    if (!open) setValue(displayName ?? '')
+    if (open) return
+    baseline.current = displayName ?? ''
+    setValue(baseline.current)
   }, [displayName, open])
 
-  const commit = () => {
-    if (value !== (displayName ?? '')) onSave(value)
+  const flushRef = useRef(() => {})
+  flushRef.current = () => {
+    const { value: current, onSave: save } = latest.current
+    if (current === baseline.current) return
+    baseline.current = current
+    save(current)
   }
+  const commit = () => flushRef.current()
+
+  // Zoom-out or Focus view unmounts the popover without a blur.
+  useEffect(() => () => flushRef.current(), [])
 
   // Closing (Escape, outside click) unmounts the input without a blur.
   const handleOpenChange = (next: boolean) => {

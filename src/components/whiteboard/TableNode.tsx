@@ -1517,7 +1517,9 @@ export const TableNode = memo(
                     onDelete={handleDeleteColumn}
                     onDuplicate={handleDuplicateColumn}
                     onDescriptionUpdate={handleDescriptionUpdate}
-                    onDetailsUpdate={handleDetailsUpdate}
+                    onDetailsUpdate={
+                      onColumnUpdate ? handleDetailsUpdate : undefined
+                    }
                     edges={edges}
                     showMode={showMode}
                     isDraggingActive={activeId === column.id}
