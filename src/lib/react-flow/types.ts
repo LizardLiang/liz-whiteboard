@@ -199,6 +199,9 @@ export interface TableNodeData extends Record<string, unknown> {
 
   /** Callback to rename the table from its header — fires table:update with `name`. */
   onTableRename?: (tableId: string, name: string) => void
+
+  /** Callback to save the table's 中文名稱 — fires table:update with `displayName`. */
+  onTableDisplayNameSave?: (tableId: string, displayName: string) => void
 }
 
 /**

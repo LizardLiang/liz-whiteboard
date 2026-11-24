@@ -1,0 +1,95 @@
+/**
+ * TableDisplayNamePopover — popover for a table's 中文名稱 (displayName), the
+ * table-definition export's 中文檔案名稱. Same popover style as the table note;
+ * the value saves on blur through the table:update pipeline.
+ */
+
+import { useEffect, useState } from 'react'
+import { Languages } from 'lucide-react'
+import { MAX_DISPLAY_NAME_LENGTH } from '@/data/schema'
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover'
+import { Input } from '@/components/ui/input'
+import { useT } from '@/lib/i18n/use-t'
+
+interface TableDisplayNamePopoverProps {
+  displayName: string | null
+  onSave: (displayName: string) => void
+}
+
+export function TableDisplayNamePopover({
+  displayName,
+  onSave,
+}: TableDisplayNamePopoverProps) {
+  const t = useT()
+  const [open, setOpen] = useState(false)
+  const [value, setValue] = useState(displayName ?? '')
+
+  useEffect(() => {
+    if (!open) setValue(displayName ?? '')
+  }, [displayName, open])
+
+  const commit = () => {
+    if (value !== (displayName ?? '')) onSave(value)
+  }
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          aria-label={t('whiteboard.tableDisplayName.edit')}
+          title={t('whiteboard.tableDisplayName.title')}
+          data-testid="table-display-name-trigger"
+          className="nodrag nowheel table-note-btn"
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            opacity: displayName || open ? 0.8 : 0,
+            flexShrink: 0,
+            background: 'none',
+            border: 'none',
+            cursor: 'pointer',
+            padding: '2px',
+            color: displayName
+              ? 'var(--rf-edge-stroke-selected, #6366f1)'
+              : 'var(--rf-table-header-text)',
+            transition: 'opacity 0.1s',
+            lineHeight: 1,
+            display: 'flex',
+            alignItems: 'center',
+          }}
+        >
+          <Languages size={14} />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        side="right"
+        align="start"
+        className="w-64 p-3"
+        onClick={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        <Input
+          aria-label={t('whiteboard.tableDisplayName.edit')}
+          data-testid="table-display-name-input"
+          placeholder={t('whiteboard.tableDisplayName.placeholder')}
+          value={value}
+          maxLength={MAX_DISPLAY_NAME_LENGTH}
+          className="h-8 text-xs"
+          autoFocus
+          onChange={(e) =>
+            setValue(e.target.value.slice(0, MAX_DISPLAY_NAME_LENGTH))
+          }
+          onBlur={commit}
+          onKeyDown={(e) => {
+            e.stopPropagation()
+            if (e.key === 'Enter') e.currentTarget.blur()
+          }}
+        />
+      </PopoverContent>
+    </Popover>
+  )
+}

@@ -26,7 +26,7 @@ export function FieldsGrid({ table }: { table: FieldsGridTable }) {
     </p>
   ) : (
     <table
-      className="w-full min-w-[40rem] table-fixed border-collapse text-sm"
+      className="w-full min-w-[64rem] table-fixed border-collapse text-sm"
       aria-label={t('whiteboard.fieldsDrawer.fieldList')}
     >
       {/* Fixed widths for the short columns; Comment takes the rest. */}
@@ -35,6 +35,10 @@ export function FieldsGrid({ table }: { table: FieldsGridTable }) {
         <col className="w-[7.5rem]" />
         <col className="w-[5.5rem]" />
         <col className="w-[5rem]" />
+        <col className="w-[8rem]" />
+        <col className="w-[5rem]" />
+        <col className="w-[7rem]" />
+        <col className="w-[8rem]" />
         <col />
       </colgroup>
       <thead className="sticky top-0 z-10">
@@ -50,6 +54,18 @@ export function FieldsGrid({ table }: { table: FieldsGridTable }) {
           </th>
           <th scope="col" className={cell}>
             {t('whiteboard.fieldsDrawer.nullable')}
+          </th>
+          <th scope="col" className={cell}>
+            {t('whiteboard.fieldsDrawer.displayName')}
+          </th>
+          <th scope="col" className={cell}>
+            {t('whiteboard.fieldsDrawer.length')}
+          </th>
+          <th scope="col" className={cell}>
+            {t('whiteboard.fieldsDrawer.defaultValue')}
+          </th>
+          <th scope="col" className={cell}>
+            {t('whiteboard.fieldsDrawer.codeTable')}
           </th>
           <th scope="col" className={cell}>
             {t('whiteboard.fieldsDrawer.comment')}
@@ -83,6 +99,12 @@ export function FieldsGrid({ table }: { table: FieldsGridTable }) {
                 ? t('whiteboard.fieldsDrawer.yes')
                 : t('whiteboard.fieldsDrawer.no')}
             </td>
+            <td className={cell} data-testid="fields-drawer-display-name">
+              {col.displayName}
+            </td>
+            <td className={`${cell} font-mono text-xs`}>{col.length}</td>
+            <td className={`${cell} font-mono text-xs`}>{col.defaultValue}</td>
+            <td className={cell}>{col.codeTable}</td>
             <td
               className={`${cell} whitespace-pre-wrap`}
               data-testid="fields-drawer-comment"

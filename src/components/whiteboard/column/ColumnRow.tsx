@@ -11,8 +11,10 @@ import { InlineNameEditor } from './InlineNameEditor'
 import { DataTypeSelector } from './DataTypeSelector'
 import { ConstraintBadges } from './ConstraintBadges'
 import { ColumnNotePopover } from './ColumnNotePopover'
+import { ColumnDetailsPopover } from './ColumnDetailsPopover'
 import { DragHandle } from './DragHandle'
 import { ColumnHandles } from './ColumnHandles'
+import type { ColumnDetailsPatch } from './ColumnDetailsPopover'
 import type { Column } from '@/data/models'
 import type { RelationshipEdgeType, ShowMode } from '@/lib/react-flow/types'
 import type { DataType } from '@/data/schema'
@@ -75,6 +77,8 @@ export interface ColumnRowProps {
   onDelete: (column: Column) => void
   onDuplicate?: (column: Column) => void
   onDescriptionUpdate: (columnId: string, description: string) => void
+  /** Saves 中文名稱 / 長度 / 初始值 / 代碼檔 from the Column details popover. */
+  onDetailsUpdate?: (columnId: string, patch: ColumnDetailsPatch) => void
   edges: Array<RelationshipEdgeType>
   showMode?: ShowMode
   /** Called when user presses pointer on the drag handle */
@@ -96,6 +100,7 @@ export const ColumnRow = memo(
     onDelete,
     onDuplicate,
     onDescriptionUpdate,
+    onDetailsUpdate,
     edges: _edges,
     showMode = 'ALL_FIELDS',
     onDragHandlePointerDown,
@@ -290,6 +295,14 @@ export const ColumnRow = memo(
           )}
         </div>
 
+        {/* Column details popover — 中文名稱 / 長度 / 初始值 / 代碼檔; write action, hidden for viewers */}
+        {canEdit && onDetailsUpdate && (
+          <ColumnDetailsPopover
+            column={column}
+            onSave={(patch) => onDetailsUpdate(column.id, patch)}
+          />
+        )}
+
         {/* Column note popover — editing a note is a write action; hidden for view-only viewers */}
         {canEdit && (
           <ColumnNotePopover
@@ -379,6 +392,7 @@ export const ColumnRow = memo(
     if (prev.onDelete !== next.onDelete) return false
     if (prev.onDuplicate !== next.onDuplicate) return false
     if (prev.onDescriptionUpdate !== next.onDescriptionUpdate) return false
+    if (prev.onDetailsUpdate !== next.onDetailsUpdate) return false
     if (prev.showMode !== next.showMode) return false
 
     // Check if editing state changed for this column

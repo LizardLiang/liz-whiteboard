@@ -19,7 +19,9 @@ import { TableNodeContextMenu } from './TableNodeContextMenu'
 import { TableRelationsPanel } from './TableRelationsPanel'
 import { CommentThreadPopover } from './CommentThreadPopover'
 import { TableNotePopover } from './TableNotePopover'
+import { TableDisplayNamePopover } from './TableDisplayNamePopover'
 import { useWhiteboardPermissions } from './whiteboard-permissions-context'
+import type { ColumnDetailsPatch } from './column/ColumnDetailsPopover'
 import type { Column } from '@/data/models'
 import type {
   RelationshipEdgeType,
@@ -186,6 +188,7 @@ export const TableNode = memo(
       onResolveComment,
       onTableNoteSave,
       onTableRename,
+      onTableDisplayNameSave,
     } = data
 
     const columns = table.columns
@@ -641,6 +644,21 @@ export const TableNode = memo(
     const handleTableNoteSave = useCallback(
       (description: string) => onTableNoteSave?.(table.id, description),
       [table.id, onTableNoteSave],
+    )
+
+    // --- Table 中文名稱 handler ---
+    const handleTableDisplayNameSave = useCallback(
+      (displayName: string) => onTableDisplayNameSave?.(table.id, displayName),
+      [table.id, onTableDisplayNameSave],
+    )
+
+    // --- Column definition fields handler (中文名稱 / 長度 / 初始值 / 代碼檔) ---
+    const handleDetailsUpdate = useCallback(
+      (columnId: string, patch: ColumnDetailsPatch) => {
+        if (!onColumnUpdate) return
+        onColumnUpdate(columnId, table.id, patch)
+      },
+      [table.id, onColumnUpdate],
     )
 
     // --- Export DDL handler ---
@@ -1412,6 +1430,14 @@ export const TableNode = memo(
                 />
               )}
 
+              {/* Table 中文名稱 trigger — sits beside the note trigger. */}
+              {canEdit && onTableDisplayNameSave && (
+                <TableDisplayNamePopover
+                  displayName={table.displayName ?? null}
+                  onSave={handleTableDisplayNameSave}
+                />
+              )}
+
               {/* Delete button — visible on header hover. View-only viewers
                   don't get this affordance at all (server also blocks it). */}
               {canEdit && (
@@ -1491,6 +1517,7 @@ export const TableNode = memo(
                     onDelete={handleDeleteColumn}
                     onDuplicate={handleDuplicateColumn}
                     onDescriptionUpdate={handleDescriptionUpdate}
+                    onDetailsUpdate={handleDetailsUpdate}
                     edges={edges}
                     showMode={showMode}
                     isDraggingActive={activeId === column.id}
@@ -1588,6 +1615,8 @@ export const TableNode = memo(
     if (prev.data.onResolveComment !== next.data.onResolveComment) return false
     if (prev.data.onTableNoteSave !== next.data.onTableNoteSave) return false
     if (prev.data.onTableRename !== next.data.onTableRename) return false
+    if (prev.data.onTableDisplayNameSave !== next.data.onTableDisplayNameSave)
+      return false
     return true
   },
 )

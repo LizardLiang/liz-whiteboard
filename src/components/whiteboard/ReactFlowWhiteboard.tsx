@@ -1223,6 +1223,7 @@ function ReactFlowWhiteboardInner({
               onRequestTableDelete: handleRequestTableDeleteRef.current,
               onTableNoteSave: handleTableNoteSaveRef.current,
               onTableRename: handleTableRenameRef.current,
+              onTableDisplayNameSave: handleTableDisplayNameSaveRef.current,
               onFocusTable: (tableId: string) =>
                 handleFocusTableRef.current(tableId),
               onJumpToTable: (tableId: string) =>
@@ -1279,6 +1280,7 @@ function ReactFlowWhiteboardInner({
             onRequestTableDelete: prev.data.onRequestTableDelete,
             onTableNoteSave: prev.data.onTableNoteSave,
             onTableRename: prev.data.onTableRename,
+            onTableDisplayNameSave: prev.data.onTableDisplayNameSave,
             onFocusTable: prev.data.onFocusTable,
             onJumpToTable: prev.data.onJumpToTable,
             onExportDdl: prev.data.onExportDdl,
@@ -2121,6 +2123,14 @@ function ReactFlowWhiteboardInner({
     [tableMutations],
   )
 
+  // Callback to save a table's 中文名稱 — same optimistic + rollback path.
+  const handleTableDisplayNameSave = useCallback(
+    (tableId: string, displayName: string) => {
+      tableMutations.updateTable(tableId, { displayName })
+    },
+    [tableMutations],
+  )
+
   // Callback to open the Focus view overlay for a table
   const handleFocusTable = useCallback(
     (tableId: string) => setFocusedTableId(tableId),
@@ -2257,6 +2267,7 @@ function ReactFlowWhiteboardInner({
   const handleRequestTableDeleteRef = useRef(handleRequestTableDelete)
   const handleTableNoteSaveRef = useRef(handleTableNoteSave)
   const handleTableRenameRef = useRef(handleTableRename)
+  const handleTableDisplayNameSaveRef = useRef(handleTableDisplayNameSave)
   const handleFocusTableRef = useRef(handleFocusTable)
   const handleJumpToRelatedTableRef = useRef(handleJumpToRelatedTable)
   const handleTogglePreviewTableRef = useRef(handleTogglePreviewTable)
@@ -2285,6 +2296,9 @@ function ReactFlowWhiteboardInner({
   useEffect(() => {
     handleTableRenameRef.current = handleTableRename
   }, [handleTableRename])
+  useEffect(() => {
+    handleTableDisplayNameSaveRef.current = handleTableDisplayNameSave
+  }, [handleTableDisplayNameSave])
   useEffect(() => {
     handleFocusTableRef.current = handleFocusTable
   }, [handleFocusTable])
@@ -2321,6 +2335,7 @@ function ReactFlowWhiteboardInner({
           onRequestTableDelete: handleRequestTableDeleteRef.current,
           onTableNoteSave: handleTableNoteSaveRef.current,
           onTableRename: handleTableRenameRef.current,
+          onTableDisplayNameSave: handleTableDisplayNameSaveRef.current,
           onFocusTable: (tableId: string) =>
             handleFocusTableRef.current(tableId),
           onJumpToTable: (tableId: string) =>
@@ -2368,6 +2383,7 @@ function ReactFlowWhiteboardInner({
           onRequestTableDelete: handleRequestTableDeleteRef.current,
           onTableNoteSave: handleTableNoteSaveRef.current,
           onTableRename: handleTableRenameRef.current,
+          onTableDisplayNameSave: handleTableDisplayNameSaveRef.current,
           onFocusTable: (tableId: string) =>
             handleFocusTableRef.current(tableId),
           onJumpToTable: (tableId: string) =>

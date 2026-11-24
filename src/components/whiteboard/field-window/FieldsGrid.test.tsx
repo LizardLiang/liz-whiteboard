@@ -31,6 +31,10 @@ function makeTable(): FieldsGridTable {
         isUnique: true,
         isNullable: true,
         description: 'login email',
+        displayName: '電子郵件',
+        length: '255',
+        defaultValue: "''",
+        codeTable: 'MAIL',
       },
       {
         ...base,
@@ -54,6 +58,15 @@ describe('FieldsGrid', () => {
     expect(rows[1].textContent).toContain('email')
     expect(rows[1].textContent).toContain('UQ')
     expect(rows[1].textContent).toContain('login email')
+  })
+
+  it('shows the table-definition fields of each column', () => {
+    render(<FieldsGrid table={makeTable()} />)
+    const rows = screen.getAllByTestId('fields-drawer-row')
+    expect(rows[1].textContent).toContain('電子郵件')
+    expect(rows[1].textContent).toContain('255')
+    expect(rows[1].textContent).toContain('MAIL')
+    expect(screen.getByRole('columnheader', { name: '中文名稱' })).toBeTruthy()
   })
 
   it('shows a muted dash for an empty comment', () => {

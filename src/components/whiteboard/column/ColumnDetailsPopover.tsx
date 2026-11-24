@@ -1,0 +1,139 @@
+/**
+ * ColumnDetailsPopover — popover for the table-definition fields of a column:
+ * 中文名稱 (displayName), 長度 (length), 初始值 (defaultValue), 代碼檔 (codeTable).
+ * Modelled on ColumnNotePopover: the trigger sits beside the note button as a
+ * flex sibling, so it never covers the row text. A field saves on blur.
+ */
+
+import { useEffect, useState } from 'react'
+import { SlidersHorizontal } from 'lucide-react'
+import type { Column } from '@/data/models'
+import {
+  MAX_CODE_TABLE_LENGTH,
+  MAX_COLUMN_LENGTH_TEXT,
+  MAX_DEFAULT_VALUE_LENGTH,
+  MAX_DISPLAY_NAME_LENGTH,
+} from '@/data/schema'
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover'
+import { Input } from '@/components/ui/input'
+import { useT } from '@/lib/i18n/use-t'
+
+export type ColumnDetailsField =
+  'displayName' | 'length' | 'defaultValue' | 'codeTable'
+
+export type ColumnDetailsPatch = Partial<Record<ColumnDetailsField, string>>
+
+interface ColumnDetailsPopoverProps {
+  column: Pick<Column, ColumnDetailsField>
+  onSave: (patch: ColumnDetailsPatch) => void
+}
+
+const FIELDS: ReadonlyArray<{ key: ColumnDetailsField; max: number }> = [
+  { key: 'displayName', max: MAX_DISPLAY_NAME_LENGTH },
+  { key: 'length', max: MAX_COLUMN_LENGTH_TEXT },
+  { key: 'defaultValue', max: MAX_DEFAULT_VALUE_LENGTH },
+  { key: 'codeTable', max: MAX_CODE_TABLE_LENGTH },
+]
+
+function readValues(
+  column: Pick<Column, ColumnDetailsField>,
+): Record<ColumnDetailsField, string> {
+  return {
+    displayName: column.displayName ?? '',
+    length: column.length ?? '',
+    defaultValue: column.defaultValue ?? '',
+    codeTable: column.codeTable ?? '',
+  }
+}
+
+export function ColumnDetailsPopover({
+  column,
+  onSave,
+}: ColumnDetailsPopoverProps) {
+  const t = useT()
+  const [open, setOpen] = useState(false)
+  const [values, setValues] = useState(() => readValues(column))
+
+  // Inbound real-time edits refresh the inputs while the popover is closed.
+  const { displayName, length, defaultValue, codeTable } = column
+  useEffect(() => {
+    if (!open)
+      setValues(readValues({ displayName, length, defaultValue, codeTable }))
+  }, [displayName, length, defaultValue, codeTable, open])
+
+  const hasDetails = FIELDS.some(({ key }) => Boolean(column[key]))
+
+  const commit = (key: ColumnDetailsField) => {
+    const saved = column[key] ?? ''
+    if (values[key] !== saved) onSave({ [key]: values[key] })
+  }
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          aria-label={t('whiteboard.column.editDetails')}
+          data-testid="column-details-trigger"
+          className="nodrag nowheel column-note-btn"
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            opacity: hasDetails || open ? 0.8 : 0,
+            flexShrink: 0,
+            background: 'none',
+            border: 'none',
+            cursor: 'pointer',
+            padding: '2px',
+            color: hasDetails
+              ? 'var(--rf-edge-stroke-selected, #6366f1)'
+              : 'var(--rf-table-text)',
+            transition: 'opacity 0.1s',
+            lineHeight: 1,
+            display: 'flex',
+            alignItems: 'center',
+          }}
+        >
+          <SlidersHorizontal size={13} />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        side="right"
+        align="start"
+        className="w-64 p-3"
+        onClick={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        <div className="flex flex-col gap-2">
+          {FIELDS.map(({ key, max }) => (
+            <div key={key} className="flex flex-col gap-1">
+              <Input
+                aria-label={t(`whiteboard.column.details.${key}`)}
+                data-testid={`column-details-${key}`}
+                placeholder={t(`whiteboard.column.details.${key}`)}
+                value={values[key]}
+                maxLength={max}
+                className="h-8 text-xs"
+                autoFocus={key === 'displayName'}
+                onChange={(e) =>
+                  setValues((prev) => ({
+                    ...prev,
+                    [key]: e.target.value.slice(0, max),
+                  }))
+                }
+                onBlur={() => commit(key)}
+                onKeyDown={(e) => {
+                  e.stopPropagation()
+                  if (e.key === 'Enter') e.currentTarget.blur()
+                }}
+              />
+            </div>
+          ))}
+        </div>
+      </PopoverContent>
+    </Popover>
+  )
+}
