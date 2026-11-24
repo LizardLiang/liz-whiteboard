@@ -442,6 +442,14 @@ export const IDS = {
   schemaExpOrdersCustomerId: 'f2000000-0000-4000-8000-000000000009',
   schemaExpRelationship: 'f2000000-0000-4000-8000-00000000000a',
 
+  // Dedicated project for e2e/table-definition-export.spec.ts (see
+  // e2e/seed-table-definition.ts): one ERD board with the THOU and SCRole
+  // tables, in a project named THIS.
+  tdefProject: 'f3000000-0000-4000-8000-000000000001',
+  tdefBoard: 'f3000000-0000-4000-8000-000000000002',
+  tdefThou: 'f3000000-0000-4000-8000-000000000003',
+  tdefScrole: 'f3000000-0000-4000-8000-000000000004',
+
   // Dedicated user for the forgot-password suite — see
   // E2E_RESET_USER's comment above for why this is separate from E2E_USER.
   resetPwUser: 'd0000000-0000-4000-8000-000000000001',
