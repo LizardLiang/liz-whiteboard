@@ -2,8 +2,9 @@
 // End-to-end coverage for the 檔案定義表 export: More tools → Export schema →
 // 檔案定義表 (.xlsx / .zip). One selected table downloads a .xlsx; two or more
 // download one .zip with a workbook per table; no selection exports every
-// table. The workbook cells are compared with the THOU / SCRole sample files
-// (values transcribed in e2e/table-definition-fixtures.ts).
+// table. The workbook cells are compared with the seeded fixture columns, whose
+// values are transcribed from the THOU / SCRole sample files
+// (e2e/table-definition-fixtures.ts) plus two generic-typed SCRole columns.
 //
 // Seeded by e2e/seed-table-definition.ts (dedicated project THIS, so no other
 // spec can change the board under this one). The export runs fully in the
@@ -19,6 +20,7 @@ import {
   DEFINITION_PROJECT_NAME,
   SCROLE_COLUMNS,
   SCROLE_DISPLAY_NAME,
+  SCROLE_GENERIC_COLUMNS,
   THOU_COLUMNS,
   THOU_DISPLAY_NAME,
 } from './table-definition-fixtures'
@@ -110,15 +112,11 @@ function readWorkbook(bytes: Buffer) {
 async function openBoard(page: Page) {
   trackAcks(page)
   await page.goto(BOARD_URL)
+  // The first load of a run compiles the route in the dev server: allow it.
   await expect(
     page.getByRole('heading', { name: 'Table Definition ERD' }),
-  ).toBeVisible()
+  ).toBeVisible({ timeout: 45_000 })
   await expect(page.getByRole('status', { name: 'Connected' })).toBeVisible()
-  // C1 reads the project name from the navigator's project tree; wait for the
-  // breadcrumb that renders from that same tree before exporting.
-  await expect(
-    page.getByText(DEFINITION_PROJECT_NAME, { exact: true }),
-  ).toBeVisible()
   await expect(tableNode(page, 'THOU').first()).toBeVisible()
   await expect(tableNode(page, 'SCRole').first()).toBeVisible()
 }
@@ -172,9 +170,13 @@ function expectColumnRows(
     const row = 5 + i
     expect(cell(`B${row}`), `B${row}`).toBe(c.name)
     expect(cell(`C${row}`), `C${row}`).toBe(c.displayName)
-    expect(cell(`D${row}`), `D${row}`).toBe(c.type.toUpperCase())
+    expect(cell(`D${row}`), `D${row}`).toBe(
+      c.exportedType ?? c.type.toUpperCase(),
+    )
     expect(cell(`E${row}`), `E${row}`).toBe(c.length ?? '')
-    expect(cell(`H${row}`), `H${row}`).toBe(c.defaultValue ?? '')
+    expect(cell(`H${row}`), `H${row}`).toBe(
+      c.exportedDefault ?? c.defaultValue ?? '',
+    )
     expect(cell(`P${row}`), `P${row}`).toBe(c.codeTable ?? '')
     expect(cell(`Q${row}`), `Q${row}`).toBe(c.description ?? '')
   })
@@ -217,8 +219,18 @@ test.describe('Export 檔案定義表', () => {
     const sheet = readWorkbook(bytes)
     expect(sheet.layout.get('E1')?.value).toBe('SCRole')
     expect(sheet.layout.get('E2')?.value).toBe(SCROLE_DISPLAY_NAME)
-    expectColumnRows(sheet.layout, SCROLE_COLUMNS)
-    expect(sheet.layout.has('B16')).toBe(false)
+    // C1 is filled on an export started right after the board loads.
+    expect(sheet.layout.get('C1')?.value).toBe(DEFINITION_PROJECT_NAME)
+    const columns = [...SCROLE_COLUMNS, ...SCROLE_GENERIC_COLUMNS]
+    expectColumnRows(sheet.layout, columns)
+    expect(sheet.layout.has(`B${5 + columns.length}`)).toBe(false)
+
+    // Generic types reach column D and the SQL sheet as T-SQL types.
+    const sql = [...sheet.sqlXml.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map(
+      (m) => xmlUnescape(m[1]),
+    )
+    expect(sql).toContain('    [Remark] [NVARCHAR] (50),')
+    expect(sql).toContain('    [RowSeq] [INT] IDENTITY(1,1) NOT NULL,')
   })
 
   test('no selection exports every table as a .zip', async ({ page }) => {
@@ -240,7 +252,7 @@ test.describe('Export 檔案定義表', () => {
     )
   })
 
-  test('the THOU workbook matches the sample file cell by cell', async ({
+  test('the THOU workbook round-trips the seeded fixture columns', async ({
     page,
   }) => {
     await openBoard(page)

@@ -5,7 +5,7 @@
 // exported workbook with them, so one list drives both sides.
 //
 // `type` is the lower-case type the whiteboard stores; the export upper-cases
-// it (column D). `length` stays text, as the column field is text.
+// it (column D) unless it is a generic type with a T-SQL mapping. `length` stays text, as the column field is text.
 
 export interface DefinitionFixtureColumn {
   name: string
@@ -15,6 +15,10 @@ export interface DefinitionFixtureColumn {
   defaultValue?: string
   codeTable?: string
   description?: string
+  /** Column D when it is not just `type` upper-cased (a generic type). */
+  exportedType?: string
+  /** Column H when the export fills it from the type (serial). */
+  exportedDefault?: string
 }
 
 const sys = (code: string) => `SystemCode. CodeType='${code}'`
@@ -285,4 +289,23 @@ export const SCROLE_COLUMNS: Array<DefinitionFixtureColumn> = [
     length: '10',
   },
   { name: 'TenantID', displayName: 'TenantID', type: 'varchar', length: '20' },
+]
+
+/** Generic-typed columns appended to SCRole (not in the sample file): the
+ * export maps them to T-SQL types. */
+export const SCROLE_GENERIC_COLUMNS: Array<DefinitionFixtureColumn> = [
+  {
+    name: 'Remark',
+    displayName: '備註',
+    type: 'string',
+    length: '50',
+    exportedType: 'NVARCHAR',
+  },
+  {
+    name: 'RowSeq',
+    displayName: '列序號',
+    type: 'serial',
+    exportedType: 'INT',
+    exportedDefault: 'IDENTITY(1,1)',
+  },
 ]

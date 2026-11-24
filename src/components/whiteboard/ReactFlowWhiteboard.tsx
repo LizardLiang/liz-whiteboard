@@ -214,6 +214,7 @@ import { useColumnReorderCollaboration } from '@/hooks/use-column-reorder-collab
 import { getSessionUserId } from '@/lib/session-user-id'
 import { safeGetItem, safeSetItem } from '@/lib/safe-storage'
 import { classifyQueryFailure, isUnauthorizedError } from '@/lib/auth/errors'
+import { getProject } from '@/routes/api/projects'
 import { useAuthContext } from '@/components/auth/AuthContext'
 import { useZenMode } from '@/hooks/use-zen-mode'
 import { useT } from '@/lib/i18n/use-t'
@@ -4584,22 +4585,36 @@ function ReactFlowWhiteboardInner({
   // Reads the live React Flow nodes and edges — the same source the DDL
   // export uses — so the file matches what is on screen.
   const handleExportSchema = useCallback(
-    (options: SchemaExportOptions) => {
+    async (options: SchemaExportOptions) => {
       const cachedWhiteboard = queryClient.getQueryData([
         'whiteboard',
         whiteboardId,
       ])
-      const whiteboardName =
+      const cached =
         cachedWhiteboard && !isUnauthorizedError(cachedWhiteboard)
-          ? (cachedWhiteboard as { name?: string }).name
+          ? (cachedWhiteboard as { name?: string; projectId?: string })
           : undefined
+      const whiteboardName = cached?.name
       if (options.format === 'definition') {
-        // C1 (系統名稱) is the project's name, read from the navigator's
-        // cached project tree; blank when that tree is not loaded.
-        const projectName = findProjectNameOfWhiteboard(
+        // C1 (系統名稱) is the project's name: from the navigator's cached
+        // tree when loaded, else from the board's own project, fetched now.
+        let projectName = findProjectNameOfWhiteboard(
           queryClient.getQueryData(['projects', 'tree']),
           whiteboardId,
         )
+        if (projectName === undefined && cached?.projectId) {
+          const projectId = cached.projectId
+          try {
+            const project = await queryClient.fetchQuery({
+              queryKey: ['project', projectId],
+              queryFn: () => getProject({ data: projectId }),
+              staleTime: 1000 * 30,
+            })
+            if ('name' in project) projectName = project.name
+          } catch {
+            // The export still runs; C1 stays blank.
+          }
+        }
         const file = buildTableDefinitionExport(
           getNodes(),
           projectName,

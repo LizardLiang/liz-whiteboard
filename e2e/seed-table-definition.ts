@@ -12,6 +12,7 @@ import {
   DEFINITION_PROJECT_NAME,
   SCROLE_COLUMNS,
   SCROLE_DISPLAY_NAME,
+  SCROLE_GENERIC_COLUMNS,
   THOU_COLUMNS,
   THOU_DISPLAY_NAME,
 } from './table-definition-fixtures'
@@ -101,7 +102,10 @@ function table(
 }
 
 table(IDS.tdefThou, 'THOU', THOU_DISPLAY_NAME, 120, THOU_COLUMNS)
-table(IDS.tdefScrole, 'SCRole', SCROLE_DISPLAY_NAME, 700, SCROLE_COLUMNS)
+table(IDS.tdefScrole, 'SCRole', SCROLE_DISPLAY_NAME, 700, [
+  ...SCROLE_COLUMNS,
+  ...SCROLE_GENERIC_COLUMNS,
+])
 
 db.close()
 console.log(`[e2e seed] table definition ok — whiteboard ${IDS.tdefBoard}`)
