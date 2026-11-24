@@ -508,14 +508,17 @@ function uniqueNames(stems: Array<string>, extension: string): Array<string> {
   const seen = new Map<string, number>()
   const used = new Set<string>()
   return stems.map((stem) => {
-    let n = seen.get(stem) ?? 0
+    // Compare case-insensitively: Windows and macOS extract Users.xlsx and
+    // users.xlsx to the same file.
+    const key = stem.toLowerCase()
+    let n = seen.get(key) ?? 0
     let name: string
     do {
       n += 1
       name = `${n === 1 ? stem : `${stem}-${n}`}${extension}`
-    } while (used.has(name))
-    seen.set(stem, n)
-    used.add(name)
+    } while (used.has(name.toLowerCase()))
+    seen.set(key, n)
+    used.add(name.toLowerCase())
     return name
   })
 }

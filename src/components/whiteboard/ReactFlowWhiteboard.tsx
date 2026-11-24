@@ -4570,9 +4570,17 @@ function ReactFlowWhiteboardInner({
   )
 
   // Tables a 檔案定義表 export covers, for the Export schema dialog's count.
-  const definitionTables = useMemo(() => countDefinitionTables(nodes), [nodes])
+  // The canvas owns the live selection (this component's `nodes` carry no
+  // `selected` flag), so the count reads selectedSqlTableIds.
+  const definitionTables = useMemo(() => {
+    const selected = new Set(selectedSqlTableIds)
+    return countDefinitionTables(
+      nodes.map((node) => ({ ...node, selected: selected.has(node.id) })),
+    )
+  }, [nodes, selectedSqlTableIds])
 
-  // Export the schema (tables, columns, relationships) as Excel / JSON / XML.
+  // Export the schema as Excel / JSON / XML (tables, columns, relationships)
+  // or as 檔案定義表 workbooks (one per selected table, else all tables).
   // Reads the live React Flow nodes and edges — the same source the DDL
   // export uses — so the file matches what is on screen.
   const handleExportSchema = useCallback(
@@ -4601,7 +4609,10 @@ function ReactFlowWhiteboardInner({
         return
       }
       const schema = buildSchemaExport(getNodes(), getEdges(), whiteboardName)
-      downloadSchema(schema, { ...options, format: options.format })
+      downloadSchema(schema, {
+        headerLocale: options.headerLocale,
+        format: options.format,
+      })
     },
     [queryClient, whiteboardId, getNodes, getEdges],
   )

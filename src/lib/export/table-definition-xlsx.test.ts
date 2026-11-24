@@ -320,6 +320,22 @@ describe('buildTableDefinitionExport', () => {
     ])
   })
 
+  it('treats entry names that differ only by case as duplicates', () => {
+    const file = buildTableDefinitionExport(
+      [
+        tableNode('1', { name: 'Users', displayName: null, columns: [] }),
+        tableNode('2', { name: 'users', displayName: null, columns: [] }),
+      ],
+      'p',
+      'b',
+      NOW,
+    )!
+    expect([...unzipBytes(file.body).keys()]).toEqual([
+      'users.xlsx',
+      'Users-2.xlsx',
+    ])
+  })
+
   it('counts the tables an export would write', () => {
     expect(countDefinitionTables(nodes)).toEqual({
       count: 2,
