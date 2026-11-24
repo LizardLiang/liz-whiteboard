@@ -2,7 +2,7 @@
  * ColumnDetailsPopover — popover for the table-definition fields of a column:
  * 中文名稱 (displayName), 長度 (length), 初始值 (defaultValue), 代碼檔 (codeTable).
  * Modelled on ColumnNotePopover: the trigger sits beside the note button as a
- * flex sibling, so it never covers the row text. A field saves on blur.
+ * flex sibling, so it never covers the row text. Blur and close save the changed fields as one patch.
  */
 
 import { useEffect, useRef, useState } from 'react'

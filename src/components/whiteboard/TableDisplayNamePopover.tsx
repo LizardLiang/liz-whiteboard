@@ -47,7 +47,7 @@ export function TableDisplayNamePopover({
   }
   const commit = () => flushRef.current()
 
-  // Zoom-out or Focus view unmounts the popover without a blur.
+  // Zoom-out unmounts the popover without a blur.
   useEffect(() => () => flushRef.current(), [])
 
   // Closing (Escape, outside click) unmounts the input without a blur.
