@@ -114,6 +114,11 @@ async function openBoard(page: Page) {
     page.getByRole('heading', { name: 'Table Definition ERD' }),
   ).toBeVisible()
   await expect(page.getByRole('status', { name: 'Connected' })).toBeVisible()
+  // C1 reads the project name from the navigator's project tree; wait for the
+  // breadcrumb that renders from that same tree before exporting.
+  await expect(
+    page.getByText(DEFINITION_PROJECT_NAME, { exact: true }),
+  ).toBeVisible()
   await expect(tableNode(page, 'THOU').first()).toBeVisible()
   await expect(tableNode(page, 'SCRole').first()).toBeVisible()
 }
