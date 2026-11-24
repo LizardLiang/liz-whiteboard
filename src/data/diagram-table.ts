@@ -32,6 +32,7 @@ import {
 export const TABLE_EVENT_FIELDS = [
   'name',
   'description',
+  'displayName',
   'positionX',
   'positionY',
   'width',
@@ -97,6 +98,7 @@ export async function createDiagramTable(
         whiteboardId: validated.whiteboardId,
         name: validated.name,
         description: validated.description ?? null,
+        displayName: validated.displayName || null,
         positionX: validated.positionX ?? null,
         positionY: validated.positionY ?? null,
         width: validated.width ?? null,
@@ -295,6 +297,8 @@ export async function updateDiagramTable(
     if (validated.name !== undefined) values.name = validated.name
     if (validated.description !== undefined)
       values.description = validated.description
+    if (validated.displayName !== undefined)
+      values.displayName = validated.displayName || null
     if (validated.positionX !== undefined)
       values.positionX = validated.positionX
     if (validated.positionY !== undefined)

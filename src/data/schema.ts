@@ -43,6 +43,11 @@ const boardCoordSchema = z
 export const MAX_TEXT_SOURCE_LENGTH = 1_000_000
 /** Cap on table / column / relationship descriptions. */
 export const MAX_DESCRIPTION_LENGTH = 5000
+/** Caps on the table-definition fields (中文名稱, 長度, 初始值, 代碼檔). */
+export const MAX_DISPLAY_NAME_LENGTH = 100
+export const MAX_COLUMN_LENGTH_TEXT = 20
+export const MAX_DEFAULT_VALUE_LENGTH = 200
+export const MAX_CODE_TABLE_LENGTH = 200
 
 /** `limit` accepted by getRecentWhiteboards. */
 export const recentBoardsLimitSchema = z.number().int().min(1).max(100)
@@ -135,6 +140,8 @@ export const dataTypeSchema = z.enum([
   'string',
   'char',
   'varchar',
+  'nvarchar',
+  'nchar',
   'text',
   // Boolean
   'boolean',
@@ -232,6 +239,7 @@ export const createTableSchema = z.object({
   whiteboardId: z.string().uuid(),
   name: z.string().min(1).max(255),
   description: z.string().max(MAX_DESCRIPTION_LENGTH).optional(),
+  displayName: z.string().max(MAX_DISPLAY_NAME_LENGTH).optional(),
   positionX: boardCoordSchema.optional(),
   positionY: boardCoordSchema.optional(),
   width: z.number().finite().positive().max(MAX_BOARD_SIZE).optional(),
@@ -262,6 +270,10 @@ export const createColumnSchema = z.object({
   isUnique: z.boolean().default(false),
   isNullable: z.boolean().default(false),
   description: z.string().max(MAX_DESCRIPTION_LENGTH).optional(),
+  displayName: z.string().max(MAX_DISPLAY_NAME_LENGTH).optional(),
+  length: z.string().max(MAX_COLUMN_LENGTH_TEXT).optional(),
+  defaultValue: z.string().max(MAX_DEFAULT_VALUE_LENGTH).optional(),
+  codeTable: z.string().max(MAX_CODE_TABLE_LENGTH).optional(),
   order: z.number().int().min(0).default(0),
 })
 
@@ -293,6 +305,10 @@ export const updateColumnSchema = z.object({
   isUnique: z.boolean().optional(),
   isNullable: z.boolean().optional(),
   description: z.string().max(MAX_DESCRIPTION_LENGTH).optional(),
+  displayName: z.string().max(MAX_DISPLAY_NAME_LENGTH).optional(),
+  length: z.string().max(MAX_COLUMN_LENGTH_TEXT).optional(),
+  defaultValue: z.string().max(MAX_DEFAULT_VALUE_LENGTH).optional(),
+  codeTable: z.string().max(MAX_CODE_TABLE_LENGTH).optional(),
 })
 
 // ============================================================================

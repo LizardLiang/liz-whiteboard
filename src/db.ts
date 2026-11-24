@@ -352,6 +352,28 @@ export function ensureTableReferenceColumns(database: SqliteDatabase): void {
 }
 ensureTableReferenceColumns(db)
 
+// Additive column migration (table-definition export, 2026-11-24):
+// `DiagramTable` gained `displayName`; `Column` gained `displayName`,
+// `length`, `defaultValue` and `codeTable`. Same pattern as above: guarded on
+// `table_info`, nullable so no backfill is needed. Runs after the DiagramTable
+// rebuild, which re-creates that table from a column list that predates these.
+export function ensureDefinitionFieldColumns(database: SqliteDatabase): void {
+  const addMissing = (table: string, names: Array<string>): void => {
+    const cols = database
+      .prepare(`PRAGMA table_info("${table}")`)
+      .all() as Array<{ name: string }>
+    if (cols.length === 0) return
+    for (const name of names) {
+      if (!cols.some((c) => c.name === name)) {
+        database.exec(`ALTER TABLE "${table}" ADD COLUMN "${name}" TEXT`)
+      }
+    }
+  }
+  addMissing('DiagramTable', ['displayName'])
+  addMissing('Column', ['displayName', 'length', 'defaultValue', 'codeTable'])
+}
+ensureDefinitionFieldColumns(db)
+
 // Backfill ownerless projects to a pre-designated account (by email), if it
 // already exists. Runs once per process at DB-init time, before any HTTP
 // request (and therefore before any registration, including
@@ -633,6 +655,7 @@ export function mapDiagramTable(r: Row): DiagramTable | null {
     whiteboardId: r.whiteboardId as string,
     name: r.name as string,
     description: (r.description as string | null) ?? null,
+    displayName: (r.displayName as string | null) ?? null,
     positionX: r.positionX == null ? null : Number(r.positionX),
     positionY: r.positionY == null ? null : Number(r.positionY),
     width: r.width == null ? null : Number(r.width),
@@ -656,6 +679,10 @@ export function mapColumn(r: Row): Column | null {
     isUnique: fromDbBool(r.isUnique),
     isNullable: fromDbBool(r.isNullable),
     description: (r.description as string | null) ?? null,
+    displayName: (r.displayName as string | null) ?? null,
+    length: (r.length as string | null) ?? null,
+    defaultValue: (r.defaultValue as string | null) ?? null,
+    codeTable: (r.codeTable as string | null) ?? null,
     order: Number(r.order),
     sourceColumnId: (r.sourceColumnId as string | null) ?? null,
     createdAt: fromDbDate(r.createdAt),

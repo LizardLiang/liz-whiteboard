@@ -85,6 +85,8 @@ CREATE TABLE IF NOT EXISTS "DiagramTable" (
     "whiteboardId" TEXT NOT NULL,
     "name" TEXT NOT NULL,
     "description" TEXT,
+    -- Table 中文名稱 for the table-definition export.
+    "displayName" TEXT,
     "positionX" REAL,
     "positionY" REAL,
     "width" REAL,
@@ -112,6 +114,11 @@ CREATE TABLE IF NOT EXISTS "Column" (
     "isUnique" BOOLEAN NOT NULL DEFAULT false,
     "isNullable" BOOLEAN NOT NULL DEFAULT false,
     "description" TEXT,
+    -- Table-definition export fields (檔案定義表): 中文名稱, 長度, 初始值, 代碼檔.
+    "displayName" TEXT,
+    "length" TEXT,
+    "defaultValue" TEXT,
+    "codeTable" TEXT,
     "order" INTEGER NOT NULL DEFAULT 0,
     -- Set on the stub columns of a cross-file reference node (LizMeter #83):
     -- the id of the column in the source file this stub mirrors. Not a foreign

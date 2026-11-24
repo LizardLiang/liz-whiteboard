@@ -272,6 +272,8 @@ export interface DiagramTable {
   whiteboardId: string
   name: string
   description: string | null
+  /** Table 中文名稱 (table-definition export). */
+  displayName?: string | null
   positionX: number | null
   positionY: number | null
   width: number | null
@@ -301,6 +303,11 @@ export interface Column {
   isUnique: boolean
   isNullable: boolean
   description: string | null
+  /** 中文名稱, 長度, 初始值, 代碼檔 (table-definition export). */
+  displayName?: string | null
+  length?: string | null
+  defaultValue?: string | null
+  codeTable?: string | null
   order: number
   /**
    * Set only on a stub column of a cross-file reference node (LizMeter #83):

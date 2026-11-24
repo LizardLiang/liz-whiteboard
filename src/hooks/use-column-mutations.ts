@@ -97,6 +97,10 @@ export function useColumnMutations(
         isUnique: false,
         isNullable: false,
         description: null,
+        displayName: null,
+        length: null,
+        defaultValue: null,
+        codeTable: null,
         createdAt: new Date(),
         updatedAt: new Date(),
       }
@@ -420,6 +424,10 @@ export function useColumnMutations(
         isUnique: sourceColumn.isUnique,
         isNullable: sourceColumn.isNullable,
         description: sourceColumn.description,
+        displayName: sourceColumn.displayName,
+        length: sourceColumn.length,
+        defaultValue: sourceColumn.defaultValue,
+        codeTable: sourceColumn.codeTable,
         createdAt: new Date(),
         updatedAt: new Date(),
       }

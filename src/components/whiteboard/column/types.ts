@@ -50,6 +50,8 @@ export const DATA_TYPE_LABELS: Record<DataType, string> = {
   string: 'String',
   char: 'Char',
   varchar: 'VarChar',
+  nvarchar: 'NVarChar',
+  nchar: 'NChar',
   text: 'Text',
   // Boolean
   boolean: 'Boolean',
@@ -93,7 +95,7 @@ export const DATA_TYPE_GROUPS: Array<{
   },
   {
     heading: 'String',
-    types: ['string', 'char', 'varchar', 'text'],
+    types: ['string', 'char', 'varchar', 'nvarchar', 'nchar', 'text'],
   },
   {
     heading: 'Boolean',

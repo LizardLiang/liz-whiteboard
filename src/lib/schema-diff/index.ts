@@ -18,6 +18,10 @@ interface ColumnLike {
   isUnique: boolean
   isNullable: boolean
   description: string | null
+  displayName?: string | null
+  length?: string | null
+  defaultValue?: string | null
+  codeTable?: string | null
   order: number
 }
 
@@ -25,6 +29,7 @@ interface TableLike {
   id: string
   name: string
   description: string | null
+  displayName?: string | null
   positionX: number | null
   positionY: number | null
   width: number | null
@@ -143,6 +148,7 @@ function tableRow(table: TableLike): Row {
   return {
     name: table.name,
     description: table.description,
+    displayName: table.displayName ?? null,
     positionX: table.positionX,
     positionY: table.positionY,
     width: table.width,
@@ -159,6 +165,10 @@ function columnRow(column: ColumnLike): Row {
     isUnique: column.isUnique,
     isNullable: column.isNullable,
     description: column.description,
+    displayName: column.displayName ?? null,
+    length: column.length ?? null,
+    defaultValue: column.defaultValue ?? null,
+    codeTable: column.codeTable ?? null,
     order: column.order,
   }
 }

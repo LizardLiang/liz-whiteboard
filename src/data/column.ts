@@ -38,6 +38,10 @@ export const COLUMN_EVENT_FIELDS = [
   'isUnique',
   'isNullable',
   'description',
+  'displayName',
+  'length',
+  'defaultValue',
+  'codeTable',
   'order',
 ] as const
 
@@ -188,6 +192,10 @@ function insertColumn(validated: CreateColumn, ctx: ChangeContext): Column {
     isUnique: toDbBool(validated.isUnique),
     isNullable: toDbBool(validated.isNullable),
     description: validated.description ?? null,
+    displayName: validated.displayName || null,
+    length: validated.length || null,
+    defaultValue: validated.defaultValue || null,
+    codeTable: validated.codeTable || null,
     order: validated.order,
     createdAt: ts,
     updatedAt: ts,
@@ -330,6 +338,14 @@ export async function updateColumn(
       values.isNullable = toDbBool(validated.isNullable)
     if (validated.description !== undefined)
       values.description = validated.description
+    if (validated.displayName !== undefined)
+      values.displayName = validated.displayName || null
+    if (validated.length !== undefined)
+      values.length = validated.length || null
+    if (validated.defaultValue !== undefined)
+      values.defaultValue = validated.defaultValue || null
+    if (validated.codeTable !== undefined)
+      values.codeTable = validated.codeTable || null
     return writeColumnUpdate(id, values, ctx)
   } catch (error) {
     throw new Error(
@@ -532,6 +548,10 @@ export async function duplicateColumn(
         isUnique: source.isUnique,
         isNullable: source.isNullable,
         description: source.description ?? undefined,
+        displayName: source.displayName ?? undefined,
+        length: source.length ?? undefined,
+        defaultValue: source.defaultValue ?? undefined,
+        codeTable: source.codeTable ?? undefined,
         order: newOrder,
       },
       batchCtx,
