@@ -5,9 +5,10 @@
  * flex sibling, so it never covers the row text. Blur and close save the changed fields as one patch.
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { SlidersHorizontal } from 'lucide-react'
 import type { Column } from '@/data/models'
+import type { TranslationKey } from '@/lib/i18n/locales/en'
 import {
   MAX_CODE_TABLE_LENGTH,
   MAX_COLUMN_LENGTH_TEXT,
@@ -32,11 +33,31 @@ interface ColumnDetailsPopoverProps {
   onSave: (patch: ColumnDetailsPatch) => void
 }
 
-const FIELDS: ReadonlyArray<{ key: ColumnDetailsField; max: number }> = [
-  { key: 'displayName', max: MAX_DISPLAY_NAME_LENGTH },
-  { key: 'length', max: MAX_COLUMN_LENGTH_TEXT },
-  { key: 'defaultValue', max: MAX_DEFAULT_VALUE_LENGTH },
-  { key: 'codeTable', max: MAX_CODE_TABLE_LENGTH },
+const FIELDS: ReadonlyArray<{
+  key: ColumnDetailsField
+  max: number
+  labelKey: TranslationKey
+}> = [
+  {
+    key: 'displayName',
+    max: MAX_DISPLAY_NAME_LENGTH,
+    labelKey: 'whiteboard.column.details.displayName',
+  },
+  {
+    key: 'length',
+    max: MAX_COLUMN_LENGTH_TEXT,
+    labelKey: 'whiteboard.column.details.length',
+  },
+  {
+    key: 'defaultValue',
+    max: MAX_DEFAULT_VALUE_LENGTH,
+    labelKey: 'whiteboard.column.details.defaultValue',
+  },
+  {
+    key: 'codeTable',
+    max: MAX_CODE_TABLE_LENGTH,
+    labelKey: 'whiteboard.column.details.codeTable',
+  },
 ]
 
 function readValues(
@@ -55,6 +76,7 @@ export function ColumnDetailsPopover({
   onSave,
 }: ColumnDetailsPopoverProps) {
   const t = useT()
+  const idBase = useId()
   const [open, setOpen] = useState(false)
   const [values, setValues] = useState(() => readValues(column))
   // Values as they were when the inputs were last synced; a field is dirty
@@ -134,12 +156,17 @@ export function ColumnDetailsPopover({
         onPointerDown={(e) => e.stopPropagation()}
       >
         <div className="flex flex-col gap-2">
-          {FIELDS.map(({ key, max }) => (
+          {FIELDS.map(({ key, max, labelKey }) => (
             <div key={key} className="flex flex-col gap-1">
+              <label
+                htmlFor={`${idBase}-${key}`}
+                className="text-xs text-muted-foreground"
+              >
+                {t(labelKey)}
+              </label>
               <Input
-                aria-label={t(`whiteboard.column.details.${key}`)}
+                id={`${idBase}-${key}`}
                 data-testid={`column-details-${key}`}
-                placeholder={t(`whiteboard.column.details.${key}`)}
                 value={values[key]}
                 maxLength={max}
                 className="h-8 text-xs"

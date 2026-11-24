@@ -45,6 +45,18 @@ describe('ColumnDetailsPopover', () => {
     expect(get('codeTable')).toBe('THOU')
   })
 
+  it('shows a visible label tied to each input', () => {
+    render(<ColumnDetailsPopover column={empty} onSave={vi.fn()} />)
+    fireEvent.click(screen.getByTestId('column-details-trigger'))
+    for (const key of ['displayName', 'length', 'defaultValue', 'codeTable']) {
+      const input = screen.getByTestId<HTMLInputElement>(
+        `column-details-${key}`,
+      )
+      expect(input.labels?.length).toBe(1)
+      expect(input.labels?.[0].textContent).not.toBe('')
+    }
+  })
+
   it('saves only the changed field on blur', () => {
     const onSave = vi.fn()
     render(<ColumnDetailsPopover column={empty} onSave={onSave} />)
@@ -96,7 +108,10 @@ describe('ColumnDetailsPopover', () => {
     )
     fireEvent.click(screen.getByTestId('column-details-trigger'))
     rerender(
-      <ColumnDetailsPopover column={{ ...empty, length: '50' }} onSave={onSave} />,
+      <ColumnDetailsPopover
+        column={{ ...empty, length: '50' }}
+        onSave={onSave}
+      />,
     )
     fireEvent.keyDown(document.activeElement ?? document.body, {
       key: 'Escape',

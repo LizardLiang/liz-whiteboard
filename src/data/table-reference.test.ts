@@ -127,6 +127,30 @@ describe('createTableReference', () => {
     expect(ref.columns[0].dataType).toBe('string')
   })
 
+  it('copies the four definition fields onto the stub column', async () => {
+    const { local, source, sourceTable, otherCol } = makeTwoFileProject()
+    db.prepare(
+      'UPDATE "Column" SET "displayName" = ?, "length" = ?, "defaultValue" = ?, "codeTable" = ? WHERE "id" = ?',
+    ).run('客戶編號', '20', "''", 'SYS_Customer', otherCol.id)
+
+    const ref = await createTableReference(
+      {
+        whiteboardId: local.id,
+        sourceWhiteboardId: source.id,
+        sourceTableId: sourceTable.id,
+        sourceColumnIds: [otherCol.id],
+      },
+      SYSTEM,
+    )
+
+    expect(ref.columns[0]).toMatchObject({
+      displayName: '客戶編號',
+      length: '20',
+      defaultValue: "''",
+      codeTable: 'SYS_Customer',
+    })
+  })
+
   it('de-duplicates the stored name when a local table already owns it', async () => {
     const { local, source, sourceTable, idCol } = makeTwoFileProject()
     makeTable({ whiteboardId: local.id, name: 'orders' })
