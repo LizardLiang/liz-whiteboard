@@ -45,6 +45,9 @@ export interface ExportSchemaDialogProps {
   /** Called with the chosen options. A rejection keeps the dialog open; the
    * caller owns the user-facing error. */
   onExport: (options: SchemaExportOptions) => void | Promise<void>
+  /** Tables a 檔案定義表 export would write: the selected table nodes, else
+   * every table node. Drives the count line under the format list. */
+  definitionTables?: { count: number; fromSelection: boolean }
 }
 
 export function ExportSchemaDialog({
@@ -52,6 +55,7 @@ export function ExportSchemaDialog({
   onOpenChange,
   onCloseAutoFocus,
   onExport,
+  definitionTables = { count: 0, fromSelection: false },
 }: ExportSchemaDialogProps) {
   const { t, locale } = useI18n()
   const [format, setFormat] = useState<SchemaExportFormat>('xlsx')
@@ -102,9 +106,30 @@ export function ExportSchemaDialog({
                 </SelectItem>
                 <SelectItem value="json">JSON (.json)</SelectItem>
                 <SelectItem value="xml">XML (.xml)</SelectItem>
+                <SelectItem value="definition">
+                  {t('whiteboard.exportSchema.formatDefinition')}
+                </SelectItem>
               </SelectContent>
             </Select>
           </div>
+          {format === 'definition' && (
+            <p
+              className="text-sm text-muted-foreground"
+              data-testid="export-definition-count"
+            >
+              {definitionTables.count === 0
+                ? t('whiteboard.exportSchema.definitionNone')
+                : definitionTables.count === 1
+                  ? t('whiteboard.exportSchema.definitionOne')
+                  : definitionTables.fromSelection
+                    ? t('whiteboard.exportSchema.definitionSelected', {
+                        count: definitionTables.count,
+                      })
+                    : t('whiteboard.exportSchema.definitionAll', {
+                        count: definitionTables.count,
+                      })}
+            </p>
+          )}
           {/* JSON and XML keys are a machine-readable contract and stay
               English, so the language choice applies to Excel only. */}
           {format === 'xlsx' && (
@@ -151,7 +176,10 @@ export function ExportSchemaDialog({
           <Button
             type="button"
             onClick={() => void handleExportClick()}
-            disabled={isExporting}
+            disabled={
+              isExporting ||
+              (format === 'definition' && definitionTables.count === 0)
+            }
           >
             {isExporting
               ? t('whiteboard.exportSchema.exporting')

@@ -121,6 +121,12 @@ import {
 import { usePerfTrackerEnabled } from '@/hooks/use-perf-tracker-enabled'
 import { exportDiagramImage } from '@/lib/export/export-image'
 import { buildSchemaExport, downloadSchema } from '@/lib/export/schema-export'
+import {
+  buildTableDefinitionExport,
+  countDefinitionTables,
+  downloadDefinitionExport,
+  findProjectNameOfWhiteboard,
+} from '@/lib/export/table-definition-xlsx'
 import { ForceFullDetailContext } from '@/lib/react-flow/level-of-detail'
 import { planFrame } from '@/lib/render/framing'
 import { hasMinimumRole } from '@/lib/auth/permissions'
@@ -4563,6 +4569,9 @@ function ReactFlowWhiteboardInner({
     [queryClient, whiteboardId, getNodes],
   )
 
+  // Tables a 檔案定義表 export covers, for the Export schema dialog's count.
+  const definitionTables = useMemo(() => countDefinitionTables(nodes), [nodes])
+
   // Export the schema (tables, columns, relationships) as Excel / JSON / XML.
   // Reads the live React Flow nodes and edges — the same source the DDL
   // export uses — so the file matches what is on screen.
@@ -4576,8 +4585,23 @@ function ReactFlowWhiteboardInner({
         cachedWhiteboard && !isUnauthorizedError(cachedWhiteboard)
           ? (cachedWhiteboard as { name?: string }).name
           : undefined
+      if (options.format === 'definition') {
+        // C1 (系統名稱) is the project's name, read from the navigator's
+        // cached project tree; blank when that tree is not loaded.
+        const projectName = findProjectNameOfWhiteboard(
+          queryClient.getQueryData(['projects', 'tree']),
+          whiteboardId,
+        )
+        const file = buildTableDefinitionExport(
+          getNodes(),
+          projectName,
+          whiteboardName,
+        )
+        if (file) downloadDefinitionExport(file)
+        return
+      }
       const schema = buildSchemaExport(getNodes(), getEdges(), whiteboardName)
-      downloadSchema(schema, options)
+      downloadSchema(schema, { ...options, format: options.format })
     },
     [queryClient, whiteboardId, getNodes, getEdges],
   )
@@ -4687,6 +4711,7 @@ function ReactFlowWhiteboardInner({
               }
               onExport={handleExport}
               onExportSchema={handleExportSchema}
+              definitionTables={definitionTables}
               canExport={nodes.length > 0}
               viewerRole={viewerRole}
             />

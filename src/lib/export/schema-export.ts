@@ -15,12 +15,18 @@ import type { XlsxSheet } from './xlsx-writer'
 import type { Locale } from '@/lib/i18n/resolve-locale'
 import { translate } from '@/lib/i18n/translate'
 
-export type SchemaExportFormat = 'xlsx' | 'json' | 'xml'
+/** Formats that serialize the board's schema into one file body. */
+export type SchemaFileFormat = 'xlsx' | 'json' | 'xml'
+
+/** Dialog choices: the schema file formats and the 檔案定義表 export, which
+ * writes one workbook per table (see table-definition-xlsx.ts). */
+export type SchemaExportFormat = SchemaFileFormat | 'definition'
 
 export const SCHEMA_EXPORT_FORMATS: ReadonlyArray<SchemaExportFormat> = [
   'xlsx',
   'json',
   'xml',
+  'definition',
 ]
 
 export interface SchemaExportOptions {
@@ -377,7 +383,7 @@ export function schemaToXlsx(
 
 // ── Download ────────────────────────────────────────────────────────────────
 
-const MIME: Record<SchemaExportFormat, string> = {
+const MIME: Record<SchemaFileFormat, string> = {
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   json: 'application/json',
   xml: 'application/xml',
@@ -400,7 +406,7 @@ export function schemaFileStem(name: string | null | undefined): string {
 /** Serialize the schema in one format; returns the file body and its name. */
 export function serializeSchema(
   schema: SchemaExport,
-  { format, headerLocale }: SchemaExportOptions,
+  { format, headerLocale }: SchemaExportOptions & { format: SchemaFileFormat },
 ): { body: string | Uint8Array; filename: string; mime: string } {
   const stem = schemaFileStem(schema.whiteboard)
   const body =
@@ -415,7 +421,7 @@ export function serializeSchema(
 /** Serialize the schema and start a browser download. */
 export function downloadSchema(
   schema: SchemaExport,
-  options: SchemaExportOptions,
+  options: SchemaExportOptions & { format: SchemaFileFormat },
 ): string {
   const { body, filename, mime } = serializeSchema(schema, options)
   const blob = new Blob([body as BlobPart], { type: mime })

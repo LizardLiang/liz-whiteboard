@@ -173,6 +173,8 @@ export interface ToolbarProps {
    * Export schema item is rendered. Disabled with `canExport`, like the
    * image export. Rejection is caught here and shown as an error toast. */
   onExportSchema?: (options: SchemaExportOptions) => void | Promise<void>
+  /** Tables the 檔案定義表 export would write (selected, else all). */
+  definitionTables?: { count: number; fromSelection: boolean }
   /** Called with the parsed AST when the user confirms Import in the Import
    * SQL dialog. When omitted, no Import SQL button is rendered. Rejection is
    * caught by the dialog itself (keeps it open so the user can retry). */
@@ -269,6 +271,7 @@ export function Toolbar({
   onExport,
   canExport = false,
   onExportSchema,
+  definitionTables,
   onImportSql,
   viewerRole,
   className = '',
@@ -1167,6 +1170,7 @@ export function Toolbar({
           open={exportSchemaOpen}
           onOpenChange={setExportSchemaOpen}
           onCloseAutoFocus={returnFocusToMoreTools}
+          definitionTables={definitionTables}
           onExport={async (options) => {
             try {
               await onExportSchema(options)

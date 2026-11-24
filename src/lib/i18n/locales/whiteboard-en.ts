@@ -160,6 +160,11 @@ export const whiteboardEn = {
       'Download the tables, columns, and relationships of this diagram as a file.',
     format: 'Format',
     formatXlsx: 'Excel (.xlsx)',
+    formatDefinition: '檔案定義表 (.xlsx / .zip)',
+    definitionOne: '1 table → .xlsx',
+    definitionSelected: '{count} selected tables → 1 .zip',
+    definitionAll: 'No selection: all {count} tables → .zip',
+    definitionNone: 'This board has no table to export.',
     headerLanguage: 'Header language',
     headerLanguageHint:
       'Sets the sheet names and header row. Cell values stay as entered.',
