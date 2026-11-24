@@ -37,8 +37,12 @@ export interface TableErrorEvent {
   tableId?: string
 }
 
-/** Fields a table:update emit may carry: `name` (inline rename) and `description` (table-comment). */
-export type UpdateTableFields = Partial<{ name: string; description: string; displayName: string }>
+/** Fields a table:update emit may carry: `name` (inline rename) `description` (table-comment) and `displayName` (中文名稱). */
+export type UpdateTableFields = Partial<{
+  name: string
+  description: string
+  displayName: string
+}>
 
 type EmitTableUpdate = (
   tableId: string,

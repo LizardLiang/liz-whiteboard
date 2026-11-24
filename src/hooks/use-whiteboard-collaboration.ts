@@ -115,12 +115,13 @@ export function useWhiteboardCollaboration(
   // every existing authenticated caller.
   enabled: boolean = true,
   // Table comment/note (table-comment): applies inbound table:updated events
-  // from other users (currently only `description` is threaded through, but
-  // the payload carries whatever fields the sender changed via table:update).
+  // from other users (`name`, `description` and `displayName` are threaded
+  // through; the payload carries the fields the sender changed via table:update).
   onTableUpdated?: (data: {
     tableId: string
     name?: string
     description?: string
+    displayName?: string
   }) => void,
   // Table comment/note (table-comment, W1 fix): server-side rejections of a
   // LOCAL table:update emit (FORBIDDEN / NOT_FOUND / VALIDATION_ERROR) arrive
@@ -304,9 +305,9 @@ export function useWhiteboardCollaboration(
     }
   }, [on, off, onRelationshipUpdated])
 
-  // Listen for table update events from other users (table-comment: currently
-  // only the `description` field is emitted, but the payload is generic per
-  // the server's table:update contract). Mirrors the table:moved pattern.
+  // Listen for table update events from other users (table-comment: the payload
+  // carries `name`, `description` and `displayName` per the server's
+  // table:update contract). Mirrors the table:moved pattern.
   useEffect(() => {
     if (!onTableUpdated) return
 
@@ -314,6 +315,7 @@ export function useWhiteboardCollaboration(
       tableId: string
       name?: string
       description?: string
+      displayName?: string
       updatedBy: string
     }) => {
       // Ignore updates from current user (already applied optimistically)

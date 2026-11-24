@@ -14,14 +14,19 @@
 //                success drops the entry. `seq` counts reload starts.
 // The shown value is pending, else confirmed.
 
-export type TableEditField = 'name' | 'description'
+export type TableEditField = 'name' | 'description' | 'displayName'
 
 export type TableEditFields = Partial<{
   name: string
   description: string | null
+  displayName: string | null
 }>
 
-const FIELDS: ReadonlyArray<TableEditField> = ['name', 'description']
+const FIELDS: ReadonlyArray<TableEditField> = [
+  'name',
+  'description',
+  'displayName',
+]
 
 interface FieldEntry {
   pending?: { value: string | null; editId: number }
@@ -172,7 +177,14 @@ export function createTableEditOverlay() {
     shown,
 
     /** Lays the shown values over a table. Returns the same object when nothing applies. */
-    apply<T extends { id: string; name: string; description?: string | null }>(
+    apply<
+      T extends {
+        id: string
+        name: string
+        description?: string | null
+        displayName?: string | null
+      },
+    >(
       table: T,
     ): T {
       let next: T | undefined

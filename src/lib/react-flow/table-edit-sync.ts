@@ -16,7 +16,11 @@ import type {
 } from './table-edit-overlay'
 import type { QueryClient } from '@tanstack/react-query'
 
-const FIELDS: ReadonlyArray<TableEditField> = ['name', 'description']
+const FIELDS: ReadonlyArray<TableEditField> = [
+  'name',
+  'description',
+  'displayName',
+]
 
 const fieldsOf = (fields: TableEditFields) =>
   FIELDS.filter((field) => fields[field] !== undefined)
@@ -79,6 +83,7 @@ export function createTableEditSync({
         id: string
         name?: string
         description?: string | null
+        displayName?: string | null
       }>
     }>(queryKey)
     return data?.tables?.find((t) => t.id === tableId)?.[field]

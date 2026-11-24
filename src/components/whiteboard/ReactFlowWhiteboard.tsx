@@ -1484,14 +1484,27 @@ function ReactFlowWhiteboardInner({
   // (updatedBy === userId); this applies the inbound description to the
   // matching table node's data so the popover reflects it when reopened.
   const onTableUpdated = useCallback(
-    (data: { tableId: string; name?: string; description?: string }) => {
-      if (data.name === undefined && data.description === undefined) return
+    (data: {
+      tableId: string
+      name?: string
+      description?: string
+      displayName?: string
+    }) => {
+      if (
+        data.name === undefined &&
+        data.description === undefined &&
+        data.displayName === undefined
+      )
+        return
       // The overlay keeps the peer's value over an older refetch and over a
       // local edit that is still pending, and mirrors it into the query cache.
       tableEditSync.applyPeer(data.tableId, {
         ...(data.name !== undefined && { name: data.name }),
         ...(data.description !== undefined && {
           description: data.description,
+        }),
+        ...(data.displayName !== undefined && {
+          displayName: data.displayName,
         }),
       })
     },

@@ -38,6 +38,10 @@ type EmitColumnCreate = (data: {
   isForeignKey?: boolean
   isUnique?: boolean
   isNullable?: boolean
+  displayName?: string
+  length?: string
+  defaultValue?: string
+  codeTable?: string
 }) => void
 
 type EmitColumnUpdate = (columnId: string, data: Partial<UpdateColumn>) => void
