@@ -213,6 +213,69 @@ const HEADER_ROW_4 = [
   '邏輯',
 ]
 
+// ── T-SQL types ─────────────────────────────────────────────────────────────
+
+/** Whiteboard generic type to T-SQL base type. A name not listed is written
+ * upper-case as typed (int, bigint, date, datetime, money, ...). */
+const TSQL_BASE_TYPES: Record<string, string> = {
+  string: 'NVARCHAR',
+  boolean: 'BIT',
+  double: 'FLOAT',
+  uuid: 'UNIQUEIDENTIFIER',
+  serial: 'INT',
+  text: 'NVARCHAR',
+  json: 'NVARCHAR',
+  array: 'NVARCHAR',
+  enum: 'NVARCHAR',
+  xml: 'NVARCHAR',
+  blob: 'VARBINARY',
+  binary: 'VARBINARY',
+  timestamp: 'DATETIME2', // T-SQL TIMESTAMP is rowversion, not a date
+}
+
+/** Generic types that need an explicit MAX length in T-SQL. */
+const TSQL_MAX_TYPES = new Set([
+  'text',
+  'json',
+  'array',
+  'enum',
+  'xml',
+  'blob',
+  'binary',
+])
+
+const IDENTITY_PATTERN = /^IDENTITY\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)$/i
+
+interface TsqlColumnType {
+  /** Upper-case T-SQL type name. */
+  type: string
+  /** The user's 長度, else MAX for the types that need it, else ''. */
+  length: string
+  /** Normalised IDENTITY(seed,step), or null when the column has none. */
+  identity: string | null
+  /** The 初始值 text without the identity part. */
+  defaultValue: string
+}
+
+/** The T-SQL type of a column, shared by the layout sheet and the SQL sheet. */
+function tsqlColumnType(column: InputColumn): TsqlColumnType {
+  const generic = column.dataType.trim().toLowerCase()
+  const type = TSQL_BASE_TYPES[generic] ?? column.dataType.trim().toUpperCase()
+  let length = (column.length ?? '').trim()
+  if (length === '' && TSQL_MAX_TYPES.has(generic)) length = 'MAX'
+  const stored = (column.defaultValue ?? '').trim()
+  const match = IDENTITY_PATTERN.exec(stored)
+  let identity: string | null = null
+  let defaultValue = stored
+  if (match) {
+    identity = `IDENTITY(${match[1]},${match[2]})`
+    defaultValue = ''
+  } else if (generic === 'serial' && stored === '') {
+    identity = 'IDENTITY(1,1)'
+  }
+  return { type, length, identity, defaultValue }
+}
+
 function layoutSheetXml(
   table: DefinitionTable,
   projectName: string,
@@ -284,11 +347,16 @@ function layoutSheetXml(
     setCell(row, 0, sequence(0))
     setCell(row, 1, text(column.name, style(1)))
     setCell(row, 2, text(column.displayName ?? '', style(2)))
-    setCell(row, 3, text(column.dataType.toUpperCase(), style(3)))
-    setCell(row, 4, lengthCell(column.length ?? '', style(4)))
+    const tsql = tsqlColumnType(column)
+    setCell(row, 3, text(tsql.type, style(3)))
+    setCell(row, 4, lengthCell(tsql.length, style(4)))
     setCell(row, 5, text(column.isPrimaryKey ? 'Y' : '', style(5)))
     setCell(row, 6, text(column.isNullable ? 'Y' : '', style(6)))
-    setCell(row, 7, text(column.defaultValue ?? '', style(7)))
+    setCell(
+      row,
+      7,
+      text(tsql.identity ?? (column.defaultValue ?? '').trim(), style(7)),
+    )
     setCell(row, 9, sequence(9))
     setCell(row, 15, text(column.codeTable ?? '', style(15)))
     setCell(row, 16, text(column.description ?? '', style(16)))
@@ -323,34 +391,39 @@ function layoutSheetXml(
 
 // ── SQL sheet ───────────────────────────────────────────────────────────────
 
+/** Escape a name inside [...]. */
+const bracket = (name: string): string => `[${name.replace(/]/g, ']]')}]`
+
 /** The T-SQL CREATE TABLE text of a table, one line per sheet row. */
 export function tableDefinitionSql(table: DefinitionTable): Array<string> {
   const columns = [...table.columns].sort(
     (a, b) => (a.order ?? 0) - (b.order ?? 0),
   )
+  if (columns.length === 0) return [`-- ${table.name}: no columns`]
   const pkColumns = columns.filter((c) => c.isPrimaryKey)
-  const lines = [`CREATE TABLE [dbo].[${table.name}](`]
+  const lines = [`CREATE TABLE [dbo].${bracket(table.name)}(`]
   columns.forEach((column, i) => {
-    const length = (column.length ?? '').trim()
-    const defaultValue = (column.defaultValue ?? '').trim()
-    let line = `    [${column.name}] [${column.dataType.toUpperCase()}]`
-    if (length !== '') line += ` (${length})`
-    if (defaultValue !== '') {
-      line +=
-        defaultValue.toUpperCase() === 'IDENTITY(1,1)'
-          ? ' IDENTITY(1,1)'
-          : ` DEFAULT ${defaultValue}`
-    }
-    if (!column.isNullable) line += ' NOT NULL'
+    const tsql = tsqlColumnType(column)
+    let line = `    ${bracket(column.name)} [${tsql.type}]`
+    if (tsql.length !== '') line += ` (${tsql.length})`
+    if (tsql.identity) line += ` ${tsql.identity}`
+    else if (tsql.defaultValue !== '') line += ` DEFAULT ${tsql.defaultValue}`
+    // Primary key and identity columns cannot be NULL in SQL Server.
+    if (!column.isNullable || column.isPrimaryKey || tsql.identity)
+      line += ' NOT NULL'
     // The last column needs no comma when no primary key clause follows.
     if (i < columns.length - 1 || pkColumns.length > 0) line += ','
     lines.push(line)
   })
   if (pkColumns.length > 0) {
-    lines.push(` CONSTRAINT [PK_${table.name}] PRIMARY KEY CLUSTERED `)
+    lines.push(
+      ` CONSTRAINT ${bracket(`PK_${table.name}`)} PRIMARY KEY CLUSTERED `,
+    )
     lines.push('(')
     pkColumns.forEach((column, i) => {
-      lines.push(`[${column.name}] ASC${i < pkColumns.length - 1 ? ',' : ''}`)
+      lines.push(
+        `${bracket(column.name)} ASC${i < pkColumns.length - 1 ? ',' : ''}`,
+      )
     })
     lines.push(
       ')WITH (PAD_INDEX = OFF, STATISTICS_NORECOMPUTE = OFF, IGNORE_DUP_KEY = OFF, ALLOW_ROW_LOCKS = ON, ALLOW_PAGE_LOCKS = ON) ON [PRIMARY]',
@@ -498,9 +571,16 @@ export function countDefinitionTables(nodes: ReadonlyArray<InputNode>): {
 function tableFileStem(table: DefinitionTable): string {
   const name = schemaFileStem(table.name).replace(/-schema$/, '')
   const display = table.displayName?.trim()
-  if (!display) return name
+  if (!display) return safeStem(name)
   const cleaned = schemaFileStem(display).replace(/-schema$/, '')
-  return display && cleaned !== 'whiteboard' ? `${name}-${cleaned}` : name
+  return safeStem(
+    display && cleaned !== 'whiteboard' ? `${name}-${cleaned}` : name,
+  )
+}
+
+/** Windows cannot extract a file named like a device (CON, NUL, COM1, ...). */
+function safeStem(stem: string): string {
+  return /^(con|prn|aux|nul|com\d|lpt\d)$/i.test(stem) ? `${stem}_` : stem
 }
 
 /** Make entry names unique: a repeat gets -2, -3 before the extension. */

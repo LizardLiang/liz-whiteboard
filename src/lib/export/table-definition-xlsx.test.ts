@@ -185,7 +185,9 @@ describe('buildTableDefinitionWorkbook', () => {
     const sheet = empty.get('xl/worksheets/sheet1.xml')!
     expect(sheet).toContain('<dimension ref="A1:S4"/>')
     expect(sheet).not.toContain('<f>A')
-    expect(empty.get('xl/worksheets/sheet2.xml')).toContain(') ON [PRIMARY]')
+    const sql = empty.get('xl/worksheets/sheet2.xml')!
+    expect(sql).toContain('-- E: no columns')
+    expect(sql).not.toContain('CREATE TABLE')
   })
 })
 
@@ -230,6 +232,135 @@ describe('tableDefinitionSql', () => {
     })
     expect(two).toContain('[a] ASC,')
     expect(two).toContain('[b] ASC')
+  })
+})
+
+describe('T-SQL types', () => {
+  const sqlOf = (columns: Array<ReturnType<typeof col>>) =>
+    tableDefinitionSql({ name: 'T', displayName: null, columns })
+  const layoutOf = (columns: Array<ReturnType<typeof col>>) =>
+    unzipText(
+      buildTableDefinitionWorkbook(
+        { name: 'T', displayName: null, columns },
+        '',
+        NOW,
+      ),
+    ).get('xl/worksheets/sheet1.xml')!
+
+  it('maps generic types to T-SQL in column D and the SQL sheet', () => {
+    const columns = [
+      col('s', 'string', 0, { length: '50', isNullable: true }),
+      col('b', 'boolean', 1, { isNullable: true }),
+      col('d', 'double', 2, { isNullable: true }),
+      col('u', 'uuid', 3, { isNullable: true }),
+      col('ts', 'timestamp', 4, { isNullable: true }),
+      col('v', 'varchar', 5, { length: '8', isNullable: true }),
+      col('nv', 'nvarchar', 6, { length: '9', isNullable: true }),
+      col('nc', 'nchar', 7, { length: '2', isNullable: true }),
+    ]
+    const sql = sqlOf(columns)
+    expect(sql).toContain('    [s] [NVARCHAR] (50),')
+    expect(sql).toContain('    [b] [BIT],')
+    expect(sql).toContain('    [d] [FLOAT],')
+    expect(sql).toContain('    [u] [UNIQUEIDENTIFIER],')
+    expect(sql).toContain('    [ts] [DATETIME2],')
+    expect(sql).toContain('    [v] [VARCHAR] (8),')
+    expect(sql).toContain('    [nv] [NVARCHAR] (9),')
+    expect(sql).toContain('    [nc] [NCHAR] (2)')
+    const layout = layoutOf(columns)
+    for (const type of [
+      'NVARCHAR',
+      'BIT',
+      'FLOAT',
+      'UNIQUEIDENTIFIER',
+      'DATETIME2',
+    ]) {
+      expect(layout).toContain(`>${type}</t>`)
+    }
+    expect(layout).not.toContain('>STRING</t>')
+    expect(layout).not.toContain('>BOOLEAN</t>')
+  })
+
+  it('writes MAX for text-like and binary types without a length; a user length wins', () => {
+    const columns = [
+      col('t', 'text', 0, { isNullable: true }),
+      col('j', 'json', 1, { isNullable: true }),
+      col('bl', 'blob', 2, { isNullable: true }),
+      col('t2', 'text', 3, { length: '300', isNullable: true }),
+    ]
+    const sql = sqlOf(columns)
+    expect(sql).toContain('    [t] [NVARCHAR] (MAX),')
+    expect(sql).toContain('    [j] [NVARCHAR] (MAX),')
+    expect(sql).toContain('    [bl] [VARBINARY] (MAX),')
+    expect(sql).toContain('    [t2] [NVARCHAR] (300)')
+    const layout = layoutOf(columns)
+    expect(layout).toContain('>MAX</t>')
+    expect(layout).toContain('<v>300</v>')
+  })
+
+  it('serial is INT IDENTITY(1,1) when 初始值 is empty', () => {
+    const columns = [col('id', 'serial', 0, { isPrimaryKey: true })]
+    expect(sqlOf(columns)[1]).toBe('    [id] [INT] IDENTITY(1,1) NOT NULL,')
+    const layout = layoutOf(columns)
+    expect(layout).toContain('>INT</t>')
+    expect(layout).toContain('>IDENTITY(1,1)</t>')
+  })
+})
+
+describe('tableDefinitionSql edge cases', () => {
+  it('writes a comment for a table without columns', () => {
+    expect(
+      tableDefinitionSql({ name: 'E', displayName: null, columns: [] }),
+    ).toEqual(['-- E: no columns'])
+  })
+
+  it('a primary key column is NOT NULL even when marked nullable', () => {
+    const lines = tableDefinitionSql({
+      name: 'P',
+      displayName: null,
+      columns: [col('a', 'int', 0, { isPrimaryKey: true, isNullable: true })],
+    })
+    expect(lines[1]).toBe('    [a] [INT] NOT NULL,')
+  })
+
+  it('normalises IDENTITY spacing and case', () => {
+    const lines = tableDefinitionSql({
+      name: 'I',
+      displayName: null,
+      columns: [col('a', 'int', 0, { defaultValue: 'identity ( 10 , 5 )' })],
+    })
+    expect(lines[1]).toBe('    [a] [INT] IDENTITY(10,5) NOT NULL')
+  })
+
+  it("escapes ']' in table and column names", () => {
+    const lines = tableDefinitionSql({
+      name: 'a]b',
+      displayName: null,
+      columns: [col('c]d', 'int', 0, { isPrimaryKey: true })],
+    })
+    expect(lines[0]).toBe('CREATE TABLE [dbo].[a]]b](')
+    expect(lines[1]).toBe('    [c]]d] [INT] NOT NULL,')
+    expect(lines).toContain(' CONSTRAINT [PK_a]]b] PRIMARY KEY CLUSTERED ')
+    expect(lines).toContain('[c]]d] ASC')
+  })
+})
+
+describe('reserved file names', () => {
+  it('appends _ to a stem Windows reserves', () => {
+    const file = buildTableDefinitionExport(
+      [
+        tableNode('1', { name: 'CON', displayName: null, columns: [] }),
+        tableNode('2', { name: 'nul', displayName: null, columns: [] }),
+        tableNode('3', { name: 'COM1', displayName: null, columns: [] }),
+        tableNode('4', { name: 'CONSOLE', displayName: null, columns: [] }),
+      ],
+      '',
+      'B',
+      NOW,
+    )!
+    expect([...unzipBytes(file.body).keys()].sort()).toEqual(
+      ['CON_.xlsx', 'nul_.xlsx', 'COM1_.xlsx', 'CONSOLE.xlsx'].sort(),
+    )
   })
 })
 
