@@ -72,8 +72,15 @@ export function ColumnDetailsPopover({
     if (values[key] !== saved) onSave({ [key]: values[key] })
   }
 
+  // Closing (Escape, outside click) unmounts the inputs without a blur, so
+  // flush every changed field here.
+  const handleOpenChange = (next: boolean) => {
+    if (!next) FIELDS.forEach(({ key }) => commit(key))
+    setOpen(next)
+  }
+
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <button
           type="button"

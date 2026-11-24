@@ -161,6 +161,7 @@ export function TableFocusOverlay({
             onColumnDelete: undefined,
             onColumnDuplicate: undefined,
             onRequestTableDelete: undefined,
+            onTableDisplayNameSave: undefined,
             // Focal node is not re-targetable via context menu; neighbors are.
             onFocusTable: n.id !== activeFocusId ? handleRefocus : undefined,
             // Column reorder persists via these callbacks — strip so a drag

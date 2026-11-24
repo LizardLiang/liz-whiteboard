@@ -56,6 +56,16 @@ describe('ColumnDetailsPopover', () => {
     expect(onSave).toHaveBeenCalledWith({ length: '50' })
   })
 
+  it('flushes a typed value when the popover closes with Escape', () => {
+    const onSave = vi.fn()
+    render(<ColumnDetailsPopover column={empty} onSave={onSave} />)
+    fireEvent.click(screen.getByTestId('column-details-trigger'))
+    const input = screen.getByTestId('column-details-length')
+    fireEvent.change(input, { target: { value: '8' } })
+    fireEvent.keyDown(document.activeElement ?? input, { key: 'Escape' })
+    expect(onSave).toHaveBeenCalledWith({ length: '8' })
+  })
+
   it('does not save an unchanged field on blur', () => {
     const onSave = vi.fn()
     render(<ColumnDetailsPopover column={empty} onSave={onSave} />)

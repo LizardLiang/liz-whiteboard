@@ -36,8 +36,14 @@ export function TableDisplayNamePopover({
     if (value !== (displayName ?? '')) onSave(value)
   }
 
+  // Closing (Escape, outside click) unmounts the input without a blur.
+  const handleOpenChange = (next: boolean) => {
+    if (!next) commit()
+    setOpen(next)
+  }
+
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <button
           type="button"
