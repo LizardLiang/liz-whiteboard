@@ -71,6 +71,8 @@ const DATA_TYPES: Array<DataType> = [
   'money',
   'char',
   'varchar',
+  'nvarchar',
+  'nchar',
   'text',
   'boolean',
   'bit',

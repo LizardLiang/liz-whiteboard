@@ -40,8 +40,8 @@ describe('DataTypeSelector', () => {
     expect(combobox).toBeTruthy()
   })
 
-  it('TC-01-02: has exactly 25 data type options', () => {
-    expect(DATA_TYPES).toHaveLength(25)
+  it('TC-01-02: has exactly 27 data type options', () => {
+    expect(DATA_TYPES).toHaveLength(27)
   })
 
   it('TC-01-03: all original enum values are present in DATA_TYPES', () => {
