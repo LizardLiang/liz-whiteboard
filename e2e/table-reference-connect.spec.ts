@@ -1,12 +1,12 @@
 // e2e/table-reference-connect.spec.ts
-// Reference-to-reference relationships and the retarget warning count.
+// Reference-to-reference relationships and the retarget dialog count.
 //
 // Local board "E2E RefRef Local" holds two reference nodes (orders, customers)
 // and a real `invoices` table (see e2e/seed-table-reference-connect.ts). Auth
 // comes from global-setup (storageState).
 //
-// 1. Retarget warning: the dialog shows how many relationships the chosen
-//    columns delete, and the number follows the selection as it changes.
+// 1. Retarget dialog: it shows how many relationships the chosen columns
+//    delete, and the number follows the selection as it changes.
 // 2. Drag a column of one reference to a column of the other, confirm the
 //    cardinality dialog, and assert the relationship survives a reload.
 import { execFileSync } from 'node:child_process'
