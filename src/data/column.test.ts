@@ -4,7 +4,7 @@
 // reorderColumns, duplicateColumn, updateColumn and deleteColumn.
 
 import { randomUUID } from 'node:crypto'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { AlreadyExistsError } from './already-exists'
 import {
@@ -26,6 +26,9 @@ import {
   resetDb,
 } from '@/test/db-helpers'
 import { SYSTEM } from '@/lib/schema-changelog'
+import { clientErrorMessage } from '@/lib/client-error'
+import { en } from '@/lib/i18n/locales/en'
+import { ColumnOnReferenceError } from '@/lib/table-reference-rules'
 
 /** Build the FK chain a Column requires: Project → Whiteboard → DiagramTable. */
 function makeTableId(): string {
@@ -374,8 +377,42 @@ describe('columns on a table reference', () => {
 
     await expect(
       createColumn(input(reference.table.id), SYSTEM),
-    ).rejects.toThrow(/table reference/i)
+    ).rejects.toThrow(en.errors.columnOnReference)
     expect(await findColumnsByTableId(reference.table.id)).toHaveLength(1)
+  })
+
+  it('the refusal is a typed error whose text is en.errors.columnOnReference', async () => {
+    const { reference } = await makeReference()
+
+    const error = await createColumn(input(reference.table.id), SYSTEM).catch(
+      (e: unknown) => e,
+    )
+    expect(error).toBeInstanceOf(ColumnOnReferenceError)
+    expect((error as Error).message).toBe(en.errors.columnOnReference)
+    expect((error as { code?: string }).code).toBe('COLUMN_ON_REFERENCE')
+  })
+
+  it('the refusal keeps its text through clientErrorMessage in production', async () => {
+    const { reference, sourceTable } = await makeReference()
+    const single = await createColumn(input(reference.table.id), SYSTEM).catch(
+      (e: unknown) => e,
+    )
+    const batch = await createColumns(
+      [input(sourceTable.id), input(reference.table.id)],
+      SYSTEM,
+    ).catch((e: unknown) => e)
+
+    vi.stubEnv('NODE_ENV', 'production')
+    try {
+      expect(clientErrorMessage(single, 'Failed to create column')).toBe(
+        en.errors.columnOnReference,
+      )
+      expect(clientErrorMessage(batch, 'Failed to create columns')).toBe(
+        en.errors.columnOnReference,
+      )
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it('createColumns refuses a batch that touches a reference node', async () => {
@@ -383,7 +420,7 @@ describe('columns on a table reference', () => {
 
     await expect(
       createColumns([input(sourceTable.id), input(reference.table.id)], SYSTEM),
-    ).rejects.toThrow(/table reference/i)
+    ).rejects.toThrow(en.errors.columnOnReference)
     expect(await findColumnsByTableId(sourceTable.id)).toHaveLength(1)
   })
 

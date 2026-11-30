@@ -29,6 +29,20 @@ describe('countRetargetDeletes', () => {
     ).toBe(1) // only the NULL-sourceColumnId stub is dropped
   })
 
+  it('counts an edge between two dropped stubs once', () => {
+    expect(
+      countRetargetDeletes({
+        tableId: T,
+        stubs,
+        edges: [
+          { sourceHandle: h('s1', 'source'), targetHandle: h('s2', 'target') },
+        ],
+        currentSourceTableId: 'src',
+        selection: { sourceTableId: 'other', sourceColumnIds: ['c1', 'c2'] },
+      }),
+    ).toBe(1)
+  })
+
   it('counts an edge on a column the new selection omits', () => {
     expect(
       countRetargetDeletes({

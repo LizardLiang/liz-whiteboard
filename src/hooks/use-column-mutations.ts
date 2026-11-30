@@ -19,7 +19,7 @@ import type {
   TableNodeType,
 } from '@/lib/react-flow/types'
 import type { DataType, UpdateColumn } from '@/data/schema'
-import { tError } from '@/lib/i18n/t-error'
+import { isKnownErrorText, tError } from '@/lib/i18n/t-error'
 import { useT } from '@/lib/i18n/use-t'
 import { NOT_CONNECTED_TOAST_MESSAGE } from '@/lib/react-flow/types'
 import { uuid } from '@/lib/uuid'
@@ -561,6 +561,9 @@ export function useColumnMutations(
         } else {
           toast.error(t('hooks.column.notFoundSaving'))
         }
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- see above: `message` can be absent at runtime.
+      } else if (data.message && isKnownErrorText(data.message)) {
+        toast.error(tError(t, data.message))
       } else {
         toast.error(t('hooks.column.saveFailed'))
       }

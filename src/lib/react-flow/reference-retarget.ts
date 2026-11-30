@@ -1,12 +1,12 @@
 // How many relationship lines a re-target of a reference node deletes.
 //
-// Mirrors the survivor rule of `updateTableReference` (src/data/table-reference.ts):
-// a stub survives only when the source table is unchanged AND its
-// sourceColumnId is still in the picked columns. A stub with a NULL
-// sourceColumnId never survives. Every other stub is dropped, and the database
-// cascade removes the relationships on it.
+// Shares `partitionStubs` (src/lib/table-reference-rules.ts) with
+// `updateTableReference`, so the client count and the server delete use one
+// survivor rule. The database cascade removes the relationships on each dropped
+// stub. An edge is one relationship however many of its ends are dropped.
 
 import { parseColumnHandleId } from './edge-routing'
+import { partitionStubs } from '@/lib/table-reference-rules'
 
 export interface RetargetStub {
   id: string
@@ -25,21 +25,12 @@ export function countRetargetDeletes(input: {
   currentSourceTableId: string | null
   selection: { sourceTableId: string; sourceColumnIds: Array<string> }
 }): number {
-  const tableUnchanged =
-    input.currentSourceTableId === input.selection.sourceTableId
-  const kept = new Set(input.selection.sourceColumnIds)
-  const doomed = new Set(
-    input.stubs
-      .filter(
-        (stub) =>
-          !(
-            tableUnchanged &&
-            stub.sourceColumnId !== null &&
-            kept.has(stub.sourceColumnId)
-          ),
-      )
-      .map((stub) => stub.id),
-  )
+  const { doomed: doomedStubs } = partitionStubs(input.stubs, {
+    tableUnchanged:
+      input.currentSourceTableId === input.selection.sourceTableId,
+    keptSourceColumnIds: new Set(input.selection.sourceColumnIds),
+  })
+  const doomed = new Set(doomedStubs.map((stub) => stub.id))
   const touchesDoomed = (handle: string | null | undefined): boolean => {
     const parsed = handle ? parseColumnHandleId(handle) : null
     return (

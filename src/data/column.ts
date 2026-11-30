@@ -10,6 +10,10 @@ import {
 } from './already-exists'
 import type { CreateColumn, CreateColumnInput, UpdateColumn } from './schema'
 import type { Column } from './models'
+import {
+  ColumnOnReferenceError,
+  hasReferenceSource,
+} from '@/lib/table-reference-rules'
 import type { IdClaim } from './already-exists'
 import type { ChangeContext } from '@/lib/schema-changelog'
 import {
@@ -190,11 +194,7 @@ function refuseColumnOnReference(tableId: string): void {
     .get(tableId) as
     | { sourceTableId: string | null; sourceWhiteboardId: string | null }
     | undefined
-  if (row?.sourceTableId != null && row.sourceWhiteboardId != null) {
-    throw new Error(
-      'Cannot add a column to a table reference. Add it on the source table.',
-    )
-  }
+  if (row && hasReferenceSource(row)) throw new ColumnOnReferenceError()
 }
 
 /** Insert a column and record its creation. Callers own the transaction. */
@@ -262,6 +262,7 @@ export async function createColumn(
   try {
     return transaction(() => insertColumn(validated, ctx))
   } catch (error) {
+    if (error instanceof ColumnOnReferenceError) throw error
     rethrowIdTaken(error, validated)
     throw new Error(
       `Failed to create column: ${error instanceof Error ? error.message : 'Unknown error'}`,
@@ -292,6 +293,7 @@ export async function createColumns(
   try {
     return transaction(() => validated.map((data) => insertColumn(data, ctx)))
   } catch (error) {
+    if (error instanceof ColumnOnReferenceError) throw error
     if (isIdRefusal(error) || refusesAnyId(error, validated)) {
       throw new Error('Failed to create columns')
     }
