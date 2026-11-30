@@ -50,6 +50,16 @@ test('retarget warning counts only the relationships that will be deleted', asyn
   await expect(picker.getByText(/deletes 2 relationships/i)).toBeVisible()
   await picker.getByText('id', { exact: true }).click()
   await expect(picker.getByText(/deletes 1 relationship\b/i)).toBeVisible()
+
+  // Apply it: the server deletes the same single relationship the picker
+  // warned about, and the line on the live `id` stub stays.
+  await picker.getByRole('button', { name: 'Change reference' }).click()
+  await expect(
+    page.getByText('Reference changed — 1 relationship removed'),
+  ).toBeVisible()
+  await page.reload()
+  await expect(ordersNode).toBeVisible()
+  await expect(page.locator('.react-flow__edge')).toHaveCount(1)
 })
 
 test('draw a relationship between two reference nodes and keep it after reload', async ({
