@@ -58,6 +58,12 @@ export interface ExternalTablePickerProps {
    * confirmed. Rendered as a warning; 0 hides it.
    */
   pendingDeleteCount?: number
+  /**
+   * Recomputes the delete count from the selection as the user edits it. When
+   * given, it replaces `pendingDeleteCount`, so the warning matches what the
+   * confirm button will delete.
+   */
+  computeDeleteCount?: (selection: ExternalTablePickerSelection) => number
   onConfirm: (selection: ExternalTablePickerSelection) => void
 }
 
@@ -67,7 +73,8 @@ export function ExternalTablePicker({
   targets,
   isLoading = false,
   initial,
-  pendingDeleteCount = 0,
+  pendingDeleteCount: fixedDeleteCount = 0,
+  computeDeleteCount,
   onConfirm,
 }: ExternalTablePickerProps) {
   const t = useT()
@@ -124,6 +131,15 @@ export function ExternalTablePicker({
     }
     if (step === 'table') setFileId(null)
   }
+
+  const pendingDeleteCount =
+    computeDeleteCount && file && table
+      ? computeDeleteCount({
+          sourceWhiteboardId: file.whiteboardId,
+          sourceTableId: table.id,
+          sourceColumnIds: columnIds,
+        })
+      : fixedDeleteCount
 
   const canConfirm = Boolean(file && table && columnIds.length > 0)
 

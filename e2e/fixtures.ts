@@ -123,6 +123,27 @@ export const IDS = {
   trOrdersId: '90000000-0000-4000-8000-000000000006',
   trOrdersCustomerId: '90000000-0000-4000-8000-000000000007',
 
+  // Reference-to-reference suite (e2e/table-reference-connect.spec.ts). The
+  // local board holds TWO reference nodes (orders, customers) plus a real
+  // `invoices` table; the source board owns the real orders/customers tables.
+  rcLocalWhiteboard: '91000000-0000-4000-8000-000000000001',
+  rcSourceWhiteboard: '91000000-0000-4000-8000-000000000002',
+  rcOrdersTable: '91000000-0000-4000-8000-000000000003',
+  rcCustomersTable: '91000000-0000-4000-8000-000000000004',
+  rcOrdersId: '91000000-0000-4000-8000-000000000005',
+  rcOrdersCustomerId: '91000000-0000-4000-8000-000000000006',
+  rcCustomersId: '91000000-0000-4000-8000-000000000007',
+  rcCustomersName: '91000000-0000-4000-8000-000000000008',
+  rcRefOrders: '91000000-0000-4000-8000-000000000009',
+  rcRefCustomers: '91000000-0000-4000-8000-00000000000a',
+  rcInvoicesTable: '91000000-0000-4000-8000-00000000000b',
+  rcInvoicesId: '91000000-0000-4000-8000-00000000000c',
+  rcStubOrdersId: '91000000-0000-4000-8000-00000000000d',
+  rcStubOrdersCustomerId: '91000000-0000-4000-8000-00000000000e',
+  rcStubOrdersDead: '91000000-0000-4000-8000-00000000000f',
+  rcStubCustomersId: '91000000-0000-4000-8000-000000000010',
+  rcStubCustomersName: '91000000-0000-4000-8000-000000000011',
+
   // Dedicated board for the React Flow perf stress fixture (GH #121). Owns a
   // fixed id (distinct from the boards above) so `e2e/seed-stress.ts` can be
   // re-run independently (manual profiling or the perf e2e's own setup)

@@ -495,6 +495,7 @@ export const zhTW: DeepStringRecord<Dictionary> = {
     adminRemoveOwnerOnly: '只有專案擁有者可以移除管理員',
     tableRefSameBoard: '資料表參照不能指向它所在的同一個白板',
     tableRefSameProject: '資料表參照必須指向同一專案內的白板',
+    columnOnReference: '無法在資料表參照上新增欄位，請在來源資料表新增',
     tableRefNeedsColumn: '資料表參照至少需要一個欄位',
     areaNotFound: '找不到區域',
     areaForeign: '此區域不屬於這個白板',

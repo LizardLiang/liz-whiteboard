@@ -158,9 +158,9 @@ const VIEWPORT_CULLING_NODE_THRESHOLD = 150
  * Exported and pure so it can be unit-tested directly, the same way
  * `computeRelationshipDeleteVeto` is. A reference node is a DiagramTable row
  * with stub columns, so a relationship to it is storable and is the whole
- * point of the feature; two reference nodes, though, both describe tables
- * that live elsewhere, so a relationship between them would belong to
- * neither this file nor theirs.
+ * point of the feature. A relationship between two reference nodes is
+ * allowed too: the server and MCP already accept it, and it is stored on this
+ * board against the two nodes' stub columns.
  */
 /** The `kind` of a shape node, or undefined for any other node type. */
 function shapeKindOf(node: unknown): string | undefined {
@@ -182,12 +182,6 @@ export function computeConnectionValidity(input: {
     type === 'table' || type === 'externalTable'
 
   if (tableLike(input.sourceType) && tableLike(input.targetType)) {
-    if (
-      input.sourceType === 'externalTable' &&
-      input.targetType === 'externalTable'
-    ) {
-      return false
-    }
     return (
       parseColumnHandleId(input.sourceHandle ?? '') !== null &&
       parseColumnHandleId(input.targetHandle ?? '') !== null

@@ -177,8 +177,29 @@ function columnClaim(validated: CreateColumn): IdClaim {
   }
 }
 
+/**
+ * A reference node's columns are stubs written only by table-reference.ts,
+ * each tied to a source column. A column created here would have no source
+ * column, so it could never resolve and would show as missing forever.
+ */
+function refuseColumnOnReference(tableId: string): void {
+  const row = db
+    .prepare(
+      'SELECT "sourceTableId", "sourceWhiteboardId" FROM "DiagramTable" WHERE "id" = ?',
+    )
+    .get(tableId) as
+    | { sourceTableId: string | null; sourceWhiteboardId: string | null }
+    | undefined
+  if (row?.sourceTableId != null && row.sourceWhiteboardId != null) {
+    throw new Error(
+      'Cannot add a column to a table reference. Add it on the source table.',
+    )
+  }
+}
+
 /** Insert a column and record its creation. Callers own the transaction. */
 function insertColumn(validated: CreateColumn, ctx: ChangeContext): Column {
+  refuseColumnOnReference(validated.tableId)
   assertIdFree(columnClaim(validated))
   const id = validated.id ?? genId()
   const ts = nowMs()

@@ -122,7 +122,7 @@ describe('computeConnectionValidity', () => {
     expect([fromReference, toReference]).toEqual([true, true])
   })
 
-  it('refuses a reference-to-reference pair: the relationship would belong to neither file', () => {
+  it('accepts a reference-to-reference pair wired through column handles', () => {
     expect(
       computeConnectionValidity({
         sourceId: 'ref1',
@@ -132,7 +132,7 @@ describe('computeConnectionValidity', () => {
         sourceHandle: columnHandle('ref1', 'stub1', 'right'),
         targetHandle: columnHandle('ref2', 'stub2', 'left'),
       }),
-    ).toBe(false)
+    ).toBe(true)
   })
 
   it('refuses a table-like pair that is not wired through column handles', () => {
