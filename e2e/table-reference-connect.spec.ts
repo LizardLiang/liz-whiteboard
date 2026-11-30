@@ -5,11 +5,8 @@
 // and a real `invoices` table (see e2e/seed-table-reference-connect.ts). Auth
 // comes from global-setup (storageState).
 //
-// 1. Retarget warning: `orders` has a dead stub (IsRequired, no source column)
-//    and two relationships, one on a live stub and one on the dead stub. Keeping
-//    the live columns deletes ONE relationship, so the dialog must say 1, not 2.
-//    Picking a column set that drops customer_id adds nothing here, and the
-//    count follows the selection live.
+// 1. Retarget warning: the dialog shows how many relationships the chosen
+//    columns delete, and the number follows the selection as it changes.
 // 2. Drag a column of one reference to a column of the other, confirm the
 //    cardinality dialog, and assert the relationship survives a reload.
 import { execFileSync } from 'node:child_process'
@@ -45,8 +42,8 @@ test('retarget warning counts only the relationships that will be deleted', asyn
   const picker = page.getByRole('dialog')
   await expect(picker.getByText(/deletes 1 relationship\b/i)).toBeVisible()
 
-  // Un-pick customer_id: nothing on it is drawn, so the count stays 1. Un-pick
-  // id too: the line on the live `id` stub now goes as well.
+  // Un-pick customer_id (no line on it): the count stays 1. Un-pick id too:
+  // the line on the live `id` stub is then deleted as well.
   await picker.getByText('customer_id').click()
   await expect(picker.getByText(/deletes 1 relationship\b/i)).toBeVisible()
   await picker.getByText('id', { exact: true }).click()
