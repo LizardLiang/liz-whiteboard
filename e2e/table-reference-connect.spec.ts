@@ -38,7 +38,7 @@ test('retarget warning counts only the relationships that will be deleted', asyn
 
   // The picker opens preselected on the live columns (id, customer_id) at the
   // column step; the dead stub is not preselected, so only its relationship is
-  // dropped. The old count showed 2 (every edge on the node).
+  // dropped.
   const picker = page.getByRole('dialog')
   await expect(picker.getByText(/deletes 1 relationship\b/i)).toBeVisible()
 

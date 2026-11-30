@@ -900,7 +900,6 @@ function ReactFlowWhiteboardInner({
       sourceTableId: string
       sourceColumnIds: Array<string>
     }
-    pendingDeleteCount: number
   } | null>(null)
 
   // The picker's file/table/column catalogue. Fetched only while the picker is
@@ -1043,7 +1042,6 @@ function ReactFlowWhiteboardInner({
             .map((c) => c.sourceColumnId)
             .filter((id): id is string => id !== null),
         },
-        pendingDeleteCount: 0,
       })
     },
     [tableReferences],
@@ -4653,7 +4651,6 @@ function ReactFlowWhiteboardInner({
             targets={referenceTargets}
             isLoading={isLoadingTargets}
             initial={pendingReference.initial}
-            pendingDeleteCount={pendingReference.pendingDeleteCount}
             computeDeleteCount={
               pendingReference.mode === 'retarget' && pendingReference.tableId
                 ? (selection) => {
@@ -4720,7 +4717,6 @@ function ReactFlowWhiteboardInner({
                 setPendingReference({
                   mode: 'create',
                   dropPoint: dropPoint ?? viewportCentre(),
-                  pendingDeleteCount: 0,
                 })
               }
               onAutoLayoutClick={() => handleAutoLayoutClick(nodes.length)}
@@ -4851,7 +4847,6 @@ function ReactFlowWhiteboardInner({
                       setPendingReference({
                         mode: 'create',
                         dropPoint,
-                        pendingDeleteCount: 0,
                       })
               }
               areaNodes={areaNodes}
