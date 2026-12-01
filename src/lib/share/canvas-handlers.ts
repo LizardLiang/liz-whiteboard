@@ -198,7 +198,8 @@ export async function listCanvasShareLinksHandler(
 
 /**
  * Public, unauthenticated read of a shared canvas board — used by the
- * logged-out /canvas-share/$token route. Performs no writes.
+ * logged-out /canvas-share/$token route. Serving the board refits its group
+ * frames and persists any frame that grew (`findCanvasElementsFitted`).
  *
  * IDOR: `canvasBoardId` is resolved from the token row EXCLUSIVELY. This
  * handler never accepts a client-supplied board id, so a token for board A
