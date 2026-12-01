@@ -92,13 +92,22 @@ function contentBoundsOf(
   return content
 }
 
-/** `frame` with its width and height cut to MAX_GROUP_FRAME_SIZE. */
-function capped(frame: WorldRect): WorldRect {
+/**
+ * `frame` with its width and height cut to MAX_GROUP_FRAME_SIZE, or to the
+ * size of `from` where `from` is already larger, so a frame never shrinks.
+ */
+function capped(frame: WorldRect, from?: WorldRect): WorldRect {
   return {
     x: frame.x,
     y: frame.y,
-    width: Math.min(frame.width, MAX_GROUP_FRAME_SIZE),
-    height: Math.min(frame.height, MAX_GROUP_FRAME_SIZE),
+    width: Math.min(
+      frame.width,
+      Math.max(MAX_GROUP_FRAME_SIZE, from?.width ?? 0),
+    ),
+    height: Math.min(
+      frame.height,
+      Math.max(MAX_GROUP_FRAME_SIZE, from?.height ?? 0),
+    ),
   }
 }
 
@@ -163,7 +172,7 @@ export function clampGroupFrame(
   proposed: WorldRect,
 ): WorldRect {
   const required = requiredGroupFrame(scene, groupId)
-  return required ? capped(union(proposed, required)) : proposed
+  return required ? capped(union(proposed, required), proposed) : proposed
 }
 
 /** The groups that contain `id`, innermost first. Stops on a cycle. */
@@ -237,7 +246,7 @@ export function fitGroups(
     const required = requiredGroupFrame(current, id)
     if (!required) continue
     const frame = bounds(element)
-    const next = capped(union(frame, required))
+    const next = capped(union(frame, required), frame)
     if (sameRect(frame, next)) continue
     current = updateElement(current, id, next)
     grown.set(id, current.byId.get(id)!)

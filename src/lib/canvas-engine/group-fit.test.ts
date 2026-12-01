@@ -284,6 +284,14 @@ describe('frames beyond the stored size limit', () => {
     })
     expect(fitGroups(updateElement(scene, 'g', grown))).toEqual([])
   })
+
+  it('fitGroups never shrinks a stored frame already past the limit', () => {
+    const scene = sceneFrom([
+      rect('a', 0, 0),
+      group('g', { x: -P, y: -TOP, width: 150_000, height: 150_000 }, ['a']),
+    ])
+    expect(fitGroups(scene)).toEqual([])
+  })
 })
 
 describe('fitGroups', () => {

@@ -1298,7 +1298,11 @@ export function useCanvasUndo({
     ],
   )
 
-  const undo = useCallback(() => {
+  /**
+   * Undo the newest entry. Returns a promise only when the entry waits for
+   * its table op's frame acks; it settles once that undo's writes are done.
+   */
+  const undoNow = useCallback((): Promise<void> | undefined => {
     if (readOnly) return
     const popped = popUndoEntry(stackRef.current)
     if (popped.status === 'nothing-to-undo') {
@@ -1316,7 +1320,7 @@ export function useCanvasUndo({
     stackRef.current = popped.stack
     bumpVersion()
 
-    const apply = (entry: CanvasUndoEntry): void => {
+    const apply = (entry: CanvasUndoEntry): Promise<void> | undefined => {
       const revisions = new Map(
         entry.operations.map((op) => [op.elementId, getRevision(op.elementId)]),
       )
@@ -1343,7 +1347,7 @@ export function useCanvasUndo({
       }
 
       const opsById = new Map(entry.operations.map((op) => [op.elementId, op]))
-      void Promise.all(
+      return Promise.all(
         inverse.writes.map((write) => applyInverseWrite(write, opsById)),
       ).then(async (results) => {
         const allOk = results.length > 0 && results.every((r) => r.ok)
@@ -1478,16 +1482,17 @@ export function useCanvasUndo({
     }
 
     // A table op's grown frames learn their revisions from their ack. An
-    // undo issued before that ack waits for it, then undoes them too.
+    // undo issued before that ack waits for it, then undoes them too. Later
+    // undos queue behind it (`undo`), so entries still undo newest first.
     const settling = popped.entry.operations.flatMap((op) => {
       const ack = frameAcksRef.current.get(op)
       return ack ? [ack] : []
     })
     if (settling.length > 0) {
-      void Promise.all(settling).then(() => apply(popped.entry))
-      return
+      return Promise.all(settling).then(() => apply(popped.entry))
     }
-    apply(popped.entry)
+    void apply(popped.entry)
+    return undefined
   }, [
     applyForwardWrite,
     applyInverseWrite,
@@ -1496,6 +1501,24 @@ export function useCanvasUndo({
     readOnly,
     t,
   ])
+
+  // Settles once a waiting undo (see `undoNow`) and every undo queued behind
+  // it are done. Null while no undo waits.
+  const queuedUndoRef = useRef<Promise<void> | null>(null)
+
+  const undo = useCallback(() => {
+    const queued = queuedUndoRef.current
+    const run = queued ? queued.then(() => undoNow()) : undoNow()
+    if (!run) return
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    queuedUndoRef.current = settled
+    void settled.then(() => {
+      if (queuedUndoRef.current === settled) queuedUndoRef.current = null
+    })
+  }, [undoNow])
 
   // ── applying (redo) ──────────────────────────────────────────────────────
 
