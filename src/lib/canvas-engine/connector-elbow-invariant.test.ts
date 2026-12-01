@@ -126,10 +126,18 @@ function layout(seed: number): Array<CanvasElement> {
     )
   }
 
-  const end = (element: CanvasElement): ConnectorEndpoint =>
-    rand.next() < 0.5
+  const end = (element: CanvasElement): ConnectorEndpoint => {
+    const roll = rand.next()
+    if (roll < 0.15) {
+      return {
+        kind: 'point',
+        point: { x: rand.int(-100, 1700), y: rand.int(-100, 1300) },
+      }
+    }
+    return roll < 0.55
       ? { kind: 'element', elementId: element.id, attach: randomAttach(rand) }
       : { kind: 'element', elementId: element.id }
+  }
   elements.push({
     ...shape('line', 'connector', { x: 0, y: 0, width: 1, height: 1 }, 100, 0),
     connector: { source: end(source), target: end(target), routing: 'elbow' },
@@ -140,12 +148,22 @@ function layout(seed: number): Array<CanvasElement> {
 /** Every shape the line must avoid: not an end and not a container of an end. */
 function mustAvoid(
   elements: Array<CanvasElement>,
-  ends: Array<CanvasElement>,
+  link: NonNullable<CanvasElement['connector']>,
 ): Array<WorldRect> {
+  const ids = [link.source, link.target].map((end) =>
+    end.kind === 'element' ? end.elementId : null,
+  )
+  const areas: Array<WorldRect> = [link.source, link.target].map((end) => {
+    if (end.kind === 'point') {
+      return { x: end.point.x, y: end.point.y, width: 0, height: 0 }
+    }
+    const e = elements.find((candidate) => candidate.id === end.elementId)!
+    return { x: e.x, y: e.y, width: e.width, height: e.height }
+  })
   return elements
-    .filter((e) => !e.connector && !ends.includes(e))
+    .filter((e) => !e.connector && !ids.includes(e.id))
     .map((e) => ({ x: e.x, y: e.y, width: e.width, height: e.height }))
-    .filter((rect) => !ends.some((end) => rectContainsRect(rect, end)))
+    .filter((rect) => !areas.some((area) => rectContainsRect(rect, area)))
 }
 
 describe('elbow routing invariant', () => {
@@ -168,14 +186,11 @@ describe('elbow routing invariant', () => {
       if (!route) continue
       routed += 1
       const path = connectorPathOf(scene, line)
-      const ends = [link.source, link.target].map((end) =>
-        scene.byId.get((end as { elementId: string }).elementId)!,
-      )
       const problems = [
         ...(JSON.stringify(path) === JSON.stringify(route)
           ? []
           : ['connectorPathOf differs from routeElbow']),
-        ...elbowViolations(path, source, target, mustAvoid(elements, ends)),
+        ...elbowViolations(path, source, target, mustAvoid(elements, link)),
       ]
       if (problems.length > 0 && failures.length < 5) {
         failures.push(

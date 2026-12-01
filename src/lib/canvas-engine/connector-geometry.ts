@@ -700,13 +700,27 @@ const FACE_ATTACHES: ReadonlyArray<ConnectorAttach> = [
 /**
  * Where a route may start or end on one end. An anchored end has one port at
  * its attachment. An unanchored rect end has one port at each face midpoint,
- * and the router picks the cheapest. A free end has one port with no face.
- * The stub tip sits `ANCHOR_STUB` past the face of the bounding box, so it
- * clears the end's padded box for every shape kind.
+ * and the router picks the cheapest. A free end has one port per direction,
+ * each with an `ANCHOR_STUB` stub, so the arrowhead always sits on a segment
+ * at least that long. On a rect end the stub tip sits `ANCHOR_STUB` past the
+ * face of the bounding box, so it clears the end's padded box for every shape
+ * kind.
  */
 function routePorts(end: EndpointGeometry, ownBox: number): Array<RoutePort> {
   if (isFree(end)) {
-    return [{ point: end.point, stub: end.point, normal: null, ownBox: -1 }]
+    const { point } = end
+    return FACE_ATTACHES.map((attach) => {
+      const normal = anchorNormal(attachSide(attach))
+      return {
+        point,
+        stub: {
+          x: point.x + normal.x * ANCHOR_STUB,
+          y: point.y + normal.y * ANCHOR_STUB,
+        },
+        normal,
+        ownBox: -1,
+      }
+    })
   }
   const { rect } = end
   const attaches = end.attach ? [end.attach] : FACE_ATTACHES
@@ -733,7 +747,9 @@ function endKey(end: EndpointGeometry): string {
 
 /**
  * An elbow route that enters no obstacle and no end rect except through its
- * own stub, or null when none exists in the search region.
+ * own stub, or null. Null means no such route exists in the search region, or
+ * the region is too dense for the router's grid limit even without midpoint
+ * lines (`routeOrthogonal`).
  *
  * Both end rects are obstacles everywhere except along their own stubs. Two
  * end rects that overlap have no such route, so the result is null at once.

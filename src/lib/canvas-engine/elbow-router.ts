@@ -30,8 +30,8 @@ export interface RouteBox {
  * One place a route may start or end.
  *
  * `point` lies on the end's outline. `stub` is where the route may first turn:
- * straight out of the face, clear of the end's own padded box. A free end has
- * no face: its `stub` equals its `point` and `normal` is null, so the route may
+ * straight out of the face, clear of the end's own padded box. A port with a
+ * null `normal` has no stub: its `stub` equals its `point`, and the route may
  * leave or arrive in any direction.
  */
 export interface RoutePort {
@@ -53,7 +53,10 @@ export interface RouteRequest {
   bendCost: number
 }
 
-/** Above this many grid nodes the router gives up and returns null. */
+/**
+ * The largest grid the router searches. A grid above it is rebuilt without
+ * the midpoint lines. When it is still above it, the router returns null.
+ */
 const MAX_GRID_NODES = 160_000
 
 const DX = [1, 0, -1, 0]
@@ -82,8 +85,16 @@ export function segmentEntersBox(a: Point, b: Point, box: RouteBox): boolean {
   return x0 < box.x1 && x1 > box.x0 && y0 < box.y1 && y1 > box.y0
 }
 
-/** Sorted unique values of `raw` inside `[lo, hi]`, with the midpoint of each neighbouring pair added. */
-function gridLines(raw: Array<number>, lo: number, hi: number): Array<number> {
+/**
+ * Sorted unique values of `raw` inside `[lo, hi]`. With `midpoints`, the
+ * midpoint of each neighbouring pair is added too.
+ */
+function gridLines(
+  raw: Array<number>,
+  lo: number,
+  hi: number,
+  midpoints: boolean,
+): Array<number> {
   const base = raw
     .filter((value) => value >= lo && value <= hi)
     .sort((a, b) => a - b)
@@ -95,7 +106,7 @@ function gridLines(raw: Array<number>, lo: number, hi: number): Array<number> {
   }
   const lines: Array<number> = []
   for (let i = 0; i < unique.length; i += 1) {
-    if (i > 0) lines.push((unique[i - 1] + unique[i]) / 2)
+    if (midpoints && i > 0) lines.push((unique[i - 1] + unique[i]) / 2)
     lines.push(unique[i])
   }
   return lines
@@ -243,7 +254,8 @@ function stubClear(port: RoutePort, boxes: ReadonlyArray<RouteBox>): boolean {
 
 /**
  * The cheapest orthogonal route from one of `sources` to one of `targets`, or
- * null when every route would enter a box or leave the region.
+ * null when every route would enter a box or leave the region, or when the
+ * grid stays above `MAX_GRID_NODES` without its midpoint lines.
  */
 export function routeOrthogonal(request: RouteRequest): Array<Point> | null {
   const { region, bendCost } = request
@@ -272,8 +284,13 @@ export function routeOrthogonal(request: RouteRequest): Array<Point> | null {
     rawX.push(port.stub.x)
     rawY.push(port.stub.y)
   }
-  const xs = gridLines(rawX, region.x0, region.x1)
-  const ys = gridLines(rawY, region.y0, region.y1)
+  let xs = gridLines(rawX, region.x0, region.x1, true)
+  let ys = gridLines(rawY, region.y0, region.y1, true)
+  if (xs.length * ys.length > MAX_GRID_NODES) {
+    // A dense region: keep only the edge, stub and region lines.
+    xs = gridLines(rawX, region.x0, region.x1, false)
+    ys = gridLines(rawY, region.y0, region.y1, false)
+  }
   const nx = xs.length
   const ny = ys.length
   const nodes = nx * ny

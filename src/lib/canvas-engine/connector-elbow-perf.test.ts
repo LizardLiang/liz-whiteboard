@@ -3,9 +3,10 @@
 // elbow connectors, every connector resolved once through `connectorPathOf`.
 //
 // Cold: the route cache is empty, so every connector runs the router. Warm:
-// nothing moved, so every connector is one obstacle pass and one cache hit.
-// Drag: one shape moved, so only the connectors whose search region it meets
-// run the router again.
+// nothing moved, so every connector is one scene pass for its obstacles and
+// one identity check against the memo in `connectorPathOf`. Drag: one shape
+// moved, so only the connectors whose search region it meets run the router
+// again.
 import { describe, expect, it } from 'vitest'
 import { connectorPathOf } from './hit-test'
 import { DEFAULT_ELEMENT_STYLE, sceneFrom, updateElement } from './scene'

@@ -378,17 +378,11 @@ describe('other layouts', () => {
     ).toEqual([])
   })
 
-  it('gives the same path for the same input', () => {
+  it('gives the same path whatever order the obstacles come in', () => {
     const s = rectEnd(POOL)
     const t = rectEnd(MEMBER_C)
     const first = connectorPath(s, t, 'elbow', undefined, [AREA, MEMBER_B])
-    const second = connectorPath(
-      s,
-      t,
-      'elbow',
-      undefined,
-      [MEMBER_B, AREA].reverse(),
-    )
+    const second = connectorPath(s, t, 'elbow', undefined, [MEMBER_B, AREA])
     expect(second).toEqual(first)
   })
 })
@@ -427,6 +421,41 @@ describe('elbowObstacles', () => {
     expect(obstacles).not.toContainEqual(CALC)
     expect(obstacles).not.toContainEqual(SHOPEE)
     expect(obstacles).toContainEqual(STEP_4)
+    // Every obstacle is one of the shapes; no connector placeholder rect.
+    expect(obstacles).toHaveLength(5)
+    expect(obstacles).not.toContainEqual(r(0, 0, 1, 1))
+  })
+
+  it('routes a long connector across a dense board without giving up', () => {
+    let seed = 11
+    const random = () => {
+      seed = (seed * 48271) % 2147483647
+      return seed / 2147483647
+    }
+    const s = rectEnd(r(0, 0, 100, 100))
+    const t = rectEnd(r(2400, 1200, 100, 100))
+    const crowd: Array<WorldRect> = []
+    while (crowd.length < 160) {
+      const box = r(
+        200 + Math.floor(random() * 2100),
+        Math.floor(random() * 1300),
+        20 + Math.floor(random() * 20),
+        20 + Math.floor(random() * 20),
+      )
+      crowd.push(box)
+    }
+    const route = routeElbow(s, t, crowd)
+    expect(route).not.toBeNull()
+    expect(elbowViolations(route, s, t, crowd)).toEqual([])
+  })
+
+  it('ends a line at a free point with a segment long enough for the arrowhead', () => {
+    const s = rectEnd(r(0, 0, 100, 100), SIDE.right)
+    const t: EndpointGeometry = { point: { x: 300, y: 260 } }
+    // A box edge, padded, sits 3 units from the free point's column.
+    const near = r(315, 100, 100, 100)
+    const route = routeElbow(s, t, [near])!
+    expect(elbowViolations(route, s, t, [near])).toEqual([])
   })
 
   it('keeps the area when it holds neither end', () => {
