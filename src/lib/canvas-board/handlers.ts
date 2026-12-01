@@ -107,24 +107,26 @@ type Ack = ((res: CanvasAckResult) => void) | undefined
 /**
  * Record a successful write for the board's group refit (`group-refit.ts`).
  *
- * A forward write schedules a refit once the board's writes settle. Each
- * grown frame goes to EVERY client, the writer included: a writer that did
- * not fit the frame itself learns the new frame and its revision here.
+ * A write that can move or grow an element (`mayGrow`) schedules a refit once
+ * the board's writes settle. That includes undo and redo writes: an undo
+ * restores a frame recorded before another user's later edit, and that edit
+ * may have left a member outside the restored frame. The refit writes nothing
+ * when every frame already fits. Each grown frame goes to EVERY client, the
+ * writer included: a writer that did not fit the frame itself learns the new
+ * frame and its revision here.
  *
- * An undo or redo write (one carrying a revision guard, a restore revision or
- * an expected table state) schedules nothing: it restores a recorded state
- * whose frames were fitted when it was recorded. It still moves a scheduled
- * refit back, so no refit runs between the writes of one undo entry.
+ * Every write, scheduling or not, moves a scheduled refit back, so no refit
+ * runs between the writes of one gesture or one undo entry.
  */
 function noteWrite(
   socket: CanvasSocket,
   boardId: string,
   userId: string,
-  forward: boolean,
+  mayGrow: boolean,
 ): void {
   noteCanvasBoardWrite(
     boardId,
-    forward
+    mayGrow
       ? (written) => {
           for (const record of written) {
             const payload = groupRefitPayload(record, userId)
@@ -341,8 +343,7 @@ export function registerCanvasElementHandlers(
         createdBy: userId,
       })
       cb?.({ ok: true, entity: element })
-      // An undo/redo restore carries `minRevision`.
-      noteWrite(socket, boardId, userId, minRevision === undefined)
+      noteWrite(socket, boardId, userId, true)
     } catch (error) {
       const message = clientErrorMessage(
         error,
@@ -437,7 +438,7 @@ export function registerCanvasElementHandlers(
           updatedBy: userId,
         })
         cb?.({ ok: true, entity: updated })
-        noteWrite(socket, boardId, userId, expectedRevision === undefined)
+        noteWrite(socket, boardId, userId, true)
       } catch (error) {
         if (error instanceof RevisionMismatchError) {
           cb?.({ ok: false, code: error.code, message: error.message })
@@ -563,8 +564,7 @@ export function registerCanvasElementHandlers(
         })
         // The issuer applies its own op, so the ack stays small too.
         cb?.({ ok: true, entity: { id: elementId, ...applied }, inverse })
-        // Undo and redo send the cells or layout they expect.
-        noteWrite(socket, boardId, userId, !expect && !expectLayout)
+        noteWrite(socket, boardId, userId, true)
         return
       }
       const message = 'The table is changing too fast; try again'

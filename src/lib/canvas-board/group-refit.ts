@@ -33,7 +33,9 @@ import { fitGroups } from '@/lib/canvas-engine/group-fit'
  * Grow every group in `records` whose frame no longer contains its members,
  * and persist each grown frame. Each write is conditional on the revision
  * read in `records`: a group someone else wrote in the meantime is skipped,
- * and that write's own refit fits it. Returns the rows written.
+ * and that write's own refit fits it. A group whose write fails for any other
+ * reason is logged and skipped; the other groups are still written. Returns
+ * the rows written.
  */
 export async function persistGroupRefit(
   records: Array<CanvasElementRecord>,
@@ -60,8 +62,9 @@ export async function persistGroupRefit(
         ),
       )
     } catch (error) {
-      if (error instanceof RevisionMismatchError) continue
-      throw error
+      if (!(error instanceof RevisionMismatchError)) {
+        console.error('Failed to refit canvas group frame', group.id, error)
+      }
     }
   }
   return written
@@ -72,7 +75,8 @@ export const GROUP_REFIT_SETTLE_MS = 400
 
 interface PendingRefit {
   timer: ReturnType<typeof setTimeout>
-  announce: (written: Array<CanvasElementRecord>) => void
+  /** Absent while no write since the board last settled scheduled a refit. */
+  announce?: (written: Array<CanvasElementRecord>) => void
 }
 
 // On globalThis so the socket handlers and the server functions share them
@@ -104,7 +108,7 @@ async function runScheduledRefit(boardId: string): Promise<void> {
   const entry = pendingRefits().get(boardId)
   pendingRefits().delete(boardId)
   lastWrites().delete(boardId)
-  if (!entry) return
+  if (!entry?.announce) return
   try {
     const written = await refitCanvasBoardGroups(boardId)
     if (written.length > 0) entry.announce(written)
@@ -114,10 +118,11 @@ async function runScheduledRefit(boardId: string): Promise<void> {
 }
 
 /**
- * Record a socket write on `boardId`. A forward write passes `announce` and
+ * Record a socket write on `boardId`. A write that passes `announce`
  * schedules a refit of the board's groups; `announce` receives the frames it
- * grew. Every write, forward or not, moves a scheduled refit back until the
- * board has had no write for GROUP_REFIT_SETTLE_MS.
+ * grew. Every write moves a scheduled refit back until the board has had no
+ * write for GROUP_REFIT_SETTLE_MS. Once the board settles, both of its
+ * entries are removed, whether or not a refit ran.
  */
 export function noteCanvasBoardWrite(
   boardId: string,
@@ -126,7 +131,6 @@ export function noteCanvasBoardWrite(
   lastWrites().set(boardId, Date.now())
   const current = pendingRefits().get(boardId)
   const nextAnnounce = announce ?? current?.announce
-  if (!nextAnnounce) return
   if (current) clearTimeout(current.timer)
   const timer = setTimeout(() => {
     void runScheduledRefit(boardId)

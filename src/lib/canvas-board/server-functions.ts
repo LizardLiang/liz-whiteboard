@@ -8,9 +8,11 @@
 // for board CREATION. Without this the route is reachable only by
 // hand-written SQL.
 //
-// The read path is read-only. Element mutations and the Socket.IO vocabulary
-// are Wave 4; this module gained a `handlers.ts` sibling there, matching how
-// `src/lib/share/` and `src/lib/diagram-table/` are laid out. Create/
+// Serving a board refits its group frames and persists any frame that grew
+// (`findCanvasElementsFitted`, group-refit.ts). Element mutations and the
+// Socket.IO vocabulary are Wave 4; this module gained a `handlers.ts`
+// sibling there, matching how `src/lib/share/` and `src/lib/diagram-table/`
+// are laid out. Create/
 // rename/delete below are BOARD-level (row) mutations, not element
 // mutations, so they stay here as ordinary server functions rather than
 // socket events — mirroring how `createWhiteboardFn` /

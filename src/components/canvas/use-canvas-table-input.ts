@@ -1031,6 +1031,8 @@ export function useCanvasTableInput({
           ...(anchorY ? { anchorY } : {}),
         },
         before,
+        [],
+        finished.before,
       )
     },
     [callbacks, writeScene],

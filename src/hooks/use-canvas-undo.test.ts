@@ -2020,6 +2020,144 @@ describe('table ops', () => {
     })
   })
 
+  it('undoes the grown frames even when Ctrl+Z comes before their ack', async () => {
+    const applyTableOp = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, inverse: setText('old'), revision: 5 })
+      .mockResolvedValue({ ok: true, revision: 6 })
+    const { m, view } = setupTableOps(applyTableOp)
+    m.revisions.set(TABLE_ID, 5)
+    m.revisions.set(GROUP_ID, 3)
+    let ackFrames: (results: Array<CanvasMutationResult>) => void = () => {}
+    m.updateElements.mockImplementationOnce(
+      () =>
+        new Promise<Array<CanvasMutationResult>>((resolve) => {
+          ackFrames = resolve
+        }),
+    )
+    const before = makeGroup()
+    const after = makeGroup({ height: 400 })
+
+    act(() => {
+      view.result.current.callbacks.onTableOp?.(
+        TABLE_ID,
+        setText('new'),
+        grid,
+        [{ before, after }],
+      )
+    })
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(1))
+    // Ctrl+Z while the frame write is still in flight.
+    act(() => view.result.current.undo())
+    await act(async () => {
+      m.revisions.set(GROUP_ID, 4)
+      ackFrames([{ id: GROUP_ID, ok: true, revision: 4 }])
+      await Promise.resolve()
+    })
+
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(m.updateElements).toHaveBeenCalledTimes(2))
+    expect(m.updateElements.mock.calls[1][0]).toEqual([
+      expect.objectContaining({ id: GROUP_ID, height: before.height }),
+    ])
+    expect(m.updateElements.mock.calls[1][1]).toMatchObject({
+      ephemeral: true,
+      expectedRevisions: new Map([[GROUP_ID, 4]]),
+    })
+  })
+
+  it('runs a second Ctrl+Z after the first one, when the first waits for frame acks', async () => {
+    const applyTableOp = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, inverse: setText('old'), revision: 5 })
+      .mockResolvedValue({ ok: true, revision: 6 })
+    const { m, view } = setupTableOps(applyTableOp)
+    m.revisions.set(TABLE_ID, 5)
+    m.revisions.set(GROUP_ID, 3)
+    const before = makeGroup()
+    const moved = makeGroup({ x: 50 })
+    const after = makeGroup({ x: 50, height: 400 })
+
+    // The older entry moves the group: revision 3 -> 4.
+    act(() => {
+      view.result.current.callbacks.onUpdate?.([moved], [before])
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    let ackFrames: (results: Array<CanvasMutationResult>) => void = () => {}
+    m.updateElements.mockImplementationOnce(
+      () =>
+        new Promise<Array<CanvasMutationResult>>((resolve) => {
+          ackFrames = resolve
+        }),
+    )
+    act(() => {
+      view.result.current.callbacks.onTableOp?.(
+        TABLE_ID,
+        setText('new'),
+        grid,
+        [{ before: moved, after }],
+      )
+    })
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(1))
+
+    act(() => {
+      view.result.current.undo()
+      view.result.current.undo()
+    })
+    // Nothing is undone while the newer entry waits for its frame ack.
+    expect(m.updateElements).toHaveBeenCalledTimes(2)
+    await act(async () => {
+      m.revisions.set(GROUP_ID, 5)
+      ackFrames([{ id: GROUP_ID, ok: true, revision: 5 }])
+      await Promise.resolve()
+    })
+
+    await waitFor(() => expect(m.updateElements).toHaveBeenCalledTimes(4))
+    // Newest first: the table op's frame, then the older move.
+    expect(m.updateElements.mock.calls[2][0]).toEqual([
+      expect.objectContaining({ id: GROUP_ID, height: moved.height, x: 50 }),
+    ])
+    expect(m.updateElements.mock.calls[2][1]).toMatchObject({
+      expectedRevisions: new Map([[GROUP_ID, 5]]),
+    })
+    expect(m.updateElements.mock.calls[3][0]).toEqual([
+      expect.objectContaining({ id: GROUP_ID, x: before.x }),
+    ])
+    expect(m.updateElements.mock.calls[3][1]).toMatchObject({
+      expectedRevisions: new Map([[GROUP_ID, 6]]),
+    })
+    expect(toast.warning).not.toHaveBeenCalled()
+  })
+
+  it('restores the grown frames and records nothing when the server refuses the op', async () => {
+    const applyTableOp = vi.fn().mockResolvedValue({ ok: false })
+    const { m, view } = setupTableOps(applyTableOp)
+    m.revisions.set(TABLE_ID, 5)
+    m.revisions.set(GROUP_ID, 3)
+    const before = makeGroup()
+    const after = makeGroup({ height: 400 })
+
+    act(() => {
+      view.result.current.callbacks.onTableOp?.(
+        TABLE_ID,
+        setText('new'),
+        grid,
+        [{ before, after }],
+      )
+    })
+    await waitFor(() => expect(m.updateElements).toHaveBeenCalledTimes(2))
+    expect(m.updateElements.mock.calls[1][0]).toEqual([before])
+    expect(m.updateElements.mock.calls[1][1]).toMatchObject({
+      ephemeral: true,
+      expectedRevisions: new Map([[GROUP_ID, 4]]),
+    })
+
+    act(() => view.result.current.undo())
+    expect(toast.info).toHaveBeenCalledWith('Nothing left to undo.')
+  })
+
   it('redoes by sending the op again, expecting the text the edit replaced', async () => {
     const applyTableOp = vi
       .fn()

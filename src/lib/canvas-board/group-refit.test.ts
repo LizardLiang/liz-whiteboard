@@ -13,7 +13,11 @@ import {
   updateCanvasElement,
 } from '@/data/canvas-element'
 import { db } from '@/db'
-import { GROUP_FIT_PADDING } from '@/lib/canvas-engine/group-fit'
+import { MAX_BOARD_COORD } from '@/data/schema'
+import {
+  GROUP_FIT_PADDING,
+  MAX_GROUP_FRAME_SIZE,
+} from '@/lib/canvas-engine/group-fit'
 import { makeProject, resetDb } from '@/test/db-helpers'
 
 const P = GROUP_FIT_PADDING
@@ -249,6 +253,20 @@ describe('noteCanvasBoardWrite (socket writes)', () => {
       frame.revision,
     )
   })
+
+  it('forgets a board once its writes settle, with or without a refit', async () => {
+    vi.useFakeTimers()
+    const quiet = await makeBoard()
+    const refitted = await makeBoard()
+
+    noteCanvasBoardWrite(quiet)
+    noteCanvasBoardWrite(refitted, vi.fn())
+    expect(globalThis.__lizCanvasBoardWrites?.has(quiet)).toBe(true)
+    await vi.advanceTimersByTimeAsync(GROUP_REFIT_SETTLE_MS)
+
+    expect(globalThis.__lizCanvasBoardWrites?.size ?? 0).toBe(0)
+    expect(globalThis.__lizCanvasGroupRefits?.size ?? 0).toBe(0)
+  })
 })
 
 describe('refitCanvasBoardGroups (after a socket write)', () => {
@@ -261,6 +279,48 @@ describe('refitCanvasBoardGroups (after a socket write)', () => {
     const written = await refitCanvasBoardGroups(boardId)
     expect(written.map((record) => record.id)).toEqual([frame.id])
     expect(await refitCanvasBoardGroups(boardId)).toEqual([])
+  })
+
+  it('caps a frame at the stored size limit instead of failing the write', async () => {
+    const boardId = await makeBoard()
+    const member = await rect(boardId, 100, 100)
+    const frame = await group(boardId, FITTED, [member.id])
+    writeDirectly(member.id, 300_000)
+
+    const written = await refitCanvasBoardGroups(boardId)
+    expect(written.map((record) => record.id)).toEqual([frame.id])
+    expect((await findCanvasElementById(frame.id))!.height).toBe(
+      MAX_GROUP_FRAME_SIZE,
+    )
+  })
+
+  it('writes every other group when one group cannot be written', async () => {
+    const boardId = await makeBoard()
+    const m1 = await rect(boardId, 100, 100)
+    const m2 = await rect(boardId, 100, 100)
+    const g1 = await group(boardId, FITTED, [m1.id])
+    const g2 = await group(boardId, FITTED, [m2.id])
+    // Groups refit in id order at equal depth: the first one fails.
+    const [first, second] = g1.id < g2.id ? [g1, g2] : [g2, g1]
+    const firstMember = first === g1 ? m1 : m2
+    const secondMember = first === g1 ? m2 : m1
+    // A frame above the lowest stored coordinate fails validation.
+    writeDirectly(firstMember.id, -MAX_BOARD_COORD)
+    writeDirectly(secondMember.id, 600)
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const written = await refitCanvasBoardGroups(boardId)
+
+    expect(written.map((record) => record.id)).toEqual([second.id])
+    expect((await findCanvasElementById(first.id))!.revision).toBe(
+      first.revision,
+    )
+    expect(errors).toHaveBeenCalledWith(
+      'Failed to refit canvas group frame',
+      first.id,
+      expect.any(Error),
+    )
+    errors.mockRestore()
   })
 
   it('reads nothing more for a board with no group', async () => {

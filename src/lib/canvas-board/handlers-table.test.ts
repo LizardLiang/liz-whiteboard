@@ -638,7 +638,7 @@ describe('element:table-op — group frame refit', () => {
     })
   })
 
-  it('does not refit after an undo or redo op (expectLayout)', async () => {
+  it('refits after an undo or redo op (expectLayout) too', async () => {
     const table = table3()
     seedTable(table)
     seedGroup()
@@ -658,7 +658,12 @@ describe('element:table-op — group frame refit', () => {
     )
     await vi.advanceTimersByTimeAsync(GROUP_REFIT_SETTLE_MS)
 
-    expect(canvasBoardHasGroups).not.toHaveBeenCalled()
-    expect(store.get(GROUP_ID).revision).toBe(1)
+    const tableRow = store.get(TABLE_ID)
+    const group = store.get(GROUP_ID)
+    expect(canvasBoardHasGroups).toHaveBeenCalledTimes(1)
+    expect(group.positionY + group.height).toBe(
+      tableRow.positionY + tableRow.height + 24,
+    )
+    expect(group.revision).toBe(2)
   })
 })

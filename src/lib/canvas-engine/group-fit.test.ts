@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   GROUP_FIT_PADDING,
   GROUP_FIT_TOP_PADDING,
+  MAX_GROUP_FRAME_SIZE,
   clampGroupFrame,
   fitGroups,
   groupContentBounds,
@@ -254,6 +255,42 @@ describe('membersFrame', () => {
       width: 300 + 2 * P,
       height: 150 + TOP + P,
     })
+  })
+})
+
+describe('frames beyond the stored size limit', () => {
+  it('membersFrame caps a frame at the largest size the board stores', () => {
+    const scene = sceneFrom([rect('a', 0, 0), rect('b', 200_000, 300_000)])
+    expect(membersFrame(scene, ['a', 'b'])).toEqual({
+      x: -P,
+      y: -TOP,
+      width: MAX_GROUP_FRAME_SIZE,
+      height: MAX_GROUP_FRAME_SIZE,
+    })
+  })
+
+  it('fitGroups caps a grown frame, and a capped frame grows no further', () => {
+    const scene = sceneFrom([
+      rect('a', 0, 0),
+      rect('b', 200_000, 300_000),
+      group('g', { x: -P, y: -TOP, width: 148, height: 98 }, ['a', 'b']),
+    ])
+    const [grown] = fitGroups(scene)
+    expect(grown).toMatchObject({
+      x: -P,
+      y: -TOP,
+      width: MAX_GROUP_FRAME_SIZE,
+      height: MAX_GROUP_FRAME_SIZE,
+    })
+    expect(fitGroups(updateElement(scene, 'g', grown))).toEqual([])
+  })
+
+  it('fitGroups never shrinks a stored frame already past the limit', () => {
+    const scene = sceneFrom([
+      rect('a', 0, 0),
+      group('g', { x: -P, y: -TOP, width: 150_000, height: 150_000 }, ['a']),
+    ])
+    expect(fitGroups(scene)).toEqual([])
   })
 })
 

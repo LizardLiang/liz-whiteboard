@@ -13,7 +13,14 @@
 // load, so both sides compute the same frame.
 
 import { connectorPathOf } from './hit-test'
-import { bounds, endpointElementId, groupOwning, updateElement } from './scene'
+import {
+  bounds,
+  endpointElementId,
+  groupDescendants,
+  groupOwning,
+  updateElement,
+  withGroupMembers,
+} from './scene'
 import type { WorldRect } from './hit-test'
 import type { CanvasElement, Scene } from './scene'
 
@@ -21,6 +28,12 @@ import type { CanvasElement, Scene } from './scene'
 export const GROUP_FIT_PADDING = 24
 /** Space above the members. Groups draw no title, so it equals the sides. */
 export const GROUP_FIT_TOP_PADDING = 24
+
+/**
+ * The largest width or height a frame gets: the largest the board stores
+ * (`MAX_BOARD_SIZE`, src/data/schema.ts).
+ */
+export const MAX_GROUP_FRAME_SIZE = 100_000
 
 /** The smallest rect containing both. */
 function union(a: WorldRect | null, b: WorldRect): WorldRect {
@@ -39,28 +52,6 @@ function sameRect(a: WorldRect, b: WorldRect): boolean {
   return (
     a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
   )
-}
-
-/**
- * Every id reachable from `memberIds` through nested `childIds`, the members
- * themselves included. `excludeId` (the group being measured) is never
- * entered, so a membership cycle that leads back to it stops there.
- */
-function memberSet(
-  scene: Scene,
-  memberIds: ReadonlyArray<string>,
-  excludeId?: string,
-): Set<string> {
-  const members = new Set<string>()
-  const queue = [...memberIds]
-  while (queue.length > 0) {
-    const id = queue.shift()!
-    if (id === excludeId || members.has(id)) continue
-    members.add(id)
-    const element = scene.byId.get(id)
-    if (element?.group) queue.push(...element.group.childIds)
-  }
-  return members
 }
 
 /** Bounds of a connector's drawn path, or null when it cannot be drawn. */
@@ -101,6 +92,25 @@ function contentBoundsOf(
   return content
 }
 
+/**
+ * `frame` with its width and height cut to MAX_GROUP_FRAME_SIZE, or to the
+ * size of `from` where `from` is already larger, so a frame never shrinks.
+ */
+function capped(frame: WorldRect, from?: WorldRect): WorldRect {
+  return {
+    x: frame.x,
+    y: frame.y,
+    width: Math.min(
+      frame.width,
+      Math.max(MAX_GROUP_FRAME_SIZE, from?.width ?? 0),
+    ),
+    height: Math.min(
+      frame.height,
+      Math.max(MAX_GROUP_FRAME_SIZE, from?.height ?? 0),
+    ),
+  }
+}
+
 function padded(content: WorldRect): WorldRect {
   return {
     x: content.x - GROUP_FIT_PADDING,
@@ -122,10 +132,7 @@ export function groupContentBounds(
 ): WorldRect | null {
   const element = scene.byId.get(groupId)
   if (!element?.group) return null
-  return contentBoundsOf(
-    scene,
-    memberSet(scene, element.group.childIds, groupId),
-  )
+  return contentBoundsOf(scene, new Set(groupDescendants(scene, groupId)))
 }
 
 /** The frame a group must at least have: its content plus padding. */
@@ -139,20 +146,25 @@ export function requiredGroupFrame(
 
 /**
  * The frame a NEW group whose direct members are `memberIds` gets — the
- * same padded fit an existing group is kept at.
+ * same padded fit an existing group is kept at, capped at
+ * MAX_GROUP_FRAME_SIZE.
  */
 export function membersFrame(
   scene: Scene,
   memberIds: ReadonlyArray<string>,
 ): WorldRect | null {
-  const content = contentBoundsOf(scene, memberSet(scene, memberIds))
-  return content ? padded(content) : null
+  const content = contentBoundsOf(
+    scene,
+    new Set(withGroupMembers(scene, memberIds)),
+  )
+  return content ? capped(padded(content)) : null
 }
 
 /**
  * A proposed frame for `groupId` (a resize in progress), grown back out to
  * the smallest frame that still contains the members. Edges the proposal
- * leaves outside the members are kept as proposed.
+ * leaves outside the members are kept as proposed. A grown frame is capped
+ * at MAX_GROUP_FRAME_SIZE.
  */
 export function clampGroupFrame(
   scene: Scene,
@@ -160,11 +172,11 @@ export function clampGroupFrame(
   proposed: WorldRect,
 ): WorldRect {
   const required = requiredGroupFrame(scene, groupId)
-  return required ? union(proposed, required) : proposed
+  return required ? capped(union(proposed, required), proposed) : proposed
 }
 
 /** The groups that contain `id`, innermost first. Stops on a cycle. */
-function ancestorsOf(scene: Scene, id: string): Array<string> {
+export function ancestorsOf(scene: Scene, id: string): Array<string> {
   const chain: Array<string> = []
   const seen = new Set<string>([id])
   let cursor = id
@@ -188,7 +200,8 @@ function ancestorsOf(scene: Scene, id: string): Array<string> {
  * every group on the board is checked.
  *
  * Inner groups are fitted before the groups that contain them, so an outer
- * frame is measured against the inner frame's grown size.
+ * frame is measured against the inner frame's grown size. A grown frame is
+ * capped at MAX_GROUP_FRAME_SIZE.
  */
 export function fitGroups(
   scene: Scene,
@@ -233,7 +246,7 @@ export function fitGroups(
     const required = requiredGroupFrame(current, id)
     if (!required) continue
     const frame = bounds(element)
-    const next = union(frame, required)
+    const next = capped(union(frame, required), frame)
     if (sameRect(frame, next)) continue
     current = updateElement(current, id, next)
     grown.set(id, current.byId.get(id)!)

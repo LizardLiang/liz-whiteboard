@@ -67,7 +67,10 @@ interface Harness {
   disconnected: boolean
 }
 
-function makeHarness(sessionExpiresAt = Date.now() + 60_000): Harness {
+function makeHarness(
+  sessionExpiresAt = Date.now() + 60_000,
+  userId = USER_ID,
+): Harness {
   const handlers: Harness['handlers'] = {}
   const emitted: Harness['emitted'] = []
   const broadcast: Harness['broadcast'] = []
@@ -79,7 +82,7 @@ function makeHarness(sessionExpiresAt = Date.now() + 60_000): Harness {
   } as Harness
 
   harness.socket = {
-    data: { userId: USER_ID, sessionExpiresAt },
+    data: { userId, sessionExpiresAt },
     on: (event, handler) => {
       handlers[event] = handler as any
     },
@@ -96,7 +99,7 @@ function makeHarness(sessionExpiresAt = Date.now() + 60_000): Harness {
     },
   }
 
-  registerCanvasElementHandlers(harness.socket, BOARD_ID, USER_ID)
+  registerCanvasElementHandlers(harness.socket, BOARD_ID, userId)
   return harness
 }
 
@@ -749,7 +752,7 @@ describe('group frame refit after a write', () => {
     expect(canvasBoardHasGroups).toHaveBeenCalledTimes(1)
   })
 
-  it('schedules nothing for an undo write (expectedRevision), and an undo write moves a scheduled refit back', async () => {
+  it('schedules a refit for an undo write (expectedRevision), and an undo write moves a scheduled refit back', async () => {
     boardWithMemberBelow()
     const h = makeHarness()
 
@@ -758,7 +761,7 @@ describe('group frame refit after a write', () => {
       vi.fn(),
     )
     await settle()
-    expect(canvasBoardHasGroups).not.toHaveBeenCalled()
+    expect(canvasBoardHasGroups).toHaveBeenCalledTimes(1)
 
     await h.handlers['element:update'](
       { elementId: ELEMENT_ID, positionY: 500 },
@@ -770,9 +773,175 @@ describe('group frame refit after a write', () => {
       vi.fn(),
     )
     await vi.advanceTimersByTimeAsync(GROUP_REFIT_SETTLE_MS - 10)
-    expect(canvasBoardHasGroups).not.toHaveBeenCalled()
-    await settle()
     expect(canvasBoardHasGroups).toHaveBeenCalledTimes(1)
+    await settle()
+    expect(canvasBoardHasGroups).toHaveBeenCalledTimes(2)
+  })
+
+  describe('undo and redo against a stored board', () => {
+    const N_ID = '55555555-5555-4555-8555-555555555555'
+    const USER_B = 'user-canvas-002'
+
+    /**
+     * A stateful stand-in for the data layer: each update bumps the row's
+     * revision and refuses a stale `expectedRevision`, as SQLite does.
+     * G (revision 5) holds M (ELEMENT_ID) at 10,20 and N at 10,40, each
+     * 100x50, with 24 padding.
+     */
+    function storedBoard() {
+      const rows = new Map<string, ReturnType<typeof makeRecord>>([
+        [ELEMENT_ID, makeRecord({ positionY: 20, revision: 1 })],
+        [N_ID, makeRecord({ id: N_ID, positionY: 40, revision: 1 })],
+        [
+          GROUP_ID,
+          groupRecord({
+            positionX: -14,
+            positionY: -4,
+            width: 148,
+            height: 118,
+            props: { kind: 'group', childIds: [ELEMENT_ID, N_ID] },
+          }),
+        ],
+      ])
+      vi.mocked(canvasBoardHasGroups).mockResolvedValue(true)
+      vi.mocked(findCanvasElementById).mockImplementation((id) =>
+        Promise.resolve((rows.get(id) ?? null) as any),
+      )
+      vi.mocked(findCanvasElementsByBoard).mockImplementation(() =>
+        Promise.resolve([...rows.values()] as any),
+      )
+      vi.mocked(updateCanvasElement).mockImplementation(
+        (id, patch, expectedRevision) => {
+          const row = rows.get(id)!
+          if (
+            expectedRevision !== undefined &&
+            expectedRevision !== row.revision
+          ) {
+            return Promise.reject(
+              new RevisionMismatchError(id, row.revision, expectedRevision),
+            )
+          }
+          const next = {
+            ...row,
+            ...(patch as Record<string, unknown>),
+            revision: row.revision + 1,
+          } as typeof row
+          rows.set(id, next)
+          return Promise.resolve(next as any)
+        },
+      )
+      return rows
+    }
+
+    /** One `element:update` through `h`, resolved to its ack. */
+    async function write(h: Harness, data: Record<string, unknown>) {
+      const cb = vi.fn()
+      await h.handlers['element:update'](data, cb)
+      return cb.mock.calls[0][0] as CanvasAckResult
+    }
+
+    it("refits a frame an undo restored around another user's member", async () => {
+      const rows = storedBoard()
+      const a = makeHarness()
+      const b = makeHarness(Date.now() + 60_000, USER_B)
+
+      // 1. A drags M down; A's client grows G in the same gesture.
+      await write(a, { elementId: GROUP_ID, height: 578 })
+      await write(a, { elementId: ELEMENT_ID, positionY: 500 })
+      await settle()
+      // 2. B drags N into G's grown part. G already holds it.
+      await write(b, { elementId: N_ID, positionY: 500 })
+      await settle()
+      const writesBeforeUndo = vi.mocked(updateCanvasElement).mock.calls.length
+      expect(writesBeforeUndo).toBe(3)
+
+      // 3. A undoes: G back to its small frame, M back up.
+      expect(
+        await write(a, {
+          elementId: GROUP_ID,
+          height: 118,
+          expectedRevision: 6,
+        }),
+      ).toMatchObject({ ok: true })
+      expect(
+        await write(a, {
+          elementId: ELEMENT_ID,
+          positionY: 20,
+          expectedRevision: 2,
+        }),
+      ).toMatchObject({ ok: true })
+      await settle()
+
+      // 4. The refit grows G around N (10,500 100x50) again.
+      expect(vi.mocked(updateCanvasElement).mock.calls).toHaveLength(
+        writesBeforeUndo + 3,
+      )
+      const g = rows.get(GROUP_ID)!
+      expect(g.positionY + g.height).toBe(500 + 50 + 24)
+      const refit = expect.objectContaining({
+        elementId: GROUP_ID,
+        height: g.height,
+        revision: g.revision,
+      })
+      expect(a.emitted).toContainEqual({
+        event: 'element:updated',
+        payload: refit,
+      })
+      expect(a.broadcast).toContainEqual({
+        event: 'element:updated',
+        payload: refit,
+      })
+    })
+
+    it("keeps a single user's undo then redo uncontested: the refit writes nothing", async () => {
+      const rows = storedBoard()
+      const a = makeHarness()
+
+      await write(a, { elementId: GROUP_ID, height: 578 })
+      await write(a, { elementId: ELEMENT_ID, positionY: 500 })
+      await settle()
+
+      // Undo, guarded by the revisions the forward writes produced.
+      expect(
+        await write(a, {
+          elementId: GROUP_ID,
+          height: 118,
+          expectedRevision: 6,
+        }),
+      ).toMatchObject({ ok: true })
+      expect(
+        await write(a, {
+          elementId: ELEMENT_ID,
+          positionY: 20,
+          expectedRevision: 2,
+        }),
+      ).toMatchObject({ ok: true })
+      await settle()
+      expect(rows.get(GROUP_ID)!.revision).toBe(7)
+
+      // Redo, guarded by the revisions the undo produced.
+      expect(
+        await write(a, {
+          elementId: GROUP_ID,
+          height: 578,
+          expectedRevision: 7,
+        }),
+      ).toMatchObject({ ok: true })
+      expect(
+        await write(a, {
+          elementId: ELEMENT_ID,
+          positionY: 500,
+          expectedRevision: 3,
+        }),
+      ).toMatchObject({ ok: true })
+      await settle()
+
+      // Every settle checked the board; none wrote a frame.
+      expect(canvasBoardHasGroups).toHaveBeenCalledTimes(3)
+      expect(vi.mocked(updateCanvasElement).mock.calls).toHaveLength(6)
+      expect(rows.get(GROUP_ID)!.revision).toBe(8)
+      expect(a.emitted.filter((e) => e.event === 'element:updated')).toEqual([])
+    })
   })
 
   it('writes nothing when every frame already fits', async () => {
@@ -823,7 +992,7 @@ describe('group frame refit after a write', () => {
     errors.mockRestore()
   })
 
-  it('refits after a create, but not after an undo restore (minRevision)', async () => {
+  it('refits after a create and after an undo restore (minRevision)', async () => {
     vi.mocked(createCanvasElement).mockResolvedValue(makeRecord())
     const h = makeHarness()
 
@@ -832,11 +1001,11 @@ describe('group frame refit after a write', () => {
       vi.fn(),
     )
     await settle()
-    expect(canvasBoardHasGroups).not.toHaveBeenCalled()
+    expect(canvasBoardHasGroups).toHaveBeenCalledTimes(1)
 
     await h.handlers['element:create'](VALID_CREATE, vi.fn())
     await settle()
-    expect(canvasBoardHasGroups).toHaveBeenCalledTimes(1)
+    expect(canvasBoardHasGroups).toHaveBeenCalledTimes(2)
   })
 })
 
