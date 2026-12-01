@@ -22,6 +22,7 @@
 // its tests drive the real function instead of a reimplementation of it.
 
 import { z } from 'zod'
+import { groupRefitPayload, refitCanvasBoardGroups } from './group-refit'
 import type { Server as SocketIOServer } from 'socket.io'
 import type { PresetId } from '@/lib/canvas-engine/colour-ramps'
 import { ALREADY_EXISTS, AlreadyExistsError } from '@/data/already-exists'
@@ -102,6 +103,33 @@ export interface CanvasSocket {
 }
 
 type Ack = ((res: CanvasAckResult) => void) | undefined
+
+/**
+ * Grow every group frame on the board that a write left too small, and send
+ * each grown frame to EVERY client, the writer included: a writer that did
+ * not fit the frame itself learns the new frame and its revision here.
+ *
+ * Runs after forward writes only. An undo or redo write (one carrying a
+ * revision guard or an expected table state) restores a recorded state whose
+ * frames were already fitted when it was recorded; refitting between its
+ * separate writes would bump a revision the next write of the same entry
+ * expects. A refit failure is logged and never fails the write it follows.
+ */
+async function refitAfterWrite(
+  socket: CanvasSocket,
+  boardId: string,
+  userId: string,
+): Promise<void> {
+  try {
+    for (const record of await refitCanvasBoardGroups(boardId)) {
+      const payload = groupRefitPayload(record, userId)
+      socket.emit('element:updated', payload)
+      socket.broadcast.emit('element:updated', payload)
+    }
+  } catch (error) {
+    console.error('Failed to refit canvas group frames:', error)
+  }
+}
 
 /** How often a table op re-reads and re-applies after losing a write race. */
 const TABLE_OP_ATTEMPTS = 4
@@ -308,6 +336,10 @@ export function registerCanvasElementHandlers(
         createdBy: userId,
       })
       cb?.({ ok: true, entity: element })
+      // An undo/redo restore carries `minRevision`.
+      if (minRevision === undefined) {
+        await refitAfterWrite(socket, boardId, userId)
+      }
     } catch (error) {
       const message = clientErrorMessage(
         error,
@@ -402,6 +434,9 @@ export function registerCanvasElementHandlers(
           updatedBy: userId,
         })
         cb?.({ ok: true, entity: updated })
+        if (expectedRevision === undefined) {
+          await refitAfterWrite(socket, boardId, userId)
+        }
       } catch (error) {
         if (error instanceof RevisionMismatchError) {
           cb?.({ ok: false, code: error.code, message: error.message })
@@ -527,6 +562,10 @@ export function registerCanvasElementHandlers(
         })
         // The issuer applies its own op, so the ack stays small too.
         cb?.({ ok: true, entity: { id: elementId, ...applied }, inverse })
+        // Undo and redo send the cells or layout they expect.
+        if (!expect && !expectLayout) {
+          await refitAfterWrite(socket, boardId, userId)
+        }
         return
       }
       const message = 'The table is changing too fast; try again'

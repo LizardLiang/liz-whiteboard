@@ -493,8 +493,11 @@ export interface CanvasElement {
    * `connector` above for the same reason: uniform element handling
    * everywhere except the one branch that needs the kind-specific field.
    *
-   * The group's OWN `x`/`y`/`width`/`height` above are its frame — explicit,
-   * stored, and never derived from `childIds` after creation (PRD FR-003).
+   * The group's OWN `x`/`y`/`width`/`height` above are its frame. It is
+   * stored, and it always contains the union of its members' bounds plus
+   * padding (`group-fit.ts`): it grows when a member moves, resizes or
+   * re-routes past it, and never shrinks on its own. A larger frame the
+   * user sized stays as sized.
    */
   group?: CanvasGroup
   /**

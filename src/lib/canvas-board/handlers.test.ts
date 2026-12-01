@@ -17,9 +17,11 @@ import type { CanvasAckResult, CanvasSocket } from './handlers'
 import type * as CanvasElementModule from '@/data/canvas-element'
 import {
   RevisionMismatchError,
+  canvasBoardHasGroups,
   createCanvasElement,
   deleteCanvasElement,
   findCanvasElementById,
+  findCanvasElementsByBoard,
   nextCanvasZIndex,
   updateCanvasElement,
 } from '@/data/canvas-element'
@@ -42,6 +44,7 @@ vi.mock('@/data/canvas-element', async () => {
     findCanvasElementById: vi.fn(),
     updateCanvasElement: vi.fn(),
     findCanvasElementsByBoard: vi.fn(),
+    canvasBoardHasGroups: vi.fn(),
     nextCanvasZIndex: vi.fn(),
   }
 })
@@ -130,6 +133,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.mocked(requireCanvasBoardRole).mockResolvedValue(false)
   vi.mocked(nextCanvasZIndex).mockResolvedValue(7)
+  vi.mocked(canvasBoardHasGroups).mockResolvedValue(false)
 })
 
 describe('canvas handlers — authorisation', () => {
@@ -632,6 +636,150 @@ describe('element:update', () => {
     expect(vi.mocked(updateCanvasElement).mock.calls[0][1]).not.toHaveProperty(
       'elementId',
     )
+  })
+})
+
+describe('group frame refit after a write', () => {
+  const GROUP_ID = '44444444-4444-4444-8444-444444444444'
+
+  /** A group whose 200x120 frame at the origin holds ELEMENT_ID's old spot. */
+  function groupRecord(overrides: Record<string, unknown> = {}) {
+    return makeRecord({
+      id: GROUP_ID,
+      kind: 'group',
+      positionX: 0,
+      positionY: 0,
+      width: 200,
+      height: 120,
+      props: { kind: 'group', childIds: [ELEMENT_ID] },
+      revision: 5,
+      ...overrides,
+    })
+  }
+
+  /** The board after ELEMENT_ID moved to y=500, below the frame. */
+  function boardWithMemberBelow() {
+    const moved = makeRecord({ positionY: 500, revision: 2 })
+    vi.mocked(findCanvasElementById).mockResolvedValue(makeRecord())
+    vi.mocked(canvasBoardHasGroups).mockResolvedValue(true)
+    vi.mocked(findCanvasElementsByBoard).mockResolvedValue([
+      moved,
+      groupRecord(),
+    ])
+    const grown = groupRecord({
+      positionX: -14,
+      height: 574,
+      width: 214,
+      revision: 6,
+    })
+    vi.mocked(updateCanvasElement).mockImplementation((id) =>
+      Promise.resolve(id === GROUP_ID ? grown : moved),
+    )
+    return { moved, grown }
+  }
+
+  it('grows the frame a forward update pushed a member out of and sends it to every client', async () => {
+    const { grown } = boardWithMemberBelow()
+    const h = makeHarness()
+    const cb = vi.fn()
+
+    await h.handlers['element:update'](
+      { elementId: ELEMENT_ID, positionY: 500 },
+      cb,
+    )
+
+    // Member box 10,500 100x50 plus 24 padding, unioned with the old frame.
+    expect(updateCanvasElement).toHaveBeenCalledWith(
+      GROUP_ID,
+      { positionX: -14, positionY: 0, width: 214, height: 574 },
+      5,
+    )
+    const refit = {
+      elementId: GROUP_ID,
+      positionX: -14,
+      positionY: 0,
+      width: 214,
+      height: 574,
+      revision: grown.revision,
+      updatedBy: USER_ID,
+    }
+    expect(h.emitted).toContainEqual({
+      event: 'element:updated',
+      payload: expect.objectContaining(refit),
+    })
+    expect(h.broadcast).toContainEqual({
+      event: 'element:updated',
+      payload: expect.objectContaining(refit),
+    })
+    expect(cb).toHaveBeenCalledWith(expect.objectContaining({ ok: true }))
+  })
+
+  it('does not refit between the writes of an undo (expectedRevision)', async () => {
+    boardWithMemberBelow()
+    const h = makeHarness()
+
+    await h.handlers['element:update'](
+      { elementId: ELEMENT_ID, positionY: 500, expectedRevision: 1 },
+      vi.fn(),
+    )
+
+    expect(updateCanvasElement).toHaveBeenCalledTimes(1)
+    expect(h.emitted.filter((e) => e.event === 'element:updated')).toEqual([])
+  })
+
+  it('writes nothing when every frame already fits', async () => {
+    vi.mocked(findCanvasElementById).mockResolvedValue(makeRecord())
+    vi.mocked(updateCanvasElement).mockResolvedValue(makeRecord())
+    vi.mocked(canvasBoardHasGroups).mockResolvedValue(true)
+    vi.mocked(findCanvasElementsByBoard).mockResolvedValue([
+      makeRecord(),
+      groupRecord({
+        positionX: -100,
+        positionY: -100,
+        width: 900,
+        height: 900,
+      }),
+    ])
+    const h = makeHarness()
+
+    await h.handlers['element:update'](
+      { elementId: ELEMENT_ID, positionX: 10 },
+      vi.fn(),
+    )
+
+    expect(updateCanvasElement).toHaveBeenCalledTimes(1)
+    expect(h.emitted.filter((e) => e.event === 'element:updated')).toEqual([])
+  })
+
+  it('keeps the write acknowledged when the refit fails', async () => {
+    vi.mocked(findCanvasElementById).mockResolvedValue(makeRecord())
+    vi.mocked(updateCanvasElement).mockResolvedValue(makeRecord())
+    vi.mocked(canvasBoardHasGroups).mockRejectedValue(new Error('disk'))
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const h = makeHarness()
+    const cb = vi.fn()
+
+    await h.handlers['element:update'](
+      { elementId: ELEMENT_ID, positionX: 10 },
+      cb,
+    )
+
+    expect(cb).toHaveBeenCalledWith(expect.objectContaining({ ok: true }))
+    errors.mockRestore()
+  })
+
+  it('refits after a create, but not after an undo restore (minRevision)', async () => {
+    vi.mocked(createCanvasElement).mockResolvedValue(makeRecord())
+    const h = makeHarness()
+
+    await h.handlers['element:create'](VALID_CREATE, vi.fn())
+    expect(canvasBoardHasGroups).toHaveBeenCalledTimes(1)
+
+    await h.handlers['element:create'](
+      { ...VALID_CREATE, id: ELEMENT_ID, zIndex: 3, minRevision: 4 },
+      vi.fn(),
+    )
+    expect(canvasBoardHasGroups).toHaveBeenCalledTimes(1)
   })
 })
 

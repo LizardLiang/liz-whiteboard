@@ -1,0 +1,218 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { findCanvasElementsFitted, refitCanvasBoardGroups } from './group-refit'
+import type { CanvasElementRecord } from '@/data/models'
+import { createCanvasBoard } from '@/data/canvas-board'
+import {
+  createCanvasElement,
+  findCanvasElementById,
+  updateCanvasElement,
+} from '@/data/canvas-element'
+import { db } from '@/db'
+import { GROUP_FIT_PADDING } from '@/lib/canvas-engine/group-fit'
+import { makeProject, resetDb } from '@/test/db-helpers'
+
+const P = GROUP_FIT_PADDING
+
+async function makeBoard(): Promise<string> {
+  const project = makeProject()
+  const board = await createCanvasBoard({
+    name: 'Canvas',
+    projectId: project.id,
+  })
+  return board.id
+}
+
+function rect(boardId: string, x: number, y: number) {
+  return createCanvasElement({
+    boardId,
+    kind: 'rectangle',
+    positionX: x,
+    positionY: y,
+    width: 100,
+    height: 50,
+    props: { kind: 'rectangle' },
+  })
+}
+
+function group(
+  boardId: string,
+  frame: { x: number; y: number; width: number; height: number },
+  childIds: Array<string>,
+) {
+  return createCanvasElement({
+    boardId,
+    kind: 'group',
+    positionX: frame.x,
+    positionY: frame.y,
+    width: frame.width,
+    height: frame.height,
+    props: { kind: 'group', childIds },
+  })
+}
+
+/** Move a row the way the MCP service does: SQL straight into the file. */
+function writeDirectly(id: string, positionY: number): void {
+  db.prepare('UPDATE "CanvasElement" SET "positionY" = ? WHERE "id" = ?').run(
+    positionY,
+    id,
+  )
+}
+
+function frameOf(record: CanvasElementRecord | null | undefined) {
+  return {
+    x: record?.positionX,
+    y: record?.positionY,
+    width: record?.width,
+    height: record?.height,
+  }
+}
+
+const FITTED = {
+  x: 100 - P,
+  y: 100 - P,
+  width: 100 + 2 * P,
+  height: 50 + 2 * P,
+}
+
+beforeEach(() => resetDb())
+afterEach(() => {
+  globalThis.__lizSocketIO = undefined
+})
+
+describe('findCanvasElementsFitted (board load)', () => {
+  it('grows a frame a direct SQL write left too small, once, then writes nothing', async () => {
+    const boardId = await makeBoard()
+    const member = await rect(boardId, 100, 100)
+    const frame = await group(boardId, FITTED, [member.id])
+    writeDirectly(member.id, 600)
+
+    const first = await findCanvasElementsFitted(boardId, 'loader')
+    const served = first.find((record) => record.id === frame.id)
+    const stored = await findCanvasElementById(frame.id)
+    expect(frameOf(served)).toEqual({
+      x: FITTED.x,
+      y: FITTED.y,
+      width: FITTED.width,
+      height: 600 + 50 + P - FITTED.y,
+    })
+    expect(frameOf(stored)).toEqual(frameOf(served))
+    expect(stored!.revision).toBe(frame.revision + 1)
+
+    const second = await findCanvasElementsFitted(boardId, 'loader')
+    const again = await findCanvasElementById(frame.id)
+    expect(again!.revision).toBe(stored!.revision)
+    expect(again!.updatedAt).toEqual(stored!.updatedAt)
+    expect(second.find((record) => record.id === frame.id)).toEqual(stored)
+  })
+
+  it('writes nothing for a board that already fits', async () => {
+    const boardId = await makeBoard()
+    const member = await rect(boardId, 100, 100)
+    const frame = await group(boardId, FITTED, [member.id])
+
+    await findCanvasElementsFitted(boardId, 'loader')
+
+    expect((await findCanvasElementById(frame.id))!.revision).toBe(
+      frame.revision,
+    )
+  })
+
+  it('fits nested groups and connectors between members', async () => {
+    const boardId = await makeBoard()
+    const a = await rect(boardId, 100, 100)
+    const b = await rect(boardId, 400, 100)
+    await createCanvasElement({
+      boardId,
+      kind: 'connector',
+      positionX: 0,
+      positionY: 0,
+      width: 1,
+      height: 1,
+      props: {
+        kind: 'connector',
+        sourceElementId: a.id,
+        targetElementId: b.id,
+        sourceAttach: { x: 0.5, y: 0 },
+        targetAttach: { x: 0.5, y: 0 },
+        routing: 'elbow',
+      },
+    })
+    const inner = await group(boardId, { x: 0, y: 0, width: 10, height: 10 }, [
+      a.id,
+      b.id,
+    ])
+    const outer = await group(boardId, { x: 0, y: 0, width: 10, height: 10 }, [
+      inner.id,
+    ])
+
+    await findCanvasElementsFitted(boardId, 'loader')
+    const innerRow = (await findCanvasElementById(inner.id))!
+    const outerRow = (await findCanvasElementById(outer.id))!
+
+    expect(innerRow.positionX).toBeLessThanOrEqual(100 - P)
+    expect(innerRow.positionX + innerRow.width).toBeGreaterThanOrEqual(500 + P)
+    // The elbow leaves both tops with a stub, above the members' boxes.
+    expect(innerRow.positionY).toBeLessThan(100 - P)
+    expect(outerRow.positionY).toBeLessThanOrEqual(innerRow.positionY - P)
+    expect(outerRow.positionY + outerRow.height).toBeGreaterThanOrEqual(
+      innerRow.positionY + innerRow.height + P,
+    )
+  })
+
+  it('announces a refitted frame to the clients connected to the board', async () => {
+    const boardId = await makeBoard()
+    const member = await rect(boardId, 100, 100)
+    const frame = await group(boardId, FITTED, [member.id])
+    writeDirectly(member.id, 600)
+    const emit = vi.fn()
+    globalThis.__lizSocketIO = {
+      _nsps: new Map([[`/canvas/${boardId}`, { emit }]]),
+    } as never
+
+    await findCanvasElementsFitted(boardId, 'loader')
+    await findCanvasElementsFitted(boardId, 'loader')
+
+    expect(emit).toHaveBeenCalledTimes(1)
+    expect(emit).toHaveBeenCalledWith(
+      'element:updated',
+      expect.objectContaining({
+        elementId: frame.id,
+        height: 600 + 50 + P - FITTED.y,
+        revision: frame.revision + 1,
+        updatedBy: 'loader',
+      }),
+    )
+  })
+
+  it('creates no namespace for a board nobody is connected to', async () => {
+    const boardId = await makeBoard()
+    const member = await rect(boardId, 100, 100)
+    await group(boardId, FITTED, [member.id])
+    writeDirectly(member.id, 600)
+    const nsps = new Map()
+    globalThis.__lizSocketIO = { _nsps: nsps } as never
+
+    await findCanvasElementsFitted(boardId, 'loader')
+
+    expect(nsps.size).toBe(0)
+  })
+})
+
+describe('refitCanvasBoardGroups (after a socket write)', () => {
+  it('skips a group someone else wrote since the board was read', async () => {
+    const boardId = await makeBoard()
+    const member = await rect(boardId, 100, 100)
+    const frame = await group(boardId, FITTED, [member.id])
+    await updateCanvasElement(member.id, { positionY: 600 })
+
+    const written = await refitCanvasBoardGroups(boardId)
+    expect(written.map((record) => record.id)).toEqual([frame.id])
+    expect(await refitCanvasBoardGroups(boardId)).toEqual([])
+  })
+
+  it('reads nothing more for a board with no group', async () => {
+    const boardId = await makeBoard()
+    await rect(boardId, 100, 100)
+    expect(await refitCanvasBoardGroups(boardId)).toEqual([])
+  })
+})

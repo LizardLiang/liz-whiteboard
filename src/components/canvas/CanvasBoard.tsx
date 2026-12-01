@@ -25,6 +25,7 @@ import { useFrameLoop } from './use-frame-loop'
 import { useCanvasHighlight } from './use-canvas-highlight'
 import { useFlowAnimation } from './use-flow-animation'
 import { useCanvasTestHook } from './canvas-test-hook'
+import { withGroupFit } from './group-fit-callbacks'
 import { SHAPE_TOOL_META } from './shape-tool-meta'
 import { cardRoleLabelsOf } from './card-role-labels'
 import { CanvasSearch } from './CanvasSearch'
@@ -377,8 +378,13 @@ export function CanvasBoard({
 
   // Persist on gesture END. `useCanvasInput` calls these on pointerup and on
   // text commit and nowhere else, which is what keeps a drag from writing
-  // sixty times a second.
-  const callbacks = effectiveReadOnly ? undefined : undoCallbacks
+  // sixty times a second. Every edit first grows the group frames it pushed
+  // members out of (`withGroupFit`), inside the same write and undo entry.
+  const fittedCallbacks = useMemo(
+    () => withGroupFit(undoCallbacks, () => sceneRef.current, setScene),
+    [undoCallbacks],
+  )
+  const callbacks = effectiveReadOnly ? undefined : fittedCallbacks
 
   /**
    * Change the fill or stroke of every selected shape.

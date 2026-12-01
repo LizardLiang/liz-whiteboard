@@ -16,7 +16,7 @@ import { findRelationshipsByWhiteboardIdWithDetails } from '@/data/relationship'
 import { findShapesByWhiteboard } from '@/data/shape'
 import { findConnectorsByWhiteboard } from '@/data/connector'
 import { findCanvasBoardById } from '@/data/canvas-board'
-import { findCanvasElementsByBoard } from '@/data/canvas-element'
+import { findCanvasElementsFitted } from '@/lib/canvas-board/group-refit'
 import { verifyRenderToken } from '@/lib/render/render-token'
 
 export type RenderDenialReason = 'INVALID' | 'EXPIRED'
@@ -56,7 +56,7 @@ export async function getRenderBoardHandler(token: string) {
   if (claims.kind === 'canvas') {
     const board = await findCanvasBoardById(claims.boardId)
     if (!board) return invalid()
-    const elements = await findCanvasElementsByBoard(claims.boardId)
+    const elements = await findCanvasElementsFitted(claims.boardId, claims.sub)
     return {
       valid: true as const,
       kind: 'canvas' as const,

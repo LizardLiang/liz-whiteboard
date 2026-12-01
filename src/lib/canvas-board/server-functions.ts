@@ -24,6 +24,7 @@
 
 import { createServerFn } from '@tanstack/react-start'
 import { z } from 'zod'
+import { findCanvasElementsFitted } from './group-refit'
 import type { EffectiveRole } from '@/data/permission'
 import type { CanvasBoard, CanvasElementRecord } from '@/data/models'
 import { clientErrorMessage } from '@/lib/client-error'
@@ -46,7 +47,6 @@ import {
   createCanvasBoardSchema,
   updateCanvasBoardSchema,
 } from '@/data/schema'
-import { findCanvasElementsByBoard } from '@/data/canvas-element'
 
 /**
  * Everything the canvas route needs in one round-trip: the board, its
@@ -83,7 +83,9 @@ export const getCanvasBoardPage = createServerFn({ method: 'POST' })
         try {
           const board = await findCanvasBoardById(boardId)
           if (!board) return null
-          const elements = await findCanvasElementsByBoard(boardId)
+          // Group frames are fitted to their members before serving,
+          // including rows another writer (the MCP service) left too small.
+          const elements = await findCanvasElementsFitted(boardId, user.id)
           // projectId is guaranteed non-null here — requireServerFnRole
           // throws above when it is null.
           const viewerRole = await findEffectiveRole(user.id, projectId!)

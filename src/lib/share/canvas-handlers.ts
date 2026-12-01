@@ -24,7 +24,7 @@ import { hasMinimumRole } from '@/lib/auth/permissions'
 import { findEffectiveRole } from '@/data/permission'
 import { getCanvasBoardProjectId } from '@/data/resolve-project'
 import { findCanvasBoardById } from '@/data/canvas-board'
-import { findCanvasElementsByBoard } from '@/data/canvas-element'
+import { findCanvasElementsFitted } from '@/lib/canvas-board/group-refit'
 import {
   createCanvasBoardShareLink,
   findCanvasShareLinkById,
@@ -225,7 +225,10 @@ export async function getSharedCanvasBoardHandler(token: string) {
     return { valid: false as const, reason: 'INVALID' as const }
   }
 
-  const elements = await findCanvasElementsByBoard(link.canvasBoardId)
+  const elements = await findCanvasElementsFitted(
+    link.canvasBoardId,
+    link.createdByUserId,
+  )
 
   return {
     valid: true as const,

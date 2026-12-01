@@ -893,10 +893,23 @@ export function useCanvasUndo({
    * A refused op drops its entry. Undo sends the inverse and redo sends `op`;
    * the contested checks are built from `table`: undo expects the cells (and
    * layout) to hold what this edit wrote, redo what it replaced.
+   *
+   * `groupUpdates` are the group frames the op's new table size grew. They
+   * are written BEFORE the op and join the SAME entry, ahead of the table op,
+   * so one Ctrl+Z restores both and redo writes the frames first.
    */
   const recordTableOp = useCallback(
-    (elementId: string, op: TableOp, table: CanvasTable) => {
+    (
+      elementId: string,
+      op: TableOp,
+      table: CanvasTable,
+      groupUpdates: Array<MembershipUpdate> = [],
+    ) => {
       if (readOnly || !applyTableOp) return
+      const groupWrites =
+        groupUpdates.length > 0
+          ? updateElements(groupUpdates.map((update) => update.after))
+          : null
       let local: TableOp | null = null
       try {
         local = applyTableOpLocally(table, op).inverse
@@ -925,7 +938,27 @@ export function useCanvasUndo({
       }
       const label: CanvasUndoLabel = { gesture: 'table-op', op: op.type }
       const issued = local ? build(elementId, local) : null
-      if (issued) push({ label, operations: [issued] })
+      // Shared by reference with the pushed entry, so the group frames' own
+      // operations can join it when their acks arrive.
+      const operations: Array<CanvasUndoOperation> = issued ? [issued] : []
+      if (issued) push({ label, operations })
+      if (groupWrites) {
+        void groupWrites.then((results) => {
+          const frames: Array<CanvasUndoOperation> = []
+          for (const update of groupUpdates) {
+            const result = results.find((r) => r.id === update.after.id)
+            if (!result?.ok || result.revision === undefined) continue
+            frames.push({
+              kind: 'update',
+              elementId: update.after.id,
+              before: toSnapshot(boardId, update.before),
+              afterRevision: result.revision,
+              after: toSnapshot(boardId, update.after),
+            })
+          }
+          operations.unshift(...frames)
+        })
+      }
       void applyTableOp(elementId, op).then((result) => {
         if (!result.ok) {
           if (issued) {
@@ -943,10 +976,11 @@ export function useCanvasUndo({
           Object.assign(issued, build(targetId, inverse))
           return
         }
-        push({ label, operations: [build(targetId, inverse)] })
+        operations.push(build(targetId, inverse))
+        push({ label, operations })
       })
     },
-    [applyTableOp, push, readOnly],
+    [applyTableOp, boardId, push, readOnly, updateElements],
   )
 
   const callbacks = useMemo<CanvasEditCallbacks>(

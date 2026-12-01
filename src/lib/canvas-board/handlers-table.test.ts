@@ -10,7 +10,9 @@ import type * as CanvasElementModule from '@/data/canvas-element'
 import type { CanvasTable } from '@/lib/canvas-engine/table'
 import {
   RevisionMismatchError,
+  canvasBoardHasGroups,
   findCanvasElementById,
+  findCanvasElementsByBoard,
   updateCanvasElement,
 } from '@/data/canvas-element'
 import { requireCanvasBoardRole } from '@/lib/auth/require-role'
@@ -28,6 +30,7 @@ vi.mock('@/data/canvas-element', async () => {
     findCanvasElementById: vi.fn(),
     updateCanvasElement: vi.fn(),
     findCanvasElementsByBoard: vi.fn(),
+    canvasBoardHasGroups: vi.fn(),
     nextCanvasZIndex: vi.fn(),
   }
 })
@@ -100,6 +103,10 @@ beforeEach(() => {
   seq = 0
   store = new Map()
   vi.mocked(requireCanvasBoardRole).mockResolvedValue(false)
+  vi.mocked(canvasBoardHasGroups).mockResolvedValue(false)
+  vi.mocked(findCanvasElementsByBoard).mockImplementation(() =>
+    Promise.resolve([...store.values()].map((row) => structuredClone(row))),
+  )
   vi.mocked(findCanvasElementById).mockImplementation((id) => {
     const row = store.get(id)
     return Promise.resolve(row ? structuredClone(row) : null)
@@ -564,5 +571,82 @@ describe('element:create for a table', () => {
       width: 240,
       height: 80,
     })
+  })
+})
+
+describe('element:table-op — group frame refit', () => {
+  const GROUP_ID = '55555555-5555-4555-8555-555555555555'
+
+  /** A group whose frame holds the 360x120 table at the origin, padding 24. */
+  function seedGroup() {
+    store.set(GROUP_ID, {
+      ...structuredClone(store.get(TABLE_ID)),
+      id: GROUP_ID,
+      kind: 'group',
+      positionX: -24,
+      positionY: -24,
+      width: 408,
+      height: 168,
+      props: { kind: 'group', childIds: [TABLE_ID] },
+      revision: 1,
+    })
+    vi.mocked(canvasBoardHasGroups).mockResolvedValue(true)
+  }
+
+  function appendRow(table: CanvasTable) {
+    return {
+      type: 'insertRow',
+      afterRowId: table.rows[2].id,
+      row: { id: 'row-new', height: 200 },
+    }
+  }
+
+  it('grows the frame of a group whose table grew, and announces it', async () => {
+    const table = table3()
+    seedTable(table)
+    seedGroup()
+    const h = makeHarness()
+
+    await h.handlers['element:table-op'](
+      { elementId: TABLE_ID, op: appendRow(table) },
+      () => {},
+    )
+
+    const tableRow = store.get(TABLE_ID)
+    const group = store.get(GROUP_ID)
+    expect(group.positionY + group.height).toBe(
+      tableRow.positionY + tableRow.height + 24,
+    )
+    expect(group.revision).toBe(2)
+    expect(h.broadcast).toContainEqual({
+      event: 'element:updated',
+      payload: expect.objectContaining({
+        elementId: GROUP_ID,
+        height: group.height,
+      }),
+    })
+  })
+
+  it('does not refit after an undo or redo op (expectLayout)', async () => {
+    const table = table3()
+    seedTable(table)
+    seedGroup()
+    const h = makeHarness()
+
+    await h.handlers['element:table-op'](
+      {
+        elementId: TABLE_ID,
+        op: appendRow(table),
+        expectLayout: {
+          rows: table.rows.map((row) => ({ id: row.id, height: row.height })),
+          cols: table.cols.map((col) => ({ id: col.id, width: col.width })),
+          headerRow: table.headerRow,
+        },
+      },
+      () => {},
+    )
+
+    expect(canvasBoardHasGroups).not.toHaveBeenCalled()
+    expect(store.get(GROUP_ID).revision).toBe(1)
   })
 })
