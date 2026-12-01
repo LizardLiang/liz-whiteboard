@@ -4623,6 +4623,13 @@ describe('table rows and columns', () => {
       anchorX: 'right',
       anchorY: 'bottom',
     })
+    // The table as it stood before the drag, not the moved preview.
+    const calls = h.callbacks.onTableOp.mock.calls
+    expect(calls[calls.length - 1][4]).toMatchObject({
+      id: TABLE_ID,
+      x: 100,
+      y: 100,
+    })
   })
 
   it('clamps a corner scale at the smallest the columns allow', () => {

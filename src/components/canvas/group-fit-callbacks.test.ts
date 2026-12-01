@@ -177,6 +177,64 @@ describe('withGroupFit — onTableOp', () => {
   })
 })
 
+describe('withGroupFit — onTableOp from a left or top scale handle', () => {
+  /**
+   * A table at 1000,100 in a group fitted tightly around it, with the scene
+   * still holding the drag preview: the table already scaled and moved to
+   * where the op will put it.
+   */
+  function scaledFromAnchor(sx: number, sy: number, anchor: object) {
+    let n = 0
+    const table = createTable(2, 2, () => `id-${++n}`)
+    const size = tableSize(table)
+    const before: CanvasElement = {
+      ...rect('t', 1000, 100),
+      kind: 'table',
+      ...size,
+      table,
+    }
+    const preview: CanvasElement = {
+      ...before,
+      x: 1000 - (sx - 1) * size.width,
+      y: 100 - (sy - 1) * size.height,
+      width: sx * size.width,
+      height: sy * size.height,
+    }
+    const frame = group(
+      'g',
+      {
+        x: 1000 - P,
+        y: 100 - P,
+        width: size.width + 2 * P,
+        height: size.height + 2 * P,
+      },
+      ['t'],
+    )
+    const h = harness([preview, frame])
+    h.callbacks.onTableOp!(
+      't',
+      { type: 'scaleTable', sx, sy, ...anchor },
+      table,
+      [],
+      before,
+    )
+    const groupUpdates = h.inner.onTableOp.mock.calls[0][3]
+    return { size, after: groupUpdates[0].after as CanvasElement }
+  }
+
+  it('grows the frame left by the scale, once (anchorX right)', () => {
+    const { size, after } = scaledFromAnchor(2, 1, { anchorX: 'right' })
+    expect(after.x).toBe(1000 - size.width - P)
+    expect(after.x + after.width).toBe(1000 + size.width + P)
+  })
+
+  it('grows the frame up by the scale, once (anchorY bottom)', () => {
+    const { size, after } = scaledFromAnchor(1, 2, { anchorY: 'bottom' })
+    expect(after.y).toBe(100 - size.height - P)
+    expect(after.y + after.height).toBe(100 + size.height + P)
+  })
+})
+
 describe('withGroupFit — onClone', () => {
   it('fits a copied group whose frame did not hold its copied members', () => {
     const copyMember = rect('a2', 100, 600)

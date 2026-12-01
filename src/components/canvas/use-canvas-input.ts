@@ -508,13 +508,17 @@ export interface CanvasEditCallbacks {
    * consumer sends it as an `element:table-op`, which the server applies to the
    * latest stored table, and records it as one undo entry. `table` is the
    * table as it stood before the op. `groupUpdates` are group frames the
-   * op's new table size grew, folded into the same entry.
+   * op's new table size grew, folded into the same entry. `before` is the
+   * table element as it stood before the gesture, passed by a gesture whose
+   * live preview moved the table (a scale from a left or top handle); the
+   * op's position shift applies to it.
    */
   onTableOp?: (
     elementId: string,
     op: TableOp,
     table: CanvasTable,
     groupUpdates?: Array<MembershipUpdate>,
+    before?: CanvasElement,
   ) => void
 }
 

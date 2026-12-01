@@ -154,6 +154,7 @@ export function withGroupFit(
       op: TableOp,
       table: CanvasTable,
       groupUpdates: Array<MembershipUpdate> = [],
+      before?: CanvasElement,
     ) => {
       const scene = getScene()
       const element = scene.byId.get(elementId)
@@ -162,12 +163,15 @@ export function withGroupFit(
         try {
           const next = applyTableOpLocally(table, op).table
           const shift = tableOpShift(table, next, op)
+          // The scene can still hold a scale gesture's preview, already
+          // moved by the shift; the shift applies to the pre-gesture table.
+          const origin = before ?? element
           resized = {
             ...element,
             table: next,
             ...tableSize(next),
-            x: element.x + shift.dx,
-            y: element.y + shift.dy,
+            x: origin.x + shift.dx,
+            y: origin.y + shift.dy,
           }
         } catch {
           // The local table cannot take the op; the server answers for it.
