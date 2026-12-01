@@ -41,6 +41,11 @@ import {
 import { connectorPathOf } from '@/lib/canvas-engine/hit-test'
 import { bounds } from '@/lib/canvas-engine/scene'
 
+/** A fresh array of fresh points: the published path shares nothing with the engine. */
+function copyPath(path: ReadonlyArray<Point> | null): Array<Point> | null {
+  return path ? path.map((point) => ({ x: point.x, y: point.y })) : null
+}
+
 /** The shape a spec sees at `window.__canvasEngine`. */
 export interface CanvasEngineTestHook {
   boardId: string
@@ -275,7 +280,7 @@ export function useCanvasTestHook({
         ? (scene.byId.get([...selection.ids][0]) ?? null)
         : null
     const connectorPath = selectedOnly?.connector
-      ? connectorPathOf(scene, selectedOnly)
+      ? copyPath(connectorPathOf(scene, selectedOnly))
       : null
     const connectorGrips = selectedOnly?.connector
       ? connectorEndpointRects(camera, connectorPath)
@@ -292,7 +297,7 @@ export function useCanvasTestHook({
     const connectorPaths: CanvasEngineTestHook['connectorPaths'] = {}
     for (const element of scene.elements) {
       if (element.connector) {
-        connectorPaths[element.id] = connectorPathOf(scene, element)
+        connectorPaths[element.id] = copyPath(connectorPathOf(scene, element))
       }
     }
 
@@ -322,10 +327,8 @@ export function useCanvasTestHook({
         : null,
       connectorEndpoints: connectorGrips,
       connectorBend,
-      // Already a fresh array of fresh points — `connectorPathOf` recomputes
-      // it from the current bounds every call and shares nothing with the
-      // scene — so unlike `elements` it needs no defensive copy to satisfy
-      // "a spec cannot corrupt the board it is measuring".
+      // Copied out, like `elements`: `connectorPathOf` shares its elbow paths
+      // with the route cache, and a spec must not be able to corrupt them.
       connectorPath,
       connectorPaths,
       connectorAttach: selection.connectorAttach ?? null,

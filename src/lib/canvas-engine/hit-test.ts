@@ -27,6 +27,7 @@ import {
   connectorPath,
   connectorTail,
   elbowSearchRegion,
+  endArea,
   rectContainsRect,
 } from './connector-geometry'
 import type {
@@ -338,11 +339,13 @@ export function endpointGeometry(
  * lookup out separately, which is five chances to resolve one end and forget
  * the other — and after free ends, five chances to mishandle an unattached
  * one.
+ *
+ * An elbow path is shared between calls and frozen: callers read it only.
  */
 export function connectorPathOf(
   scene: Scene,
   element: CanvasElement,
-): Array<Point> | null {
+): ReadonlyArray<Point> | null {
   const link = element.connector
   if (!link) return null
   const source = endpointGeometry(scene, link.source)
@@ -364,20 +367,34 @@ export function connectorPathOf(
 }
 
 /**
+ * The elbow paths already resolved in one scene, by connector element. A
+ * scene object never changes after it is built (every edit builds a new one),
+ * so within one scene a connector's path is resolved once, however often the
+ * renderer, the hover hit-test and the bounds ask for it.
+ */
+const scenePaths = new WeakMap<
+  Scene,
+  Map<CanvasElement, ReadonlyArray<Point> | null>
+>()
+
+/** The non-connector elements of one scene, the candidates for obstacles. */
+const sceneShapes = new WeakMap<Scene, Array<CanvasElement>>()
+
+/**
  * The last elbow route resolved for each connector element, with the end
  * elements and obstacle elements it was resolved from.
  *
  * The scene replaces an element object on every change, so when the
  * connector, both end elements and every obstacle element are the same
  * objects as last time, the route is the same too. That check costs one
- * scene pass and no key build.
+ * pass over the scene's shapes and no search.
  */
 const elbowMemo = new WeakMap<
   CanvasElement,
   {
     ends: [unknown, unknown]
     obstacles: Array<WorldRect>
-    path: Array<Point> | null
+    path: ReadonlyArray<Point> | null
   }
 >()
 
@@ -393,14 +410,21 @@ function elbowPathOf(
   link: NonNullable<CanvasElement['connector']>,
   source: EndpointGeometry,
   target: EndpointGeometry,
-): Array<Point> | null {
+): ReadonlyArray<Point> | null {
+  let paths = scenePaths.get(scene)
+  if (!paths) {
+    paths = new Map()
+    scenePaths.set(scene, paths)
+  }
+  const known = paths.get(element)
+  if (known !== undefined) return known
   const obstacles = elbowObstacles(scene, link, source, target)
   const ends: [unknown, unknown] = [
     endIdentity(scene, link.source),
     endIdentity(scene, link.target),
   ]
   const memo = elbowMemo.get(element)
-  let path: Array<Point> | null
+  let path: ReadonlyArray<Point> | null
   if (
     memo &&
     memo.ends[0] === ends[0] &&
@@ -411,27 +435,26 @@ function elbowPathOf(
     path = memo.path
   } else {
     path = connectorPath(source, target, 'elbow', link.curvature, obstacles)
+    if (path && !Object.isFrozen(path)) {
+      for (const point of path) Object.freeze(point)
+      Object.freeze(path)
+    }
     elbowMemo.set(element, { ends, obstacles, path })
   }
-  return path ? path.map((point) => ({ x: point.x, y: point.y })) : null
-}
-
-/** The rect an end occupies: its element's bounds, or a zero-size rect at a free point. */
-function endArea(end: EndpointGeometry): WorldRect {
-  return 'point' in end
-    ? { x: end.point.x, y: end.point.y, width: 0, height: 0 }
-    : end.rect
+  paths.set(element, path)
+  return path
 }
 
 /**
  * The rects an elbow connector routes round: every element that is not a
- * connector, not one of the two ends, does not contain either end, and meets
- * the route's search region. An element that contains an end, such as an area
- * drawn round a group of shapes, is where the line belongs, so it is not an
- * obstacle.
+ * connector, not one of the two ends, does not contain either end, does not
+ * lie inside a rect end, and meets the route's search region. An element that
+ * contains an end, such as an area drawn round a group of shapes, is where
+ * the line belongs. An element inside an end, such as a label in a shape or a
+ * member of an area used as an end, is covered by the end's own box. Neither
+ * is an obstacle.
  *
- * One pass over the scene, with no allocation per element. The elements are
- * returned as they are, read only as rects.
+ * The elements are returned as they are, read only as rects.
  */
 export function elbowObstacles(
   scene: Scene,
@@ -443,11 +466,17 @@ export function elbowObstacles(
   const targetId = link.target.kind === 'element' ? link.target.elementId : null
   const sourceArea = endArea(source)
   const targetArea = endArea(target)
+  const sourceRect = 'rect' in source ? source.rect : null
+  const targetRect = 'rect' in target ? target.rect : null
   const region = elbowSearchRegion(source, target)
   const reach = ELBOW_CLEARANCE
+  let shapes = sceneShapes.get(scene)
+  if (!shapes) {
+    shapes = scene.elements.filter((element) => !element.connector)
+    sceneShapes.set(scene, shapes)
+  }
   const obstacles: Array<WorldRect> = []
-  for (const element of scene.elements) {
-    if (element.connector) continue
+  for (const element of shapes) {
     if (
       element.x - reach >= region.x + region.width ||
       element.x + element.width + reach <= region.x ||
@@ -459,6 +488,8 @@ export function elbowObstacles(
     if (element.id === sourceId || element.id === targetId) continue
     if (rectContainsRect(element, sourceArea)) continue
     if (rectContainsRect(element, targetArea)) continue
+    if (sourceRect && rectContainsRect(sourceRect, element)) continue
+    if (targetRect && rectContainsRect(targetRect, element)) continue
     obstacles.push(element)
   }
   return obstacles

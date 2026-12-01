@@ -40,7 +40,7 @@
 
 import { isOutlinedShapeKind } from './scene'
 import { routeOrthogonal } from './elbow-router'
-import type { RouteBox, RoutePort } from './elbow-router'
+import type { RouteBox, RouteCause, RoutePort } from './elbow-router'
 import type { Point } from './camera'
 import type { WorldRect } from './hit-test'
 import type {
@@ -639,14 +639,15 @@ export const ELBOW_REGION_MARGIN = 120
 /** How far the search region reaches on the second try, in world units. */
 export const ELBOW_REGION_WIDENED = 600
 
-/** Routes already found, by `routeKey`. */
-const routeCache = new Map<string, Array<Point> | null>()
-
-/** Routes kept in `routeCache` before the oldest is dropped. */
-const ROUTE_CACHE_LIMIT = 4096
+/**
+ * What a route pays, in world units of length, for each shape it enters when
+ * no route avoids every shape. Larger than any detour on a board, so a route
+ * that crosses one shape fewer always wins.
+ */
+export const ELBOW_SOFT_COST = 5000
 
 /** The rect an end occupies: its bounds, or a zero-size rect at a free point. */
-function endArea(end: EndpointGeometry): WorldRect {
+export function endArea(end: EndpointGeometry): WorldRect {
   return isFree(end)
     ? { x: end.point.x, y: end.point.y, width: 0, height: 0 }
     : end.rect
@@ -704,13 +705,6 @@ export function elbowSearchRegion(
   }
 }
 
-const FACE_ATTACHES: ReadonlyArray<ConnectorAttach> = [
-  { x: 0.5, y: 0 },
-  { x: 1, y: 0.5 },
-  { x: 0.5, y: 1 },
-  { x: 0, y: 0.5 },
-]
-
 /**
  * Where a route may start or end on one end. An anchored end has one port at
  * its attachment. An unanchored rect end has one port at each face midpoint,
@@ -721,9 +715,10 @@ const FACE_ATTACHES: ReadonlyArray<ConnectorAttach> = [
  * kind.
  */
 function routePorts(end: EndpointGeometry, ownBox: number): Array<RoutePort> {
+  const faces = Object.values(ANCHOR_ATTACH)
   if (isFree(end)) {
     const { point } = end
-    return FACE_ATTACHES.map((attach) => {
+    return faces.map((attach) => {
       const normal = anchorNormal(attachSide(attach))
       return {
         point,
@@ -737,7 +732,7 @@ function routePorts(end: EndpointGeometry, ownBox: number): Array<RoutePort> {
     })
   }
   const { rect } = end
-  const attaches = end.attach ? [end.attach] : FACE_ATTACHES
+  const attaches = end.attach ? [end.attach] : faces
   return attaches.map((attach) => {
     const point = landing(end, attach)
     const normal = anchorNormal(attachSide(attach))
@@ -753,32 +748,56 @@ function routePorts(end: EndpointGeometry, ownBox: number): Array<RoutePort> {
   })
 }
 
-function endKey(end: EndpointGeometry): string {
-  if (isFree(end)) return `p${end.point.x},${end.point.y}`
-  const { rect, shape, cornerRadius, attach } = end
-  return `${rect.x},${rect.y},${rect.width},${rect.height},${shape ?? ''},${cornerRadius ?? 0},${attach ? `${attach.x},${attach.y}` : '-'}`
+/**
+ * Why an elbow has no clean route:
+ *   - ends-overlap: the two end rects overlap;
+ *   - the router's causes (`RouteCause`) of the last clean search.
+ */
+export type ElbowCause = 'ends-overlap' | Exclude<RouteCause, 'found'>
+
+/**
+ * What an elbow connector draws:
+ *   - clean: the route enters no obstacle and no end box except through its
+ *     own stub;
+ *   - crossing: no clean route exists, and this route crosses the fewest
+ *     obstacles it can (`ELBOW_SOFT_COST` per obstacle entered) and keeps
+ *     clear of the rest;
+ *   - plain: the plain elbow (`elbowPath`), which ignores every obstacle:
+ *     for overlapping ends, and when the crossing search fails too.
+ * `cause` is null for a clean route. For a crossing route it is why the clean
+ * search failed; for a plain one, why the crossing search failed.
+ */
+export interface ElbowPlan {
+  path: ReadonlyArray<Point> | null
+  kind: 'clean' | 'crossing' | 'plain'
+  cause: ElbowCause | null
 }
 
 /**
- * An elbow route that enters no obstacle and no end rect except through its
- * own stub, or null. Null means no such route exists in the search region, or
- * the region is too dense for the router's grid limit even without midpoint
- * lines (`routeOrthogonal`).
+ * What an elbow connector between these ends draws among `obstacles`.
  *
- * Both end rects are obstacles everywhere except along their own stubs. Two
- * end rects that overlap have no such route, so the result is null at once.
- * The search first uses the ends' bounding box
- * grown by `ELBOW_REGION_MARGIN`, and when that finds nothing, the box grown
- * by `ELBOW_REGION_WIDENED`. A route found in a region depends only on the
- * ends and the obstacles that meet that region, so each result is cached
- * under a key of exactly those. An unchanged connector costs one obstacle
- * filter, one key build and one map lookup.
+ * The steps, each search cached (`cachedSearch`):
+ *   1. Overlapping end rects: the plain elbow at once.
+ *   2. Clean search in the ends' bounding box grown by `ELBOW_REGION_MARGIN`
+ *      (the corridor), with the obstacles that meet it.
+ *   3. When step 2 finds the target unreachable or no route, a clean search in
+ *      the box grown by `ELBOW_REGION_WIDENED`. It is skipped when every
+ *      obstacle that meets the widened box lies inside the corridor: then the
+ *      corridor's border is free, every widened route can be moved onto it,
+ *      and the widened search cannot succeed where step 2 failed. Steps 2 and
+ *      3 end the plan with a 'clean' route when one exists.
+ *   4. A soft search in the widened box: obstacles cost `ELBOW_SOFT_COST` to
+ *      enter instead of blocking. When that grid is over the router's size
+ *      cap, the soft search runs in the corridor with only the obstacles that
+ *      meet the corridor. A route confined to the corridor cannot touch an
+ *      obstacle outside it, so dropping those obstacles loses no crossing.
+ *   5. When the soft search fails too: the plain elbow.
  */
-export function routeElbow(
+export function planElbow(
   source: EndpointGeometry,
   target: EndpointGeometry,
   obstacles: ReadonlyArray<WorldRect>,
-): Array<Point> | null {
+): ElbowPlan {
   if (!isFree(source) && !isFree(target)) {
     const a = source.rect
     const b = target.rect
@@ -787,38 +806,64 @@ export function routeElbow(
       a.x + a.width > b.x &&
       a.y < b.y + b.height &&
       a.y + a.height > b.y
-    if (overlap) return null
-  }
-  const ends = `${endKey(source)}>${endKey(target)}`
-  const narrow = regionAround(source, target, ELBOW_REGION_MARGIN)
-  const near = obstaclesMeeting(obstacles, narrow)
-  const narrowKey = routeKey('n', ends, near)
-  let route = routeCache.get(narrowKey)
-  if (route === undefined) {
-    route = searchElbow(source, target, near, ELBOW_REGION_MARGIN)
-    remember(narrowKey, route ?? NEEDS_WIDER_REGION)
-  }
-  if (route === NEEDS_WIDER_REGION) {
-    const wide = regionAround(source, target, ELBOW_REGION_WIDENED)
-    const around = obstaclesMeeting(obstacles, wide)
-    const wideKey = routeKey('w', ends, around)
-    route = routeCache.get(wideKey)
-    if (route === undefined) {
-      route = searchElbow(source, target, around, ELBOW_REGION_WIDENED)
-      remember(wideKey, route)
+    if (overlap) {
+      return {
+        path: elbowPath(source, target),
+        kind: 'plain',
+        cause: 'ends-overlap',
+      }
     }
   }
-  return route ? route.map((point) => ({ x: point.x, y: point.y })) : null
+  const corridor = regionAround(source, target, ELBOW_REGION_MARGIN)
+  const near = obstaclesMeeting(obstacles, corridor)
+  const narrow = cachedSearch(STAGE_NARROW, source, target, near)
+  if (narrow.status === 'route') {
+    return { path: narrow.path, kind: 'clean', cause: null }
+  }
+  let cause: ElbowCause = narrow.cause
+  const wide = regionAround(source, target, ELBOW_REGION_WIDENED)
+  const around = obstaclesMeeting(obstacles, wide)
+  if (
+    (cause === 'unreachable' || cause === 'no-route') &&
+    !around.every((rect) => boxHolds(corridor, padded(rect, ELBOW_CLEARANCE)))
+  ) {
+    const widened = cachedSearch(STAGE_WIDE, source, target, around)
+    if (widened.status === 'route') {
+      return { path: widened.path, kind: 'clean', cause: null }
+    }
+    cause = widened.cause
+  }
+  let soft = cachedSearch(STAGE_SOFT_WIDE, source, target, around)
+  if (soft.status === 'none' && soft.cause === 'grid-cap') {
+    soft = cachedSearch(STAGE_SOFT_CORRIDOR, source, target, near)
+  }
+  if (soft.status === 'route') {
+    return { path: soft.path, kind: 'crossing', cause }
+  }
+  return { path: elbowPath(source, target), kind: 'plain', cause: soft.cause }
 }
 
-/** Cache entry for a narrow search that found nothing: try the wider region. */
-const NEEDS_WIDER_REGION: Array<Point> = []
+/**
+ * An elbow route that enters no obstacle and no end rect except through its
+ * own stub, or null (`planElbow` with kind 'clean'). The result is shared
+ * with the route cache and frozen.
+ */
+export function routeElbow(
+  source: EndpointGeometry,
+  target: EndpointGeometry,
+  obstacles: ReadonlyArray<WorldRect>,
+): ReadonlyArray<Point> | null {
+  const plan = planElbow(source, target, obstacles)
+  return plan.kind === 'clean' ? plan.path : null
+}
 
-function remember(key: string, route: Array<Point> | null): void {
-  if (routeCache.size >= ROUTE_CACHE_LIMIT) {
-    routeCache.delete(routeCache.keys().next().value as string)
-  }
-  routeCache.set(key, route)
+function boxHolds(outer: RouteBox, inner: RouteBox): boolean {
+  return (
+    inner.x0 >= outer.x0 &&
+    inner.y0 >= outer.y0 &&
+    inner.x1 <= outer.x1 &&
+    inner.y1 <= outer.y1
+  )
 }
 
 /** The obstacles whose padded rect meets `region`. */
@@ -840,21 +885,209 @@ function obstaclesMeeting(
   return out
 }
 
-function routeKey(
-  kind: string,
-  ends: string,
-  obstacles: ReadonlyArray<WorldRect>,
-): string {
-  let key = `${kind}${ends}`
-  for (const rect of obstacles) {
-    key += `|${rect.x},${rect.y},${rect.width},${rect.height}`
+// ── route cache ─────────────────────────────────────────────────────────────
+//
+// Each search result is cached under its whole input: the stage, both ends
+// and every obstacle rect it saw, written as one Float64Array. The map key is
+// a 32-bit FNV-1a hash of that array. A lookup compares the stored array with
+// the new one number by number, so two inputs that share a hash never share a
+// result. The map is kept in least-recently-used order: a hit moves its
+// bucket to the end, and the oldest buckets are dropped while the cache holds
+// more than ROUTE_CACHE_LIMIT entries or more than ROUTE_CACHE_BYTES of input
+// arrays and paths.
+
+const STAGE_NARROW = 1
+const STAGE_WIDE = 2
+const STAGE_SOFT_WIDE = 3
+const STAGE_SOFT_CORRIDOR = 4
+
+/** Search margin and soft mode of each stage. */
+const STAGES: Record<number, { margin: number; soft: boolean }> = {
+  [STAGE_NARROW]: { margin: ELBOW_REGION_MARGIN, soft: false },
+  [STAGE_WIDE]: { margin: ELBOW_REGION_WIDENED, soft: false },
+  [STAGE_SOFT_WIDE]: { margin: ELBOW_REGION_WIDENED, soft: true },
+  [STAGE_SOFT_CORRIDOR]: { margin: ELBOW_REGION_MARGIN, soft: true },
+}
+
+/** A cached search result: a route, or the cause there is none. */
+type SearchResult =
+  | { status: 'route'; path: ReadonlyArray<Point> }
+  | { status: 'none'; cause: Exclude<RouteCause, 'found'> }
+
+interface CacheEntry {
+  input: Float64Array
+  result: SearchResult
+  bytes: number
+}
+
+/** Cache entries kept before the least recently used are dropped. */
+const ROUTE_CACHE_LIMIT = 4096
+
+/** Bytes of input arrays and paths kept before the least recently used are dropped. */
+const ROUTE_CACHE_BYTES = 8 * 1024 * 1024
+
+const routeCache = new Map<number, Array<CacheEntry>>()
+let cacheEntries = 0
+let cacheBytes = 0
+
+/** Numbers each end takes in a cache input. */
+const END_WIDTH = 9
+
+/** A number for each shape kind, assigned on first sight. */
+const shapeCodes = new Map<string, number>()
+
+function shapeCode(shape: string | undefined): number {
+  if (shape === undefined) return 0
+  let code = shapeCodes.get(shape)
+  if (code === undefined) {
+    code = shapeCodes.size + 1
+    shapeCodes.set(shape, code)
   }
-  return key
+  return code
+}
+
+function writeEnd(
+  input: Float64Array,
+  at: number,
+  end: EndpointGeometry,
+): void {
+  if (isFree(end)) {
+    input.set([0, end.point.x, end.point.y, 0, 0, 0, 0, -1, -1], at)
+    return
+  }
+  const { rect, attach } = end
+  input.set(
+    [
+      1,
+      rect.x,
+      rect.y,
+      rect.width,
+      rect.height,
+      shapeCode(end.shape),
+      end.cornerRadius ?? 0,
+      attach ? attach.x : -1,
+      attach ? attach.y : -1,
+    ],
+    at,
+  )
+}
+
+function cacheInput(
+  stage: number,
+  source: EndpointGeometry,
+  target: EndpointGeometry,
+  obstacles: ReadonlyArray<WorldRect>,
+): Float64Array {
+  const input = new Float64Array(1 + 2 * END_WIDTH + 4 * obstacles.length)
+  input[0] = stage
+  writeEnd(input, 1, source)
+  writeEnd(input, 1 + END_WIDTH, target)
+  let at = 1 + 2 * END_WIDTH
+  for (const rect of obstacles) {
+    input[at] = rect.x
+    input[at + 1] = rect.y
+    input[at + 2] = rect.width
+    input[at + 3] = rect.height
+    at += 4
+  }
+  return input
+}
+
+/** 32-bit FNV-1a over the bytes of `input`, two 32-bit words per number. */
+function hashInput(input: Float64Array): number {
+  const words = new Uint32Array(
+    input.buffer,
+    input.byteOffset,
+    input.length * 2,
+  )
+  let hash = 0x811c9dc5
+  for (const word of words) hash = Math.imul(hash ^ word, 0x01000193)
+  return hash >>> 0
+}
+
+function sameInput(a: Float64Array, b: Float64Array): boolean {
+  if (a.length !== b.length) return false
+  for (let k = 0; k < a.length; k += 1) if (a[k] !== b[k]) return false
+  return true
+}
+
+function cacheGet(hash: number, input: Float64Array): SearchResult | undefined {
+  const bucket = routeCache.get(hash)
+  const entry = bucket?.find((candidate) => sameInput(candidate.input, input))
+  if (!bucket || !entry) return undefined
+  routeCache.delete(hash)
+  routeCache.set(hash, bucket)
+  return entry.result
+}
+
+function cachePut(
+  hash: number,
+  input: Float64Array,
+  result: SearchResult,
+): void {
+  const bytes =
+    input.byteLength +
+    64 +
+    (result.status === 'route' ? result.path.length * 32 : 0)
+  const bucket = routeCache.get(hash)
+  if (bucket) {
+    routeCache.delete(hash)
+    bucket.push({ input, result, bytes })
+    routeCache.set(hash, bucket)
+  } else {
+    routeCache.set(hash, [{ input, result, bytes }])
+  }
+  cacheEntries += 1
+  cacheBytes += bytes
+  while (
+    (cacheEntries > ROUTE_CACHE_LIMIT || cacheBytes > ROUTE_CACHE_BYTES) &&
+    routeCache.size > 0
+  ) {
+    const oldest = routeCache.keys().next().value as number
+    for (const entry of routeCache.get(oldest)!) {
+      cacheEntries -= 1
+      cacheBytes -= entry.bytes
+    }
+    routeCache.delete(oldest)
+  }
+}
+
+/** A route made read-only: the cache shares it with every caller. */
+function frozen(path: Array<Point>): ReadonlyArray<Point> {
+  for (const point of path) Object.freeze(point)
+  return Object.freeze(path)
+}
+
+/** One search of `planElbow`, from the cache when its whole input was seen before. */
+function cachedSearch(
+  stage: number,
+  source: EndpointGeometry,
+  target: EndpointGeometry,
+  obstacles: ReadonlyArray<WorldRect>,
+): SearchResult {
+  const input = cacheInput(stage, source, target, obstacles)
+  const hash = hashInput(input)
+  const cached = cacheGet(hash, input)
+  if (cached) return cached
+  const { margin, soft } = STAGES[stage]
+  const outcome = searchOutcome(source, target, obstacles, margin, {
+    soft,
+    shortSegmentCost: ELBOW_SHORT_SEGMENT_COST,
+  })
+  const result: SearchResult =
+    outcome.path && outcome.path.length >= 2
+      ? { status: 'route', path: frozen(outcome.path) }
+      : {
+          status: 'none',
+          cause: outcome.cause === 'found' ? 'no-route' : outcome.cause,
+        }
+  cachePut(hash, input, result)
+  return result
 }
 
 /**
  * One uncached router search between the two ends, in the box round both ends
- * grown by `margin`. `routeElbow` calls it with `ELBOW_REGION_MARGIN`, then
+ * grown by `margin`. `planElbow` runs it with `ELBOW_REGION_MARGIN`, then
  * with `ELBOW_REGION_WIDENED` when that finds nothing. `shortSegmentCost` is
  * the extra cost of an interior segment shorter than `ELBOW_MIN_SEGMENT`;
  * Infinity forbids such segments.
@@ -866,6 +1099,20 @@ export function searchElbow(
   margin: number,
   shortSegmentCost: number = ELBOW_SHORT_SEGMENT_COST,
 ): Array<Point> | null {
+  const { path } = searchOutcome(source, target, obstacles, margin, {
+    soft: false,
+    shortSegmentCost,
+  })
+  return path && path.length >= 2 ? path : null
+}
+
+function searchOutcome(
+  source: EndpointGeometry,
+  target: EndpointGeometry,
+  obstacles: ReadonlyArray<WorldRect>,
+  margin: number,
+  options: { soft: boolean; shortSegmentCost: number },
+) {
   const boxes: Array<RouteBox> = obstacles.map((rect) =>
     padded(rect, ELBOW_CLEARANCE),
   )
@@ -875,22 +1122,22 @@ export function searchElbow(
   const targetBox = isFree(target)
     ? -1
     : boxes.push(padded(target.rect, ELBOW_CLEARANCE)) - 1
-  const route = routeOrthogonal({
+  return routeOrthogonal({
     sources: routePorts(source, sourceBox),
     targets: routePorts(target, targetBox),
     boxes,
     region: regionAround(source, target, margin),
     bendCost: ELBOW_BEND_COST,
     minSegment: ELBOW_MIN_SEGMENT,
-    shortSegmentCost,
+    shortSegmentCost: options.shortSegmentCost,
+    ...(options.soft ? { softCost: ELBOW_SOFT_COST } : {}),
   })
-  return route && route.length >= 2 ? route : null
 }
 
 /**
  * A right-angled path that ignores every other element: what an elbow draws
- * when `routeElbow` finds no route, such as for an end buried inside another
- * shape or two overlapping ends.
+ * for two overlapping ends, or when neither the clean nor the crossing search
+ * of `planElbow` finds a route.
  *
  * With any anchored or free end, it leaves each end along that end's departure
  * direction, runs an `ANCHOR_STUB` clear before turning, and stays orthogonal
@@ -1520,8 +1767,9 @@ export function connectorTail(
  * one fewer place to forget.
  *
  * `obstacles` is read by `elbow` only: the world rects of the other elements
- * the route goes round (`routeElbow`). `connectorPathOf` builds the list from
- * the scene. Without it the route still goes round its two end rects.
+ * the route goes round (`planElbow`). `connectorPathOf` builds the list from
+ * the scene. Without it the route still goes round its two end rects. An
+ * elbow route may be shared with the route cache, so the result is read-only.
  */
 export function connectorPath(
   source: EndpointGeometry | null | undefined,
@@ -1529,7 +1777,7 @@ export function connectorPath(
   routing: CanvasConnectorRouting,
   curvature?: number,
   obstacles: ReadonlyArray<WorldRect> = [],
-): Array<Point> | null {
+): ReadonlyArray<Point> | null {
   if (!source || !target) return null
   switch (routing) {
     case 'straight': {
@@ -1539,7 +1787,7 @@ export function connectorPath(
       return tail ? tailPolyline(tail) : [ends.from, ends.to]
     }
     case 'elbow':
-      return routeElbow(source, target, obstacles) ?? elbowPath(source, target)
+      return planElbow(source, target, obstacles).path
     case 'curved':
       return curvedPath(source, target, curvature)
   }

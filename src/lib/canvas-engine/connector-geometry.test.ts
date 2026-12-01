@@ -697,7 +697,7 @@ describe('continuous attachment — anywhere along an edge', () => {
 
 describe('curvature — the hand-dragged bow on a `curved` connector', () => {
   /** The sample at t = 0.5 — the point `curvature` is defined against. */
-  function midSample(path: Array<Point>): Point {
+  function midSample(path: ReadonlyArray<Point>): Point {
     return bendMidpoint(path)!
   }
 
@@ -792,7 +792,7 @@ describe('bowed curves never double back (the cusp a free end drew round itself)
    * walk over the polyline because "it draws a loop" is not something a test
    * can assert, and the failure arrived as a screenshot.
    */
-  function alongChordSteps(path: Array<Point>): Array<number> {
+  function alongChordSteps(path: ReadonlyArray<Point>): Array<number> {
     const from = path[0]
     const to = path[path.length - 1]
     const chord = Math.hypot(to.x - from.x, to.y - from.y)
@@ -808,19 +808,19 @@ describe('bowed curves never double back (the cusp a free end drew round itself)
   }
 
   /** The smallest along-chord step, in world units. Negative means a cusp. */
-  function worstStep(path: Array<Point>): number {
+  function worstStep(path: ReadonlyArray<Point>): number {
     return Math.min(...alongChordSteps(path))
   }
 
   /** The unit vector a curvature is measured along — see `chordNormal`. */
-  function normalOf(path: Array<Point>): Point {
+  function normalOf(path: ReadonlyArray<Point>): Point {
     const from = path[0]
     const to = path[path.length - 1]
     const length = Math.hypot(to.x - from.x, to.y - from.y)
     return { x: (to.y - from.y) / length, y: -(to.x - from.x) / length }
   }
 
-  function chordOf(path: Array<Point>): number {
+  function chordOf(path: ReadonlyArray<Point>): number {
     return Math.hypot(
       path[path.length - 1].x - path[0].x,
       path[path.length - 1].y - path[0].y,
@@ -1174,7 +1174,7 @@ describe('short connectors do not tie themselves in a knot', () => {
    * angle. A curve whose control points have crossed over each other turns
    * through nearly half a circle: out, back, and out again.
    */
-  function turning(path: Array<Point>): number {
+  function turning(path: ReadonlyArray<Point>): number {
     let total = 0
     for (let i = 2; i < path.length; i += 1) {
       const ax = path[i - 1].x - path[i - 2].x
@@ -1490,13 +1490,13 @@ describe('straight connectors bend their last stretch into a grazing rect face',
   }
 
   /** The tail's polyline, built the way `connectorPath` builds it. */
-  function polylineOf(source: EndpointGeometry): Array<Point> {
+  function polylineOf(source: EndpointGeometry): ReadonlyArray<Point> {
     const path = connectorPath(source, target(), 'straight')
     if (!path) throw new Error('expected a path')
     return path
   }
 
-  function lengthOf(points: Array<Point>): number {
+  function lengthOf(points: ReadonlyArray<Point>): number {
     let total = 0
     for (let i = 1; i < points.length; i += 1) {
       total += Math.hypot(

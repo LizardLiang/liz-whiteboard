@@ -1,21 +1,25 @@
 // src/lib/canvas-engine/connector-elbow-real-board.test.ts
-// Every elbow connector on a real board the user drew must route clean.
+// Every elbow connector on a board copied from user data routes clean.
 //
 // The layout is a copy of every shape and all 11 elbow connectors of that
 // board (a flow chart on the left, a module map in a container on the right).
 // Each connector is resolved through `connectorPathOf`, as the renderer does.
 // Each route must keep the elbow invariant (`elbowViolations`) and must have
 // no short S-step (`elbowShortJogs`). e3 and e4 end on the top face of `calcL`
-// close to its corners: before the short-segment cost, both routes made a
-// small sideways step just above `calcL`.
+// close to its corners; the last test checks that each enters `calcL`
+// straight down with no sideways step shorter than a stub above it.
 import { describe, expect, it } from 'vitest'
-import { ELBOW_MIN_SEGMENT, rectContainsRect } from './connector-geometry'
+import { ELBOW_MIN_SEGMENT } from './connector-geometry'
 import { connectorPathOf, endpointGeometry } from './hit-test'
 import { DEFAULT_ELEMENT_STYLE, sceneFrom } from './scene'
 import type { Point } from './camera'
 import type { WorldRect } from './hit-test'
 import type { CanvasElement, CanvasElementKind, ConnectorAttach } from './scene'
-import { elbowShortJogs, elbowViolations } from '@/test/elbow-route-checks'
+import {
+  elbowShortJogs,
+  elbowViolations,
+  holds,
+} from '@/test/elbow-route-checks'
 
 /** id, kind, x, y, width, height, zIndex */
 type ShapeRow = [
@@ -162,16 +166,19 @@ function rectOf(e: CanvasElement): WorldRect {
 
 const scene = sceneFrom(board())
 
-/** Every shape a connector must avoid: not an end and not a container of an end. */
+/**
+ * Every shape a connector must avoid: not an end, not a container of an end,
+ * and not a shape inside an end.
+ */
 function mustAvoid(sourceId: string, targetId: string): Array<WorldRect> {
   const ends = [sourceId, targetId].map((id) => rectOf(scene.byId.get(id)!))
   return scene.elements
     .filter((e) => !e.connector && e.id !== sourceId && e.id !== targetId)
     .map(rectOf)
-    .filter((rect) => !ends.some((end) => rectContainsRect(rect, end)))
+    .filter((rect) => !ends.some((end) => holds(rect, end) || holds(end, rect)))
 }
 
-function pathOf(id: string): Array<Point> | null {
+function pathOf(id: string): ReadonlyArray<Point> | null {
   return connectorPathOf(scene, scene.byId.get(id)!)
 }
 

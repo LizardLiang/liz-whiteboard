@@ -1,12 +1,18 @@
 // src/lib/canvas-engine/connector-elbow-routing.test.ts
 // Elbow routing around the two end rects and around third elements.
 //
-// The fixtures are the stored coordinates of the board that showed three
-// faults: a legacy elbow whose middle leg ran through a large area rectangle,
-// an anchored elbow whose ends both faced left and whose line entered its own
-// target, and a legacy elbow that ran inside both of its end boxes.
+// The board fixtures are stored coordinates from a user board. They check
+// that a legacy elbow stays out of an area that holds neither end, that an
+// anchored elbow whose ends both face left stays out of its target, and that
+// a legacy elbow stays out of both of its end boxes. The group 'when no clean
+// route exists' checks that the line then crosses the fewest shapes it can.
 import { describe, expect, it } from 'vitest'
-import { connectorPath, routeElbow } from './connector-geometry'
+import {
+  ELBOW_SOFT_COST,
+  connectorPath,
+  planElbow,
+  routeElbow,
+} from './connector-geometry'
 import { connectorPathOf, elbowObstacles } from './hit-test'
 import { DEFAULT_ELEMENT_STYLE, sceneFrom } from './scene'
 import type { EndpointGeometry } from './connector-geometry'
@@ -18,7 +24,11 @@ import type {
   ConnectorAttach,
   Scene,
 } from './scene'
-import { elbowViolations } from '@/test/elbow-route-checks'
+import {
+  elbowCrossings,
+  elbowViolations,
+  holds,
+} from '@/test/elbow-route-checks'
 
 function rectEnd(rect: WorldRect, attach?: ConnectorAttach): EndpointGeometry {
   return attach ? { rect, attach } : { rect }
@@ -121,7 +131,10 @@ const BOARD = sceneFrom([
   conn('coupang4', { id: 'coupang' }, { id: 'step4' }, 'elbow', 11),
 ])
 
-/** Every non-connector rect in `scene` except the ends and containers of an end. */
+/**
+ * Every non-connector rect in `scene` except the ends, containers of an end,
+ * and shapes inside an end.
+ */
 function mustAvoid(scene: Scene, connector: CanvasElement): Array<WorldRect> {
   const link = connector.connector!
   const ids = [link.source, link.target].map((end) =>
@@ -132,17 +145,20 @@ function mustAvoid(scene: Scene, connector: CanvasElement): Array<WorldRect> {
     .filter((end): end is CanvasElement => end !== undefined)
   return scene.elements
     .filter((e) => !e.connector && !ids.includes(e.id))
-    .filter(
-      (e) =>
-        !ends.some(
-          (end) =>
-            e.x <= end.x &&
-            e.y <= end.y &&
-            e.x + e.width >= end.x + end.width &&
-            e.y + e.height >= end.y + end.height,
-        ),
-    )
+    .filter((e) => !ends.some((end) => holds(e, end) || holds(end, e)))
     .map((e) => r(e.x, e.y, e.width, e.height))
+}
+
+/** The violations of `path` other than crossing one of the obstacles. */
+function structuralViolations(
+  path: ReadonlyArray<{ x: number; y: number }> | null,
+  s: EndpointGeometry,
+  t: EndpointGeometry,
+  obstacles: Array<WorldRect>,
+): Array<string> {
+  return elbowViolations(path, s, t, obstacles).filter(
+    (problem) => !/ enters obstacle \d+$/.test(problem),
+  )
 }
 
 function endOf(
@@ -387,17 +403,71 @@ describe('other layouts', () => {
   })
 })
 
-describe('when no route exists', () => {
-  it('falls back to the plain elbow for an end buried inside another shape', () => {
+describe('when no clean route exists', () => {
+  it(`crosses only the wall that splits two stacked shapes (${ELBOW_SOFT_COST} per shape crossed)`, () => {
+    const s = rectEnd(r(0, 0, 100, 100))
+    const t = rectEnd(r(0, 400, 100, 100))
+    const wall = r(-1500, 200, 3000, 40)
+    // A box under the wall, on the straight line between the two ends.
+    const box = r(20, 280, 60, 30)
+    const obstacles = [wall, box]
+    const plan = planElbow(s, t, obstacles)
+    expect(plan.kind).toBe('crossing')
+    expect(elbowCrossings(plan.path!, obstacles)).toEqual([0])
+    expect(structuralViolations(plan.path, s, t, obstacles)).toEqual([])
+    expect(connectorPath(s, t, 'elbow', undefined, obstacles)).toEqual(
+      plan.path,
+    )
+  })
+
+  it('crosses only the shape that covers an end', () => {
     const s = rectEnd(r(0, 0, 100, 100))
     const t = rectEnd(r(400, 0, 100, 100))
     const lid = r(350, -50, 200, 200)
-    expect(routeElbow(s, t, [lid])).toBeNull()
-    // The plain elbow between two level boxes is the straight gap segment.
-    expect(connectorPath(s, t, 'elbow', undefined, [lid])).toEqual([
-      { x: 100, y: 50 },
-      { x: 400, y: 50 },
-    ])
+    const aside = r(200, -200, 60, 120)
+    const obstacles = [lid, aside]
+    expect(routeElbow(s, t, obstacles)).toBeNull()
+    const plan = planElbow(s, t, obstacles)
+    expect(plan.kind).toBe('crossing')
+    expect(elbowCrossings(plan.path!, obstacles)).toEqual([0])
+    expect(structuralViolations(plan.path, s, t, obstacles)).toEqual([])
+  })
+
+  it('searches only the corridor between the ends when the region is over the grid cap', () => {
+    // The target sits inside a ring whose walls block every stub.
+    const s = rectEnd(r(0, 0, 100, 100))
+    const t = rectEnd(r(400, 0, 100, 100))
+    const ring = [
+      r(360, -40, 180, 10),
+      r(360, 130, 180, 10),
+      r(360, -40, 10, 180),
+      r(530, -40, 10, 180),
+    ]
+    // 400 small boxes in the widened region, all outside the corridor: the
+    // ends' bounding box grown by ELBOW_REGION_MARGIN (x -120..620,
+    // y -120..220). With them the widened grid is over the size cap.
+    let seed = 3
+    const random = () => {
+      seed = (seed * 48271) % 2147483647
+      return seed / 2147483647
+    }
+    const crowd: Array<WorldRect> = []
+    while (crowd.length < 400) {
+      const x = -600 + random() * 1690
+      const y = random() < 0.5 ? -590 + random() * 400 : 270 + random() * 420
+      crowd.push(r(x, y, 6, 6))
+    }
+    const obstacles = [...ring, ...crowd]
+    const plan = planElbow(s, t, obstacles)
+    expect(plan.kind).toBe('crossing')
+    expect(elbowCrossings(plan.path!, obstacles)).toEqual([2])
+    expect(structuralViolations(plan.path, s, t, obstacles)).toEqual([])
+    for (const point of plan.path!) {
+      expect(point.x).toBeGreaterThanOrEqual(-120)
+      expect(point.x).toBeLessThanOrEqual(620)
+      expect(point.y).toBeGreaterThanOrEqual(-120)
+      expect(point.y).toBeLessThanOrEqual(220)
+    }
   })
 
   it('falls back to the plain elbow for overlapping ends', () => {
@@ -405,6 +475,10 @@ describe('when no route exists', () => {
     const t = rectEnd(r(40, 40, 100, 100), SIDE.left)
     expect(() => connectorPath(s, t, 'elbow')).not.toThrow()
     expect(routeElbow(s, t, [])).toBeNull()
+    expect(planElbow(s, t, [])).toMatchObject({
+      kind: 'plain',
+      cause: 'ends-overlap',
+    })
   })
 })
 
@@ -456,6 +530,31 @@ describe('elbowObstacles', () => {
     const near = r(315, 100, 100, 100)
     const route = routeElbow(s, t, [near])!
     expect(elbowViolations(route, s, t, [near])).toEqual([])
+  })
+
+  it('leaves out a shape inside a rect end, so the face beside it still routes clean', () => {
+    const scene = sceneFrom([
+      el('area', r(0, 0, 400, 300), 0),
+      el('member', r(315, 110, 80, 80), 1),
+      el('blocker', r(500, 50, 60, 200), 2),
+      el('target', r(700, 100, 100, 100), 3),
+      conn(
+        'line',
+        { id: 'area', attach: SIDE.right },
+        { id: 'target', attach: SIDE.left },
+        'elbow',
+        9,
+      ),
+    ])
+    const line = scene.byId.get('line')!
+    const obstacles = elbowObstacles(
+      scene,
+      line.connector!,
+      endOf(scene, line, 'source'),
+      endOf(scene, line, 'target'),
+    ).map((o) => r(o.x, o.y, o.width, o.height))
+    expect(obstacles).toEqual([r(500, 50, 60, 200)])
+    expect(violationsOf(scene, 'line')).toEqual([])
   })
 
   it('keeps the area when it holds neither end', () => {
