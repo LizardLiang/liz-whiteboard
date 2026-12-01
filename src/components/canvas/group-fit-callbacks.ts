@@ -87,6 +87,7 @@ export function fitUpdate(
   elements: Array<CanvasElement>
   before: Array<CanvasElement>
   grown: Array<CanvasElement>
+  addedIds: Array<string>
 } | null {
   const edited = withElements(scene, elements)
   const grown = fitGroups(
@@ -123,6 +124,7 @@ export function fitUpdate(
     elements: [...groups, ...rest],
     before: [...before, ...addedBefore],
     grown,
+    addedIds: added.map((group) => group.id),
   }
 }
 
@@ -145,7 +147,7 @@ export function withGroupFit(
         return
       }
       applyFrames(setScene, fitted.grown)
-      inner.onUpdate?.(fitted.elements, fitted.before, gesture)
+      inner.onUpdate?.(fitted.elements, fitted.before, gesture, fitted.addedIds)
     },
     onTableOp: (
       elementId: string,

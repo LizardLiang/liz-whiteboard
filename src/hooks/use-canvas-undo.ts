@@ -444,8 +444,10 @@ export function useCanvasUndo({
       // gesture that is irrelevant to what they assert — only the Wave 4
       // toast wording reads this.
       gesture: CanvasUpdateGesture = 'move',
+      fittedFrameIds: ReadonlyArray<string> = [],
     ) => {
       if (readOnly) return
+      const fittedFrames = new Set(fittedFrameIds)
       const beforeById = new Map(before.map((element) => [element.id, element]))
       void updateElements(elements).then((results) => {
         const operations: Array<CanvasUndoOperation> = []
@@ -476,9 +478,15 @@ export function useCanvasUndo({
         // drawn and only pressable when EXACTLY ONE connector is selected
         // (`use-canvas-input`'s `currentSelection.size === 1` gate), so a
         // multi-element bend is unreachable rather than merely unusual.
+        //
+        // The count is the elements the gesture touched: a frame the edit
+        // grew is in the entry but not in the count.
+        const touched = operations.filter(
+          (operation) => !fittedFrames.has(operation.elementId),
+        ).length
         const label: CanvasUndoLabel =
           gesture === 'move' || gesture === 'style' || gesture === 'z-order'
-            ? { gesture, count: operations.length }
+            ? { gesture, count: touched || operations.length }
             : { gesture }
         push({ label, operations })
       })

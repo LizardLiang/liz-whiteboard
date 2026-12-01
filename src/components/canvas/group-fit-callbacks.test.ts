@@ -69,8 +69,10 @@ describe('withGroupFit — onUpdate', () => {
 
     h.callbacks.onUpdate!([moved], [member], 'move')
 
-    const [elements, before, gesture] = h.inner.onUpdate.mock.calls[0]
+    const [elements, before, gesture, fittedFrameIds] =
+      h.inner.onUpdate.mock.calls[0]
     expect(gesture).toBe('move')
+    expect(fittedFrameIds).toEqual(['g'])
     expect(elements.map((e: CanvasElement) => e.id)).toEqual(['g', 'a'])
     expect(elements[0]).toMatchObject({
       x: FITTED.x,
@@ -101,7 +103,9 @@ describe('withGroupFit — onUpdate', () => {
 
     h.callbacks.onUpdate!([loose, joined], [loose, frame], 'move')
 
-    const [elements, before] = h.inner.onUpdate.mock.calls[0]
+    const [elements, before, , fittedFrameIds] = h.inner.onUpdate.mock.calls[0]
+    // The group is part of the edit itself, not added by the fit.
+    expect(fittedFrameIds).toEqual([])
     expect(elements.map((e: CanvasElement) => e.id)).toEqual(['g', 'b'])
     expect(elements[0].group.childIds).toEqual(['a', 'b'])
     expect(elements[0].y + elements[0].height).toBe(400 + 50 + P)

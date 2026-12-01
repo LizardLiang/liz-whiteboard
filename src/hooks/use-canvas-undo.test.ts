@@ -1049,6 +1049,40 @@ describe('reporting (board-undo tactical plan, Wave 4, step 11 — "Canvas Undo 
         expect(toast.success).toHaveBeenCalledWith('Undid moving 2 elements'),
       )
     })
+
+    it('undoes a grown group frame with the move but leaves it out of the count', async () => {
+      const h = setup()
+      h.revisions.set(RECT_ID, 1)
+      h.revisions.set(RECT_B_ID, 1)
+      const member = makeRect({ id: RECT_ID })
+      const frame = makeRect({ id: RECT_B_ID, x: 200 })
+      act(() => {
+        h.api.callbacks.onUpdate?.(
+          [
+            { ...frame, height: 999 },
+            { ...member, y: 700 },
+          ],
+          [frame, member],
+          'move',
+          [RECT_B_ID],
+        )
+      })
+      await waitFor(() => expect(h.updateElements).toHaveBeenCalledTimes(1))
+
+      act(() => {
+        h.api.undo()
+      })
+      await waitFor(() => expect(h.updateElements).toHaveBeenCalledTimes(3))
+      expect(
+        h.updateElements.mock.calls
+          .slice(1)
+          .flatMap(([elements]) => elements.map((e: { id: string }) => e.id))
+          .sort(),
+      ).toEqual([RECT_ID, RECT_B_ID].sort())
+      await waitFor(() =>
+        expect(toast.success).toHaveBeenCalledWith('Undid moving an element'),
+      )
+    })
   })
 
   describe('refusal — names the element, never who changed it', () => {

@@ -434,6 +434,10 @@ export interface CanvasEditCallbacks {
     // gesture kind irrelevant to what it asserts. use-canvas-undo.ts's own
     // `recordUpdate` defaults a missing one to 'move'.
     gesture?: CanvasUpdateGesture,
+    // Ids of group frames added to the call only because the edit grew them
+    // (`group-fit-callbacks.ts`). They are written and undone with the edit
+    // and are not counted as elements the gesture touched.
+    fittedFrameIds?: ReadonlyArray<string>,
   ) => void
   /**
    * `gesture` names WHY the elements are going away (canvas
