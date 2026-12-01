@@ -1049,6 +1049,40 @@ describe('reporting (board-undo tactical plan, Wave 4, step 11 — "Canvas Undo 
         expect(toast.success).toHaveBeenCalledWith('Undid moving 2 elements'),
       )
     })
+
+    it('undoes a grown group frame with the move but leaves it out of the count', async () => {
+      const h = setup()
+      h.revisions.set(RECT_ID, 1)
+      h.revisions.set(RECT_B_ID, 1)
+      const member = makeRect({ id: RECT_ID })
+      const frame = makeRect({ id: RECT_B_ID, x: 200 })
+      act(() => {
+        h.api.callbacks.onUpdate?.(
+          [
+            { ...frame, height: 999 },
+            { ...member, y: 700 },
+          ],
+          [frame, member],
+          'move',
+          [RECT_B_ID],
+        )
+      })
+      await waitFor(() => expect(h.updateElements).toHaveBeenCalledTimes(1))
+
+      act(() => {
+        h.api.undo()
+      })
+      await waitFor(() => expect(h.updateElements).toHaveBeenCalledTimes(3))
+      expect(
+        h.updateElements.mock.calls
+          .slice(1)
+          .flatMap(([elements]) => elements.map((e: { id: string }) => e.id))
+          .sort(),
+      ).toEqual([RECT_ID, RECT_B_ID].sort())
+      await waitFor(() =>
+        expect(toast.success).toHaveBeenCalledWith('Undid moving an element'),
+      )
+    })
   })
 
   describe('refusal — names the element, never who changed it', () => {
@@ -1944,6 +1978,46 @@ describe('table ops', () => {
       expect: [{ rowId: 'r1', colId: 'c1', text: 'new' }],
     })
     expect(toast.success).toHaveBeenCalledWith('Undid editing a table cell')
+  })
+
+  it('writes the group frames a table op grew before the op, and undoes them in the same entry', async () => {
+    const applyTableOp = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, inverse: setText('old'), revision: 5 })
+      .mockResolvedValue({ ok: true, revision: 6 })
+    const { m, view } = setupTableOps(applyTableOp)
+    m.revisions.set(TABLE_ID, 5)
+    m.revisions.set(GROUP_ID, 3)
+    const before = makeGroup()
+    const after = makeGroup({ height: 400 })
+
+    act(() => {
+      view.result.current.callbacks.onTableOp?.(
+        TABLE_ID,
+        setText('new'),
+        grid,
+        [{ before, after }],
+      )
+    })
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(1))
+    expect(m.updateElements).toHaveBeenCalledWith([after])
+    expect(m.updateElements.mock.invocationCallOrder[0]).toBeLessThan(
+      applyTableOp.mock.invocationCallOrder[0],
+    )
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    act(() => view.result.current.undo())
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(m.updateElements).toHaveBeenCalledTimes(2))
+    expect(m.updateElements.mock.calls[1][0]).toEqual([
+      expect.objectContaining({ id: GROUP_ID, height: before.height }),
+    ])
+    expect(m.updateElements.mock.calls[1][1]).toMatchObject({
+      ephemeral: true,
+      expectedRevisions: new Map([[GROUP_ID, 4]]),
+    })
   })
 
   it('redoes by sending the op again, expecting the text the edit replaced', async () => {

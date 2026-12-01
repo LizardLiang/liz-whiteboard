@@ -334,7 +334,7 @@ test.describe('moving a group', () => {
     const rectBBefore = byId(before, IDS.canvasGroupRectB)!
 
     // (500,350) sits in the GAP between rectA (300-450) and rectB (550-700)
-    // — inside canvasGroup's own frame (300-700 x 300-400), but not on
+    // — inside canvasGroup's own frame (276-724 x 276-424), but not on
     // either member, so the click hits the group's own body directly.
     const from = await worldToPage(page, { x: 500, y: 350 })
     const to = await worldToPage(page, { x: 700, y: 550 })
@@ -346,8 +346,8 @@ test.describe('moving a group', () => {
     const rectAAfter = byId(after, IDS.canvasGroupRectA)!
     const rectBAfter = byId(after, IDS.canvasGroupRectB)!
 
-    expect(group.x).toBeCloseTo(500, 0) // 300 + 200
-    expect(group.y).toBeCloseTo(500, 0)
+    expect(group.x).toBeCloseTo(476, 0) // 276 + 200
+    expect(group.y).toBeCloseTo(476, 0)
     expect(rectAAfter.x - rectABefore.x).toBeCloseTo(200, 0)
     expect(rectAAfter.y - rectABefore.y).toBeCloseTo(200, 0)
     expect(rectBAfter.x - rectBBefore.x).toBeCloseTo(200, 0)
@@ -383,17 +383,17 @@ test.describe('resizing a group', () => {
       .poll(async () => (await engine(page)).selectedIds)
       .toEqual([IDS.canvasGroup])
 
-    // canvasGroup's own frame: (300,300)-(700,400). Its SE resize handle
+    // canvasGroup's own frame: (276,276)-(724,424). Its SE resize handle
     // sits exactly at that bottom-right corner in screen space.
-    const se = await worldToPage(page, { x: 700, y: 400 })
+    const se = await worldToPage(page, { x: 724, y: 424 })
     const to = await worldToPage(page, { x: 900, y: 600 })
     await dragMouse(page, se, to)
     await settle(page)
 
     const after = await engine(page)
     const group = byId(after, IDS.canvasGroup)!
-    expect(group.width).toBeCloseTo(600, 0) // 900 - 300
-    expect(group.height).toBeCloseTo(300, 0) // 600 - 300
+    expect(group.width).toBeCloseTo(624, 0) // 900 - 276
+    expect(group.height).toBeCloseTo(324, 0) // 600 - 276
 
     // Every member's OWN geometry is byte-for-byte untouched — resize
     // touches ONLY the group's own frame, never recurses into children.

@@ -14,6 +14,7 @@ vi.mock('@/data/canvas-element', () => ({
   findCanvasElementById: vi.fn(),
   nextCanvasZIndex: vi.fn(),
   updateCanvasElement: vi.fn(),
+  canvasBoardHasGroups: vi.fn(),
 }))
 vi.mock('@/lib/auth/require-role', () => ({
   requireCanvasBoardRole: vi.fn(),

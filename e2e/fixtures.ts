@@ -367,6 +367,16 @@ export const IDS = {
   // `resolvedBounds` (the connector's drawn path), not its 1x1 placeholder.
   canvasSearchConnector: 'a0000000-0000-4000-8000-000000000007',
 
+  // e2e/group-auto-fit.spec.ts — own project and board, re-seeded before
+  // every test by e2e/seed-group-fit.ts. One group around two rectangles
+  // joined by a connector.
+  groupFitProject: 'c7000000-0000-4000-8000-000000000001',
+  groupFitBoard: 'c7000000-0000-4000-8000-000000000002',
+  groupFitRectA: 'c7000000-0000-4000-8000-000000000003',
+  groupFitRectB: 'c7000000-0000-4000-8000-000000000004',
+  groupFitConnector: 'c7000000-0000-4000-8000-000000000005',
+  groupFitGroup: 'c7000000-0000-4000-8000-000000000006',
+
   // Dedicated ER board for e2e/space-pan.spec.ts. Own board because that
   // suite's control case (no space held) DOES move a table and persist it —
   // asserting the modifier is not vacuous requires proving the same drag

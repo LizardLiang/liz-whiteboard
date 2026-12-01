@@ -76,6 +76,7 @@ import {
   resolveDropTarget,
 } from '@/lib/canvas-engine/hit-test'
 import { snapPoint, snapRect } from '@/lib/canvas-engine/grid'
+import { clampGroupFrame, membersFrame } from '@/lib/canvas-engine/group-fit'
 import {
   TABLE_DEFAULT_STYLE,
   createTable,
@@ -433,6 +434,10 @@ export interface CanvasEditCallbacks {
     // gesture kind irrelevant to what it asserts. use-canvas-undo.ts's own
     // `recordUpdate` defaults a missing one to 'move'.
     gesture?: CanvasUpdateGesture,
+    // Ids of group frames added to the call only because the edit grew them
+    // (`group-fit-callbacks.ts`). They are written and undone with the edit
+    // and are not counted as elements the gesture touched.
+    fittedFrameIds?: ReadonlyArray<string>,
   ) => void
   /**
    * `gesture` names WHY the elements are going away (canvas
@@ -502,9 +507,15 @@ export interface CanvasEditCallbacks {
    * One table op — a cell's text committed, a row appended by Tab. The
    * consumer sends it as an `element:table-op`, which the server applies to the
    * latest stored table, and records it as one undo entry. `table` is the
-   * table as it stood before the op.
+   * table as it stood before the op. `groupUpdates` are group frames the
+   * op's new table size grew, folded into the same entry.
    */
-  onTableOp?: (elementId: string, op: TableOp, table: CanvasTable) => void
+  onTableOp?: (
+    elementId: string,
+    op: TableOp,
+    table: CanvasTable,
+    groupUpdates?: Array<MembershipUpdate>,
+  ) => void
 }
 
 export interface EditingState {
@@ -2090,9 +2101,9 @@ export function useCanvasInput({
         current.scene,
         current.camera,
         viewportSize(),
-        // Resizing a GROUP leaves its members where they are (FR-003's frame
-        // is stored, not derived), so without the subtree here the frame
-        // would snap to the children it is being dragged across.
+        // Resizing a GROUP leaves its members where they are (the frame is
+        // stored, not scaled with them), so without the subtree here the
+        // frame would snap to the children it is being dragged across.
         new Set(withGroupMembers(current.scene, [resizeGesture.elementId])),
       )
       return alignResizedRect(
@@ -2961,8 +2972,16 @@ export function useCanvasInput({
         case 'resize': {
           const raw = resizedBounds(gesture.handle, gesture.startBounds, world)
           const aligned = alignedResizeBounds(gesture, raw, event.altKey)
+          // A group's frame stops at the smallest size that still holds its
+          // members.
           writeScene((prev) =>
-            updateElement(prev, gesture.elementId, aligned.rect),
+            updateElement(
+              prev,
+              gesture.elementId,
+              prev.byId.get(gesture.elementId)?.group
+                ? clampGroupFrame(prev, gesture.elementId, aligned.rect)
+                : aligned.rect,
+            ),
           )
           setGesture({ ...gesture, guides: aligned.guides })
           break
@@ -3701,9 +3720,11 @@ export function useCanvasInput({
    * Ctrl+G must be an equally honest no-op, not a silent single-element
    * group.
    *
-   * The frame is the tightest bounding box of the selection at this moment
-   * (A8, `boundsOfMany`) — explicit and stored, never re-derived from
-   * members afterwards (FR-003). `childIds` is the selection AS GIVEN: a
+   * The frame is the members' padded fit (`membersFrame`, group-fit.ts) —
+   * the same frame every later edit keeps the group grown to. A selection
+   * with nothing that frame can measure (connectors with free ends only)
+   * falls back to the selection's bounding box. `childIds` is the selection
+   * AS GIVEN: a
    * selection that already contains one or more groups nests them with no
    * extra work (FR-009), since a group is just an element whose id can
    * appear in another group's `childIds`.
@@ -3746,7 +3767,11 @@ export function useCanvasInput({
       .map((id) => currentScene.byId.get(id))
       .filter((element): element is CanvasElement => Boolean(element))
     if (members.length < 2) return
-    const frame = boundsOfMany(members)
+    const frame =
+      membersFrame(
+        currentScene,
+        members.map((element) => element.id),
+      ) ?? boundsOfMany(members)
     if (!frame) return
 
     const minMemberZ = Math.min(...members.map((element) => element.zIndex))

@@ -24,6 +24,10 @@ import type {
 } from '@/lib/canvas-engine/scene'
 import type { Camera } from '@/lib/canvas-engine/camera'
 import type { CanvasTool } from './use-canvas-input'
+import {
+  GROUP_FIT_PADDING,
+  GROUP_FIT_TOP_PADDING,
+} from '@/lib/canvas-engine/group-fit'
 import { TEXT_PADDING } from '@/lib/canvas-engine/render'
 import { MAX_TEXT_RUNS } from '@/lib/canvas-engine/text-runs'
 import { DEFAULT_CAMERA } from '@/lib/canvas-engine/camera'
@@ -1318,8 +1322,8 @@ describe('grouping: move and resize (Wave 3)', () => {
   // outer > mid > {a, b}: two nested group levels, two leaves. Geometry is
   // chosen so a click at OUTER_ONLY_POINT hits `outer`'s own frame directly
   // (outside mid's frame and outside both leaves) — membership is data
-  // (`childIds`), not geometry, so nothing here needs the frames to
-  // physically contain their members' positions (FR-003).
+  // (`childIds`), not geometry. The frames below already hold their
+  // members with room to spare.
   const A_ID = '11111111-1111-4111-8111-111111111111'
   const B_ID = '44444444-4444-4444-8444-444444444444'
   const MID_ID = '22222222-2222-4222-8222-222222222222'
@@ -1483,6 +1487,47 @@ describe('grouping: move and resize (Wave 3)', () => {
     expect(h.scene.byId.get(MID_ID)).toEqual(midBefore)
     expect(h.scene.byId.get(A_ID)).toEqual(aBefore)
     expect(h.scene.byId.get(B_ID)).toEqual(bBefore)
+  })
+
+  it('stops a group resize at the smallest frame that still holds its members', () => {
+    const h = setup(makeNestedGroupScene())
+    act(() => {
+      h.api.setSelectedIds(new Set([MID_ID]))
+    })
+    h.sync()
+    const mid = h.scene.byId.get(MID_ID)!
+    const corner = { clientX: mid.x + mid.width, clientY: mid.y + mid.height }
+    // Far up-left, past member B (100..130) and toward member A.
+    const target = { clientX: 20, clientY: 20 }
+
+    act(() => {
+      h.api.canvasHandlers.onPointerDown(pointerEvent(corner))
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerMove(pointerEvent(target))
+    })
+    h.sync()
+    // Live: the frame on screen already stops at B's far edge plus padding.
+    expect(mid.x).toBe(-10)
+    const live = h.scene.byId.get(MID_ID)!
+    expect(live.x + live.width).toBe(130 + GROUP_FIT_PADDING)
+    expect(live.y + live.height).toBe(130 + GROUP_FIT_PADDING)
+    act(() => {
+      h.api.canvasHandlers.onPointerUp(pointerEvent(target))
+    })
+
+    // The fixture's frame sits only 10 from member A, closer than the
+    // padding, so the clamp also moves the top-left edges out to A's
+    // padded corner.
+    const [after] = h.callbacks.onUpdate.mock.calls[0]
+    expect(after[0]).toMatchObject({
+      id: MID_ID,
+      x: -GROUP_FIT_PADDING,
+      y: -GROUP_FIT_TOP_PADDING,
+      width: 130 + 2 * GROUP_FIT_PADDING,
+      height: 130 + GROUP_FIT_TOP_PADDING + GROUP_FIT_PADDING,
+    })
   })
 })
 
@@ -2196,11 +2241,11 @@ describe('grouping: groupSelection / ungroupSelection (Wave 6)', () => {
     // childIds is the selection AS GIVEN (FR-009: a selection that already
     // contains a group nests it with no extra work).
     expect(new Set(group.group!.childIds)).toEqual(new Set([A_ID, B_ID]))
-    // The frame is the tight bounding box of the selection (A8).
-    expect(group.x).toBe(0)
-    expect(group.y).toBe(0)
-    expect(group.width).toBe(280)
-    expect(group.height).toBe(140)
+    // The frame is the selection's bounding box plus the fit padding.
+    expect(group.x).toBe(-GROUP_FIT_PADDING)
+    expect(group.y).toBe(-GROUP_FIT_TOP_PADDING)
+    expect(group.width).toBe(280 + 2 * GROUP_FIT_PADDING)
+    expect(group.height).toBe(140 + GROUP_FIT_TOP_PADDING + GROUP_FIT_PADDING)
     // Selection becomes the new group's id; whatever depth was entered resets.
     expect(h.api.selectedIds).toEqual(new Set([group.id]))
     expect(h.api.enteredPath).toEqual([])

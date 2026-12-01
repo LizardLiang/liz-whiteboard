@@ -318,3 +318,22 @@ export async function nextCanvasZIndex(boardId: string): Promise<number> {
     )
   }
 }
+
+/**
+ * True when the board holds at least one group element. A cheap check that
+ * lets the group refit skip loading a board that has no frames to fit.
+ */
+export async function canvasBoardHasGroups(boardId: string): Promise<boolean> {
+  try {
+    const row = db
+      .prepare(
+        'SELECT 1 AS "found" FROM "CanvasElement" WHERE "boardId" = ? AND "kind" = \'group\' LIMIT 1',
+      )
+      .get(boardId)
+    return row != null
+  } catch (error) {
+    throw new Error(
+      `Failed to check for canvas groups: ${error instanceof Error ? error.message : 'Unknown error'}`,
+    )
+  }
+}
