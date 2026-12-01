@@ -333,10 +333,10 @@ describe('drawing a connector', () => {
       conn('ab', 'a', 'b', 'elbow'),
     ])
     drawScene(rec.ctx, bent, CAMERA, VIEWPORT, NONE)
-    // Four path points: one moveTo plus three lineTo, before the arrowhead's
+    // Three path points: one moveTo plus two lineTo, before the arrowhead's
     // own two lineTo calls.
     expect(rec.opsOfType('moveTo').length).toBeGreaterThanOrEqual(1)
-    expect(rec.opsOfType('lineTo').length).toBeGreaterThanOrEqual(5)
+    expect(rec.opsOfType('lineTo').length).toBeGreaterThanOrEqual(4)
   })
 })
 

@@ -133,6 +133,15 @@ export interface CanvasEngineTestHook {
    */
   connectorPath: Array<Point> | null
   /**
+   * The WORLD-SPACE polyline the renderer draws for EVERY connector, keyed by
+   * element id; null for a connector with no drawable path.
+   *
+   * Published so a spec can measure every line on the board at once, without
+   * first clicking each one to select it. Resolved with `connectorPathOf`, the
+   * same function the renderer uses.
+   */
+  connectorPaths: Record<string, Array<Point> | null>
+  /**
    * What the connector being dragged RIGHT NOW would attach to, and the
    * normalised point on that element's border where it would land — or null
    * when releasing here would not attach to anything.
@@ -280,6 +289,13 @@ export function useCanvasTestHook({
         ? connectorBendRect(camera, connectorPath)
         : null
 
+    const connectorPaths: CanvasEngineTestHook['connectorPaths'] = {}
+    for (const element of scene.elements) {
+      if (element.connector) {
+        connectorPaths[element.id] = connectorPathOf(scene, element)
+      }
+    }
+
     const pickedTable = selection.tableSelection ?? null
     const tableCellRects: CanvasEngineTestHook['tableCellRects'] = {}
     for (const element of scene.elements) {
@@ -311,6 +327,7 @@ export function useCanvasTestHook({
       // scene — so unlike `elements` it needs no defensive copy to satisfy
       // "a spec cannot corrupt the board it is measuring".
       connectorPath,
+      connectorPaths,
       connectorAttach: selection.connectorAttach ?? null,
       // Copied out, like `elements`: the array on `selection` is the one the
       // renderer is holding, and a spec must not be able to mutate it.

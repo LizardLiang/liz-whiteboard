@@ -450,6 +450,25 @@ export const IDS = {
   tdefThou: 'f3000000-0000-4000-8000-000000000003',
   tdefScrole: 'f3000000-0000-4000-8000-000000000004',
 
+  // Dedicated project for e2e/connector-elbow-routing.spec.ts (see
+  // e2e/seed-elbow-routing.ts): one canvas board with the three reported
+  // elbow layouts and a loose box the spec drags into a line's way.
+  elbowProject: 'f4000000-0000-4000-8000-000000000001',
+  elbowBoard: 'f4000000-0000-4000-8000-000000000002',
+  elbowArea: 'f4000000-0000-4000-8000-000000000003',
+  elbowPool: 'f4000000-0000-4000-8000-000000000004',
+  elbowMemberB: 'f4000000-0000-4000-8000-000000000005',
+  elbowMemberC: 'f4000000-0000-4000-8000-000000000006',
+  elbowCalc: 'f4000000-0000-4000-8000-000000000007',
+  elbowShopee: 'f4000000-0000-4000-8000-000000000008',
+  elbowCoupang: 'f4000000-0000-4000-8000-000000000009',
+  elbowStep4: 'f4000000-0000-4000-8000-00000000000a',
+  elbowBlocker: 'f4000000-0000-4000-8000-00000000000b',
+  elbowPoolB: 'f4000000-0000-4000-8000-00000000000c',
+  elbowPoolC: 'f4000000-0000-4000-8000-00000000000d',
+  elbowCalcShopee: 'f4000000-0000-4000-8000-00000000000e',
+  elbowCoupang4: 'f4000000-0000-4000-8000-00000000000f',
+
   // Dedicated user for the forgot-password suite — see
   // E2E_RESET_USER's comment above for why this is separate from E2E_USER.
   resetPwUser: 'd0000000-0000-4000-8000-000000000001',

@@ -39,6 +39,8 @@
 // Pure module: no React, no DOM, no database, no canvas context.
 
 import { isOutlinedShapeKind } from './scene'
+import { routeOrthogonal } from './elbow-router'
+import type { RouteBox, RoutePort } from './elbow-router'
 import type { Point } from './camera'
 import type { WorldRect } from './hit-test'
 import type {
@@ -609,7 +611,246 @@ export function endpoints(
 }
 
 /**
- * A right-angled path.
+ * Padding, in world units, round every box an elbow route avoids: half of
+ * `ANCHOR_STUB`, so every stub tip sits outside its own end's padded box.
+ */
+export const ELBOW_CLEARANCE = ANCHOR_STUB / 2
+
+/** What one 90-degree turn costs an elbow route, in world units of length. */
+export const ELBOW_BEND_COST = 40
+
+/** How far the first search region reaches past the two ends, in world units. */
+const ELBOW_REGION_MARGIN = 120
+
+/** How far the search region reaches on the second try, in world units. */
+const ELBOW_REGION_WIDENED = 600
+
+/** Routes already found, by `routeKey`. */
+const routeCache = new Map<string, Array<Point> | null>()
+
+/** Routes kept in `routeCache` before the oldest is dropped. */
+const ROUTE_CACHE_LIMIT = 4096
+
+/** The rect an end occupies: its bounds, or a zero-size rect at a free point. */
+function endArea(end: EndpointGeometry): WorldRect {
+  return isFree(end)
+    ? { x: end.point.x, y: end.point.y, width: 0, height: 0 }
+    : end.rect
+}
+
+function padded(rect: WorldRect, margin: number): RouteBox {
+  return {
+    x0: rect.x - margin,
+    y0: rect.y - margin,
+    x1: rect.x + rect.width + margin,
+    y1: rect.y + rect.height + margin,
+  }
+}
+
+/** Does `outer` contain all of `inner`? Shared edges count as contained. */
+export function rectContainsRect(outer: WorldRect, inner: WorldRect): boolean {
+  return (
+    inner.x >= outer.x &&
+    inner.y >= outer.y &&
+    inner.x + inner.width <= outer.x + outer.width &&
+    inner.y + inner.height <= outer.y + outer.height
+  )
+}
+
+/** The box round both ends, grown by `margin`. */
+function regionAround(
+  source: EndpointGeometry,
+  target: EndpointGeometry,
+  margin: number,
+): RouteBox {
+  const a = endArea(source)
+  const b = endArea(target)
+  return {
+    x0: Math.min(a.x, b.x) - margin,
+    y0: Math.min(a.y, b.y) - margin,
+    x1: Math.max(a.x + a.width, b.x + b.width) + margin,
+    y1: Math.max(a.y + a.height, b.y + b.height) + margin,
+  }
+}
+
+/**
+ * The widest area an elbow route between these ends can use. Only elements
+ * whose rects meet this area can change the route.
+ */
+export function elbowSearchRegion(
+  source: EndpointGeometry,
+  target: EndpointGeometry,
+): WorldRect {
+  const box = regionAround(source, target, ELBOW_REGION_WIDENED)
+  return {
+    x: box.x0,
+    y: box.y0,
+    width: box.x1 - box.x0,
+    height: box.y1 - box.y0,
+  }
+}
+
+const FACE_ATTACHES: ReadonlyArray<ConnectorAttach> = [
+  { x: 0.5, y: 0 },
+  { x: 1, y: 0.5 },
+  { x: 0.5, y: 1 },
+  { x: 0, y: 0.5 },
+]
+
+/**
+ * Where a route may start or end on one end. An anchored end has one port at
+ * its attachment. An unanchored rect end has one port at each face midpoint,
+ * and the router picks the cheapest. A free end has one port with no face.
+ * The stub tip sits `ANCHOR_STUB` past the face of the bounding box, so it
+ * clears the end's padded box for every shape kind.
+ */
+function routePorts(end: EndpointGeometry, ownBox: number): Array<RoutePort> {
+  if (isFree(end)) {
+    return [{ point: end.point, stub: end.point, normal: null, ownBox: -1 }]
+  }
+  const { rect } = end
+  const attaches = end.attach ? [end.attach] : FACE_ATTACHES
+  return attaches.map((attach) => {
+    const point = landing(end, attach)
+    const normal = anchorNormal(attachSide(attach))
+    const stub =
+      normal.x > 0
+        ? { x: rect.x + rect.width + ANCHOR_STUB, y: point.y }
+        : normal.x < 0
+          ? { x: rect.x - ANCHOR_STUB, y: point.y }
+          : normal.y > 0
+            ? { x: point.x, y: rect.y + rect.height + ANCHOR_STUB }
+            : { x: point.x, y: rect.y - ANCHOR_STUB }
+    return { point, stub, normal, ownBox }
+  })
+}
+
+function endKey(end: EndpointGeometry): string {
+  if (isFree(end)) return `p${end.point.x},${end.point.y}`
+  const { rect, shape, cornerRadius, attach } = end
+  return `${rect.x},${rect.y},${rect.width},${rect.height},${shape ?? ''},${cornerRadius ?? 0},${attach ? `${attach.x},${attach.y}` : '-'}`
+}
+
+/**
+ * An elbow route that enters no obstacle and no end rect except through its
+ * own stub, or null when none exists in the search region.
+ *
+ * Both end rects are obstacles everywhere except along their own stubs. Two
+ * end rects that overlap have no such route, so the result is null at once.
+ * The search first uses the ends' bounding box
+ * grown by `ELBOW_REGION_MARGIN`, and when that finds nothing, the box grown
+ * by `ELBOW_REGION_WIDENED`. A route found in a region depends only on the
+ * ends and the obstacles that meet that region, so each result is cached
+ * under a key of exactly those. An unchanged connector costs one obstacle
+ * filter, one key build and one map lookup.
+ */
+export function routeElbow(
+  source: EndpointGeometry,
+  target: EndpointGeometry,
+  obstacles: ReadonlyArray<WorldRect>,
+): Array<Point> | null {
+  if (!isFree(source) && !isFree(target)) {
+    const a = source.rect
+    const b = target.rect
+    const overlap =
+      a.x < b.x + b.width &&
+      a.x + a.width > b.x &&
+      a.y < b.y + b.height &&
+      a.y + a.height > b.y
+    if (overlap) return null
+  }
+  const ends = `${endKey(source)}>${endKey(target)}`
+  const narrow = regionAround(source, target, ELBOW_REGION_MARGIN)
+  const near = obstaclesMeeting(obstacles, narrow)
+  const narrowKey = routeKey('n', ends, near)
+  let route = routeCache.get(narrowKey)
+  if (route === undefined) {
+    route = searchElbow(source, target, near, ELBOW_REGION_MARGIN)
+    remember(narrowKey, route ?? NEEDS_WIDER_REGION)
+  }
+  if (route === NEEDS_WIDER_REGION) {
+    const wide = regionAround(source, target, ELBOW_REGION_WIDENED)
+    const around = obstaclesMeeting(obstacles, wide)
+    const wideKey = routeKey('w', ends, around)
+    route = routeCache.get(wideKey)
+    if (route === undefined) {
+      route = searchElbow(source, target, around, ELBOW_REGION_WIDENED)
+      remember(wideKey, route)
+    }
+  }
+  return route ? route.map((point) => ({ x: point.x, y: point.y })) : null
+}
+
+/** Cache entry for a narrow search that found nothing: try the wider region. */
+const NEEDS_WIDER_REGION: Array<Point> = []
+
+function remember(key: string, route: Array<Point> | null): void {
+  if (routeCache.size >= ROUTE_CACHE_LIMIT) {
+    routeCache.delete(routeCache.keys().next().value as string)
+  }
+  routeCache.set(key, route)
+}
+
+/** The obstacles whose padded rect meets `region`. */
+function obstaclesMeeting(
+  obstacles: ReadonlyArray<WorldRect>,
+  region: RouteBox,
+): Array<WorldRect> {
+  const out: Array<WorldRect> = []
+  for (const rect of obstacles) {
+    if (
+      rect.x - ELBOW_CLEARANCE < region.x1 &&
+      rect.x + rect.width + ELBOW_CLEARANCE > region.x0 &&
+      rect.y - ELBOW_CLEARANCE < region.y1 &&
+      rect.y + rect.height + ELBOW_CLEARANCE > region.y0
+    ) {
+      out.push(rect)
+    }
+  }
+  return out
+}
+
+function routeKey(
+  kind: string,
+  ends: string,
+  obstacles: ReadonlyArray<WorldRect>,
+): string {
+  let key = `${kind}${ends}`
+  for (const rect of obstacles) {
+    key += `|${rect.x},${rect.y},${rect.width},${rect.height}`
+  }
+  return key
+}
+
+function searchElbow(
+  source: EndpointGeometry,
+  target: EndpointGeometry,
+  obstacles: ReadonlyArray<WorldRect>,
+  margin: number,
+): Array<Point> | null {
+  const boxes: Array<RouteBox> = obstacles.map((rect) =>
+    padded(rect, ELBOW_CLEARANCE),
+  )
+  const sourceBox = isFree(source)
+    ? -1
+    : boxes.push(padded(source.rect, ELBOW_CLEARANCE)) - 1
+  const targetBox = isFree(target)
+    ? -1
+    : boxes.push(padded(target.rect, ELBOW_CLEARANCE)) - 1
+  const route = routeOrthogonal({
+    sources: routePorts(source, sourceBox),
+    targets: routePorts(target, targetBox),
+    boxes,
+    region: regionAround(source, target, margin),
+    bendCost: ELBOW_BEND_COST,
+  })
+  return route && route.length >= 2 ? route : null
+}
+
+/**
+ * A right-angled path that ignores every other element: what an elbow draws
+ * when `routeElbow` finds no route, such as for an end buried inside another
+ * shape or two overlapping ends.
  *
  * With any anchored or free end, it leaves each end along that end's departure
  * direction, runs an `ANCHOR_STUB` clear before turning, and stays orthogonal
@@ -1237,12 +1478,17 @@ export function connectorTail(
  * Callers therefore pass a connector's stored curvature through
  * unconditionally instead of branching on routing at every call site, which is
  * one fewer place to forget.
+ *
+ * `obstacles` is read by `elbow` only: the world rects of the other elements
+ * the route goes round (`routeElbow`). `connectorPathOf` builds the list from
+ * the scene. Without it the route still goes round its two end rects.
  */
 export function connectorPath(
   source: EndpointGeometry | null | undefined,
   target: EndpointGeometry | null | undefined,
   routing: CanvasConnectorRouting,
   curvature?: number,
+  obstacles: ReadonlyArray<WorldRect> = [],
 ): Array<Point> | null {
   if (!source || !target) return null
   switch (routing) {
@@ -1253,7 +1499,7 @@ export function connectorPath(
       return tail ? tailPolyline(tail) : [ends.from, ends.to]
     }
     case 'elbow':
-      return elbowPath(source, target)
+      return routeElbow(source, target, obstacles) ?? elbowPath(source, target)
     case 'curved':
       return curvedPath(source, target, curvature)
   }

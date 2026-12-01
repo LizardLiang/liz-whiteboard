@@ -262,9 +262,9 @@ describe('hitTest with connectors', () => {
       el('b', { x: 300, y: 200 }),
       conn('ab', 'a', 'b', 'elbow'),
     ])
-    // Exits right at (100,50), turns at x=200, enters left at (300,250).
-    expect(hitTest(bent, { x: 200, y: 150 })?.id).toBe('ab')
-    expect(hitTest(bent, { x: 260, y: 150 })).toBeNull()
+    // Exits right at (100,50), turns at x=350, enters the top at (350,200).
+    expect(hitTest(bent, { x: 350, y: 150 })?.id).toBe('ab')
+    expect(hitTest(bent, { x: 300, y: 150 })).toBeNull()
   })
 })
 

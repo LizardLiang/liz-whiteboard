@@ -147,25 +147,21 @@ describe('connectorPath — elbow', () => {
     ])
   })
 
-  it('turns at the midpoint of the gap when offset horizontally', () => {
+  it('takes a one-bend route between face midpoints when offset on both axes', () => {
     const offset: WorldRect = { x: 300, y: 200, width: 100, height: 100 }
-    // Horizontal dominates (300 vs 200): exit right edge, enter left edge,
-    // turn halfway across the 100..300 gap.
+    // Out of the right face, one bend, down into the top face.
     expect(connectorPath(rectEnd(LEFT), rectEnd(offset), 'elbow')).toEqual([
       { x: 100, y: 50 },
-      { x: 200, y: 50 },
-      { x: 200, y: 250 },
-      { x: 300, y: 250 },
+      { x: 350, y: 50 },
+      { x: 350, y: 200 },
     ])
   })
 
-  it('turns on the other axis when vertical dominates', () => {
+  it('takes a one-bend route when the target is mostly below', () => {
     const offset: WorldRect = { x: 200, y: 300, width: 100, height: 100 }
-    // Vertical dominates (300 vs 200): exit bottom edge, enter top edge.
     expect(connectorPath(rectEnd(LEFT), rectEnd(offset), 'elbow')).toEqual([
-      { x: 50, y: 100 },
-      { x: 50, y: 200 },
-      { x: 250, y: 200 },
+      { x: 100, y: 50 },
+      { x: 250, y: 50 },
       { x: 250, y: 300 },
     ])
   })
@@ -174,9 +170,9 @@ describe('connectorPath — elbow', () => {
     const upLeft: WorldRect = { x: -400, y: -200, width: 100, height: 100 }
     const path = connectorPath(rectEnd(LEFT), rectEnd(upLeft), 'elbow')
     expect(path).not.toBeNull()
-    // Horizontal dominates (-400 vs -200) — leaves the LEFT edge of LEFT.
-    expect(path?.[0]).toEqual({ x: 0, y: 50 })
-    // and enters the RIGHT edge of the target.
+    // Leaves the TOP edge of LEFT, towards the target...
+    expect(path?.[0]).toEqual({ x: 50, y: 0 })
+    // ...and enters the RIGHT edge of the target.
     expect(path?.[path.length - 1]).toEqual({ x: -300, y: -150 })
   })
 

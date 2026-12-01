@@ -21,10 +21,13 @@ import {
   groupOwning,
 } from './scene'
 import {
+  ELBOW_CLEARANCE,
   connectorBounds,
   connectorCurve,
   connectorPath,
   connectorTail,
+  elbowSearchRegion,
+  rectContainsRect,
 } from './connector-geometry'
 import type {
   ConnectorCurve,
@@ -342,9 +345,14 @@ export function connectorPathOf(
 ): Array<Point> | null {
   const link = element.connector
   if (!link) return null
+  const source = endpointGeometry(scene, link.source)
+  const target = endpointGeometry(scene, link.target)
+  if (link.routing === 'elbow' && source && target) {
+    return elbowPathOf(scene, element, link, source, target)
+  }
   return connectorPath(
-    endpointGeometry(scene, link.source),
-    endpointGeometry(scene, link.target),
+    source,
+    target,
     link.routing,
     // Passed unconditionally, not gated on `routing === 'curved'`. This is the
     // single place a stored connector becomes a path, so gating here would be
@@ -353,6 +361,107 @@ export function connectorPathOf(
     // forget when a fourth routing arrives.
     link.curvature,
   )
+}
+
+/**
+ * The last elbow route resolved for each connector element, with the end
+ * elements and obstacle elements it was resolved from.
+ *
+ * The scene replaces an element object on every change, so when the
+ * connector, both end elements and every obstacle element are the same
+ * objects as last time, the route is the same too. That check costs one
+ * scene pass and no key build.
+ */
+const elbowMemo = new WeakMap<
+  CanvasElement,
+  {
+    ends: [unknown, unknown]
+    obstacles: Array<WorldRect>
+    path: Array<Point> | null
+  }
+>()
+
+function endIdentity(scene: Scene, endpoint: ConnectorEndpoint): unknown {
+  return endpoint.kind === 'element'
+    ? scene.byId.get(endpoint.elementId)
+    : endpoint
+}
+
+function elbowPathOf(
+  scene: Scene,
+  element: CanvasElement,
+  link: NonNullable<CanvasElement['connector']>,
+  source: EndpointGeometry,
+  target: EndpointGeometry,
+): Array<Point> | null {
+  const obstacles = elbowObstacles(scene, link, source, target)
+  const ends: [unknown, unknown] = [
+    endIdentity(scene, link.source),
+    endIdentity(scene, link.target),
+  ]
+  const memo = elbowMemo.get(element)
+  let path: Array<Point> | null
+  if (
+    memo &&
+    memo.ends[0] === ends[0] &&
+    memo.ends[1] === ends[1] &&
+    memo.obstacles.length === obstacles.length &&
+    memo.obstacles.every((rect, i) => rect === obstacles[i])
+  ) {
+    path = memo.path
+  } else {
+    path = connectorPath(source, target, 'elbow', link.curvature, obstacles)
+    elbowMemo.set(element, { ends, obstacles, path })
+  }
+  return path ? path.map((point) => ({ x: point.x, y: point.y })) : null
+}
+
+/** The rect an end occupies: its element's bounds, or a zero-size rect at a free point. */
+function endArea(end: EndpointGeometry): WorldRect {
+  return 'point' in end
+    ? { x: end.point.x, y: end.point.y, width: 0, height: 0 }
+    : end.rect
+}
+
+/**
+ * The rects an elbow connector routes round: every element that is not a
+ * connector, not one of the two ends, does not contain either end, and meets
+ * the route's search region. An element that contains an end, such as an area
+ * drawn round a group of shapes, is where the line belongs, so it is not an
+ * obstacle.
+ *
+ * One pass over the scene, with no allocation per element. The elements are
+ * returned as they are, read only as rects.
+ */
+export function elbowObstacles(
+  scene: Scene,
+  link: NonNullable<CanvasElement['connector']>,
+  source: EndpointGeometry,
+  target: EndpointGeometry,
+): Array<WorldRect> {
+  const sourceId = link.source.kind === 'element' ? link.source.elementId : null
+  const targetId = link.target.kind === 'element' ? link.target.elementId : null
+  const sourceArea = endArea(source)
+  const targetArea = endArea(target)
+  const region = elbowSearchRegion(source, target)
+  const reach = ELBOW_CLEARANCE
+  const obstacles: Array<WorldRect> = []
+  for (const element of scene.elements) {
+    if (element.connector) continue
+    if (
+      element.x - reach >= region.x + region.width ||
+      element.x + element.width + reach <= region.x ||
+      element.y - reach >= region.y + region.height ||
+      element.y + element.height + reach <= region.y
+    ) {
+      continue
+    }
+    if (element.id === sourceId || element.id === targetId) continue
+    if (rectContainsRect(element, sourceArea)) continue
+    if (rectContainsRect(element, targetArea)) continue
+    obstacles.push(element)
+  }
+  return obstacles
 }
 
 /**

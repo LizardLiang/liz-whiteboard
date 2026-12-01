@@ -1,0 +1,454 @@
+// src/lib/canvas-engine/connector-elbow-routing.test.ts
+// Elbow routing around the two end rects and around third elements.
+//
+// The fixtures are the stored coordinates of the board that showed three
+// faults: a legacy elbow whose middle leg ran through a large area rectangle,
+// an anchored elbow whose ends both faced left and whose line entered its own
+// target, and a legacy elbow that ran inside both of its end boxes.
+import { describe, expect, it } from 'vitest'
+import { connectorPath, routeElbow } from './connector-geometry'
+import { connectorPathOf, elbowObstacles } from './hit-test'
+import { DEFAULT_ELEMENT_STYLE, sceneFrom } from './scene'
+import type { EndpointGeometry } from './connector-geometry'
+import type { WorldRect } from './hit-test'
+import type {
+  CanvasConnectorRouting,
+  CanvasElement,
+  ConnectorAnchor,
+  ConnectorAttach,
+  Scene,
+} from './scene'
+import { elbowViolations } from '@/test/elbow-route-checks'
+
+function rectEnd(rect: WorldRect, attach?: ConnectorAttach): EndpointGeometry {
+  return attach ? { rect, attach } : { rect }
+}
+
+function r(x: number, y: number, width: number, height: number): WorldRect {
+  return { x, y, width, height }
+}
+
+const SIDE: Record<ConnectorAnchor, ConnectorAttach> = {
+  top: { x: 0.5, y: 0 },
+  right: { x: 1, y: 0.5 },
+  bottom: { x: 0.5, y: 1 },
+  left: { x: 0, y: 0.5 },
+}
+
+// ── the board's stored geometry ─────────────────────────────────────────────
+const POOL = r(1980, 320, 400, 80) // 工作池
+const MEMBER_B = r(2620, 460, 220, 90) // 會員B
+const MEMBER_C = r(2620, 590, 220, 90) // 會員C
+const AREA = r(1800, 460, 760, 830) // the area rectangle, zIndex -10
+const CALC = r(1980, 910, 400, 70) // 計算
+const SHOPEE = r(1850, 1050, 210, 70) // 推送蝦皮店1
+const COUPANG = r(2330, 1050, 210, 70) // Coupang推送
+const STEP_4 = r(1980, 1170, 400, 80) // "4."
+
+const CALC_ATTACH: ConnectorAttach = { x: 0, y: 0.563055503445074 }
+const SHOPEE_ATTACH: ConnectorAttach = { x: 0, y: 0.5762623378962287 }
+const CALC_Y = CALC.y + CALC.height * CALC_ATTACH.y
+const SHOPEE_Y = SHOPEE.y + SHOPEE.height * SHOPEE_ATTACH.y
+
+function el(
+  id: string,
+  rect: WorldRect,
+  zIndex: number,
+  patch: Partial<CanvasElement> = {},
+): CanvasElement {
+  return {
+    id,
+    kind: 'rectangle',
+    x: rect.x,
+    y: rect.y,
+    width: rect.width,
+    height: rect.height,
+    rotation: 0,
+    zIndex,
+    text: null,
+    style: { ...DEFAULT_ELEMENT_STYLE, cornerRadius: 0 },
+    ...patch,
+  }
+}
+
+function conn(
+  id: string,
+  source: { id: string; attach?: ConnectorAttach },
+  target: { id: string; attach?: ConnectorAttach },
+  routing: CanvasConnectorRouting,
+  zIndex: number,
+): CanvasElement {
+  return el(id, r(0, 0, 1, 1), zIndex, {
+    kind: 'connector',
+    connector: {
+      source: {
+        kind: 'element',
+        elementId: source.id,
+        ...(source.attach ? { attach: source.attach } : {}),
+      },
+      target: {
+        kind: 'element',
+        elementId: target.id,
+        ...(target.attach ? { attach: target.attach } : {}),
+      },
+      routing,
+    },
+  })
+}
+
+const SHAPES: Array<CanvasElement> = [
+  el('area', AREA, -10),
+  el('pool', POOL, 1),
+  el('memberB', MEMBER_B, 2),
+  el('memberC', MEMBER_C, 3),
+  el('calc', CALC, 4),
+  el('shopee', SHOPEE, 5),
+  el('coupang', COUPANG, 6),
+  el('step4', STEP_4, 7),
+]
+
+const BOARD = sceneFrom([
+  ...SHAPES,
+  conn('poolB', { id: 'pool' }, { id: 'memberB' }, 'elbow', 8),
+  conn('poolC', { id: 'pool' }, { id: 'memberC' }, 'elbow', 9),
+  conn(
+    'calcShopee',
+    { id: 'calc', attach: CALC_ATTACH },
+    { id: 'shopee', attach: SHOPEE_ATTACH },
+    'elbow',
+    10,
+  ),
+  conn('coupang4', { id: 'coupang' }, { id: 'step4' }, 'elbow', 11),
+])
+
+/** Every non-connector rect in `scene` except the ends and containers of an end. */
+function mustAvoid(scene: Scene, connector: CanvasElement): Array<WorldRect> {
+  const link = connector.connector!
+  const ids = [link.source, link.target].map((end) =>
+    end.kind === 'element' ? end.elementId : null,
+  )
+  const ends = ids
+    .map((id) => (id ? scene.byId.get(id) : undefined))
+    .filter((end): end is CanvasElement => end !== undefined)
+  return scene.elements
+    .filter((e) => !e.connector && !ids.includes(e.id))
+    .filter(
+      (e) =>
+        !ends.some(
+          (end) =>
+            e.x <= end.x &&
+            e.y <= end.y &&
+            e.x + e.width >= end.x + end.width &&
+            e.y + e.height >= end.y + end.height,
+        ),
+    )
+    .map((e) => r(e.x, e.y, e.width, e.height))
+}
+
+function endOf(
+  scene: Scene,
+  connector: CanvasElement,
+  which: 'source' | 'target',
+) {
+  const end = connector.connector![which]
+  if (end.kind !== 'element') return { point: end.point }
+  const element = scene.byId.get(end.elementId)!
+  return rectEnd(
+    r(element.x, element.y, element.width, element.height),
+    end.attach,
+  )
+}
+
+function violationsOf(scene: Scene, id: string): Array<string> {
+  const connector = scene.byId.get(id)!
+  return elbowViolations(
+    connectorPathOf(scene, connector),
+    endOf(scene, connector, 'source'),
+    endOf(scene, connector, 'target'),
+    mustAvoid(scene, connector),
+  )
+}
+
+describe('case 1 — 工作池 to the members, past the area that holds neither end', () => {
+  it('工作池 -> 會員B routes clean', () => {
+    expect(violationsOf(BOARD, 'poolB')).toEqual([])
+  })
+
+  it('工作池 -> 會員C routes clean', () => {
+    expect(violationsOf(BOARD, 'poolC')).toEqual([])
+  })
+
+  it('the route to 會員B stays out of the area', () => {
+    const path = connectorPathOf(BOARD, BOARD.byId.get('poolB')!)!
+    for (let k = 1; k < path.length; k += 1) {
+      const a = path[k - 1]
+      const b = path[k]
+      const insideArea =
+        Math.min(a.x, b.x) < AREA.x + AREA.width &&
+        Math.max(a.x, b.x) > AREA.x &&
+        Math.min(a.y, b.y) < AREA.y + AREA.height &&
+        Math.max(a.y, b.y) > AREA.y
+      expect(insideArea).toBe(false)
+    }
+  })
+})
+
+describe('case 2 — anchored ends that both face left', () => {
+  it('計算 -> 推送蝦皮店1 runs beside both boxes and enters from the left', () => {
+    expect(violationsOf(BOARD, 'calcShopee')).toEqual([])
+    expect(connectorPathOf(BOARD, BOARD.byId.get('calcShopee')!)).toEqual([
+      { x: 1980, y: CALC_Y },
+      { x: 1826, y: CALC_Y },
+      { x: 1826, y: SHOPEE_Y },
+      { x: 1850, y: SHOPEE_Y },
+    ])
+  })
+
+  const variants: Array<
+    [string, WorldRect, WorldRect, ConnectorAttach, ConnectorAttach]
+  > = [
+    [
+      'both RIGHT',
+      r(-2380, 910, 400, 70),
+      r(-2060, 1050, 210, 70),
+      { x: 1, y: CALC_ATTACH.y },
+      { x: 1, y: SHOPEE_ATTACH.y },
+    ],
+    [
+      'both UP',
+      r(910, 1980, 70, 400),
+      r(1050, 1850, 70, 210),
+      { x: CALC_ATTACH.y, y: 0 },
+      { x: SHOPEE_ATTACH.y, y: 0 },
+    ],
+    [
+      'both DOWN',
+      r(910, -2380, 70, 400),
+      r(1050, -2060, 70, 210),
+      { x: CALC_ATTACH.y, y: 1 },
+      { x: SHOPEE_ATTACH.y, y: 1 },
+    ],
+  ]
+  for (const [name, source, target, sourceAttach, targetAttach] of variants) {
+    it(`${name}: routes clean`, () => {
+      const s = rectEnd(source, sourceAttach)
+      const t = rectEnd(target, targetAttach)
+      expect(elbowViolations(connectorPath(s, t, 'elbow'), s, t, [])).toEqual(
+        [],
+      )
+    })
+  }
+
+  it('wraps round a target that sits right beside the source', () => {
+    const s = rectEnd(r(200, 0, 100, 100), SIDE.left)
+    const t = rectEnd(r(0, 0, 100, 100), SIDE.left)
+    expect(elbowViolations(connectorPath(s, t, 'elbow'), s, t, [])).toEqual([])
+  })
+})
+
+describe('case 3 — Coupang推送 -> 4. stays out of both boxes', () => {
+  it('routes clean', () => {
+    expect(violationsOf(BOARD, 'coupang4')).toEqual([])
+  })
+
+  it('takes the one-bend route from the bottom face into the right face', () => {
+    expect(connectorPathOf(BOARD, BOARD.byId.get('coupang4')!)).toEqual([
+      { x: 2435, y: 1120 },
+      { x: 2435, y: 1210 },
+      { x: 2380, y: 1210 },
+    ])
+  })
+})
+
+describe('the whole board and the area 「會員 A 的一輪」', () => {
+  it('every connector on the board routes clean', () => {
+    for (const element of BOARD.elements) {
+      if (!element.connector) continue
+      expect({
+        id: element.id,
+        problems: violationsOf(BOARD, element.id),
+      }).toEqual({
+        id: element.id,
+        problems: [],
+      })
+    }
+  })
+
+  it('every pair of shapes in the area routes clean, legacy and on every side', () => {
+    const inside = ['calc', 'shopee', 'coupang', 'step4']
+    const sides: Array<ConnectorAnchor | null> = [
+      null,
+      'top',
+      'right',
+      'bottom',
+      'left',
+    ]
+    let routed = 0
+    for (const sourceId of inside) {
+      for (const targetId of inside) {
+        if (sourceId === targetId) continue
+        for (const sourceSide of sides) {
+          for (const targetSide of sides) {
+            if ((sourceSide === null) !== (targetSide === null)) continue
+            const scene = sceneFrom([
+              ...SHAPES,
+              conn(
+                'line',
+                {
+                  id: sourceId,
+                  ...(sourceSide ? { attach: SIDE[sourceSide] } : {}),
+                },
+                {
+                  id: targetId,
+                  ...(targetSide ? { attach: SIDE[targetSide] } : {}),
+                },
+                'elbow',
+                20,
+              ),
+            ])
+            const label = `${sourceId}.${sourceSide ?? 'legacy'} -> ${targetId}.${targetSide ?? 'legacy'}`
+            expect({ label, problems: violationsOf(scene, 'line') }).toEqual({
+              label,
+              problems: [],
+            })
+            routed += 1
+          }
+        }
+      }
+    }
+    expect(routed).toBe(12 * 17)
+  })
+})
+
+describe('other layouts', () => {
+  const layouts: Array<[string, EndpointGeometry, EndpointGeometry]> = [
+    [
+      'opposite-facing ends with a gap between them',
+      rectEnd(r(200, 0, 100, 100), SIDE.right),
+      rectEnd(r(0, 200, 100, 100), SIDE.left),
+    ],
+    [
+      'opposite-facing ends level with each other',
+      rectEnd(r(200, 0, 100, 100), SIDE.right),
+      rectEnd(r(0, 50, 100, 100), SIDE.left),
+    ],
+    [
+      'perpendicular ends with the target behind the source',
+      rectEnd(r(200, 0, 100, 100), SIDE.right),
+      rectEnd(r(0, 200, 100, 100), SIDE.top),
+    ],
+    [
+      'perpendicular ends with the target level with the source',
+      rectEnd(r(200, 0, 100, 100), SIDE.right),
+      rectEnd(r(0, 60, 100, 100), SIDE.top),
+    ],
+  ]
+  for (const [name, source, target] of layouts) {
+    it(`${name}: routes clean`, () => {
+      expect(
+        elbowViolations(
+          connectorPath(source, target, 'elbow'),
+          source,
+          target,
+          [],
+        ),
+      ).toEqual([])
+    })
+  }
+
+  it('goes round an obstacle between the ends', () => {
+    const s = rectEnd(r(0, 0, 100, 100), SIDE.right)
+    const t = rectEnd(r(400, 0, 100, 100), SIDE.left)
+    const wall = r(200, -100, 100, 300)
+    expect(
+      elbowViolations(connectorPath(s, t, 'elbow', undefined, [wall]), s, t, [
+        wall,
+      ]),
+    ).toEqual([])
+  })
+
+  it('reaches a free end without a face', () => {
+    const s = rectEnd(r(0, 0, 100, 100), SIDE.bottom)
+    const t: EndpointGeometry = { point: { x: 400, y: -200 } }
+    const wall = r(150, -300, 60, 400)
+    expect(
+      elbowViolations(connectorPath(s, t, 'elbow', undefined, [wall]), s, t, [
+        wall,
+      ]),
+    ).toEqual([])
+  })
+
+  it('gives the same path for the same input', () => {
+    const s = rectEnd(POOL)
+    const t = rectEnd(MEMBER_C)
+    const first = connectorPath(s, t, 'elbow', undefined, [AREA, MEMBER_B])
+    const second = connectorPath(
+      s,
+      t,
+      'elbow',
+      undefined,
+      [MEMBER_B, AREA].reverse(),
+    )
+    expect(second).toEqual(first)
+  })
+})
+
+describe('when no route exists', () => {
+  it('falls back to the plain elbow for an end buried inside another shape', () => {
+    const s = rectEnd(r(0, 0, 100, 100))
+    const t = rectEnd(r(400, 0, 100, 100))
+    const lid = r(350, -50, 200, 200)
+    expect(routeElbow(s, t, [lid])).toBeNull()
+    // The plain elbow between two level boxes is the straight gap segment.
+    expect(connectorPath(s, t, 'elbow', undefined, [lid])).toEqual([
+      { x: 100, y: 50 },
+      { x: 400, y: 50 },
+    ])
+  })
+
+  it('falls back to the plain elbow for overlapping ends', () => {
+    const s = rectEnd(r(0, 0, 100, 100), SIDE.right)
+    const t = rectEnd(r(40, 40, 100, 100), SIDE.left)
+    expect(() => connectorPath(s, t, 'elbow')).not.toThrow()
+    expect(routeElbow(s, t, [])).toBeNull()
+  })
+})
+
+describe('elbowObstacles', () => {
+  it('leaves out the ends, connectors and the area that holds both ends', () => {
+    const connector = BOARD.byId.get('calcShopee')!
+    const obstacles = elbowObstacles(
+      BOARD,
+      connector.connector!,
+      endOf(BOARD, connector, 'source'),
+      endOf(BOARD, connector, 'target'),
+    ).map((o) => r(o.x, o.y, o.width, o.height))
+    expect(obstacles).not.toContainEqual(AREA)
+    expect(obstacles).not.toContainEqual(CALC)
+    expect(obstacles).not.toContainEqual(SHOPEE)
+    expect(obstacles).toContainEqual(STEP_4)
+  })
+
+  it('keeps the area when it holds neither end', () => {
+    const connector = BOARD.byId.get('poolB')!
+    const obstacles = elbowObstacles(
+      BOARD,
+      connector.connector!,
+      endOf(BOARD, connector, 'source'),
+      endOf(BOARD, connector, 'target'),
+    ).map((o) => r(o.x, o.y, o.width, o.height))
+    expect(obstacles).toContainEqual(AREA)
+  })
+
+  it('leaves straight and curved connectors as connectorPath draws them', () => {
+    for (const routing of ['straight', 'curved'] as const) {
+      const scene = sceneFrom([
+        ...SHAPES,
+        conn('line', { id: 'pool' }, { id: 'memberB' }, routing, 20),
+      ])
+      expect(connectorPathOf(scene, scene.byId.get('line')!)).toEqual(
+        connectorPath(rectEnd(POOL), rectEnd(MEMBER_B), routing),
+      )
+    }
+  })
+})
