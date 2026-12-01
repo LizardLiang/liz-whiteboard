@@ -5,8 +5,16 @@
 // port and stub lines, the midpoints between neighbouring lines and the search
 // region's bounds. It runs A* over (grid node, travel direction) states. The
 // cost of a route is its length plus `bendCost` for every 90-degree turn, so
-// among routes of equal length the one with fewer bends wins. Ties are broken
-// by insertion order, so the same input always gives the same route.
+// among routes of equal length the one with fewer bends wins. Each interior
+// segment (one that starts and ends at a turn) shorter than `minSegment` adds
+// `shortSegmentCost`, so a route with a small sideways step loses to every
+// route without one that costs less than `shortSegmentCost` more. Ties are
+// broken by insertion order, so the same input always gives the same route.
+//
+// To know the length of each interior segment, a turn is one move that runs
+// the whole new segment: from the turn node to every grid node along the new
+// direction, up to and including the first node at least `minSegment` away.
+// Going straight on from there is a one-node move with no extra cost.
 //
 // Every route starts at a source port, runs its stub straight out of the face,
 // travels on the grid, and ends with the target port's stub straight into the
@@ -51,6 +59,13 @@ export interface RouteRequest {
   region: RouteBox
   /** Cost of one 90-degree turn, in world units of length. */
   bendCost: number
+  /** Interior segments shorter than this pay `shortSegmentCost`. */
+  minSegment: number
+  /**
+   * Extra cost of one interior segment shorter than `minSegment`, in world
+   * units of length. Infinity forbids such segments.
+   */
+  shortSegmentCost: number
 }
 
 /**
@@ -258,7 +273,7 @@ function stubClear(port: RoutePort, boxes: ReadonlyArray<RouteBox>): boolean {
  * grid stays above `MAX_GRID_NODES` without its midpoint lines.
  */
 export function routeOrthogonal(request: RouteRequest): Array<Point> | null {
-  const { region, bendCost } = request
+  const { region, bendCost, minSegment, shortSegmentCost } = request
   const boxes = request.boxes.filter(
     (box) =>
       box.x0 < region.x1 &&
@@ -370,6 +385,13 @@ export function routeOrthogonal(request: RouteRequest): Array<Point> | null {
   const parent = new Int32Array(states).fill(-1)
   const startPort = new Map<number, RoutePort>()
   const heap = new StateHeap()
+  /** Record a cheaper way to reach `to` from `from`, and queue it. */
+  const relax = (from: number, to: number, toCost: number): void => {
+    if (toCost >= cost[to]) return
+    cost[to] = toCost
+    parent[to] = from
+    heap.push(toCost + heuristic(to >> 2), to)
+  }
   for (const port of sources) {
     const node = nodeOf(port.stub)
     if (node < 0 || nodeBlocked[node]) continue
@@ -388,6 +410,9 @@ export function routeOrthogonal(request: RouteRequest): Array<Point> | null {
 
   let bestCost = Infinity
   let bestState = -1
+  // The node a turn move landed on when that move itself reached the target,
+  // or -1 when the route ends at `bestState`'s own node.
+  let bestLanding = -1
   let bestTarget: RoutePort | null = null
   while (heap.size > 0) {
     if (heap.peekCost() >= bestCost) break
@@ -406,6 +431,7 @@ export function routeOrthogonal(request: RouteRequest): Array<Point> | null {
         if (total < bestCost) {
           bestCost = total
           bestState = state
+          bestLanding = -1
           bestTarget = goal.port
         }
       }
@@ -414,30 +440,66 @@ export function routeOrthogonal(request: RouteRequest): Array<Point> | null {
     const j = (node - i) / nx
     for (let turn = 0; turn < 4; turn += 1) {
       if (turn === (direction + 2) % 4) continue
-      const ni = i + DX[turn]
-      const nj = j + DY[turn]
-      if (ni < 0 || nj < 0 || ni >= nx || nj >= ny) continue
-      const next = nj * nx + ni
-      if (nodeBlocked[next]) continue
-      if (turn === 0 && hBlocked[node]) continue
-      if (turn === 2 && hBlocked[next]) continue
-      if (turn === 1 && vBlocked[node]) continue
-      if (turn === 3 && vBlocked[next]) continue
-      const step =
-        turn === 0 || turn === 2
-          ? Math.abs(xs[ni] - xs[i])
-          : Math.abs(ys[nj] - ys[j])
-      const nextCost = g + step + (turn === direction ? 0 : bendCost)
-      const nextState = next * 4 + turn
-      if (nextCost >= cost[nextState]) continue
-      cost[nextState] = nextCost
-      parent[nextState] = state
-      heap.push(nextCost + heuristic(next), nextState)
+      const horizontal = turn === 0 || turn === 2
+      let ci = i
+      let cj = j
+      let length = 0
+      for (;;) {
+        const ni = ci + DX[turn]
+        const nj = cj + DY[turn]
+        if (ni < 0 || nj < 0 || ni >= nx || nj >= ny) break
+        const from = cj * nx + ci
+        const next = nj * nx + ni
+        if (nodeBlocked[next]) break
+        if (turn === 0 && hBlocked[from]) break
+        if (turn === 2 && hBlocked[next]) break
+        if (turn === 1 && vBlocked[from]) break
+        if (turn === 3 && vBlocked[next]) break
+        length += horizontal
+          ? Math.abs(xs[ni] - xs[ci])
+          : Math.abs(ys[nj] - ys[cj])
+        ci = ni
+        cj = nj
+        if (turn === direction) {
+          // Straight on: one node, no turn, no segment ends here.
+          relax(state, next * 4 + turn, g + length)
+          break
+        }
+        const short = length < minSegment
+        if (short) {
+          // A target reached straight along this new segment makes it the
+          // last segment, which no turn ends: no short-segment cost.
+          const landed = goals.get(next)
+          if (landed) {
+            for (const goal of landed) {
+              if (goal.arrive >= 0 && goal.arrive !== turn) continue
+              const total = g + bendCost + length + goal.extra
+              if (total < bestCost) {
+                bestCost = total
+                bestState = state
+                bestLanding = next
+                bestTarget = goal.port
+              }
+            }
+          }
+        }
+        if (!short || shortSegmentCost < Infinity) {
+          relax(
+            state,
+            next * 4 + turn,
+            g + bendCost + length + (short ? shortSegmentCost : 0),
+          )
+        }
+        if (!short) break
+      }
     }
   }
   if (bestState < 0 || !bestTarget) return null
 
   const trail: Array<Point> = []
+  if (bestLanding >= 0) {
+    trail.push({ x: xs[bestLanding % nx], y: ys[Math.floor(bestLanding / nx)] })
+  }
   let state = bestState
   while (state >= 0) {
     const node = state >> 2

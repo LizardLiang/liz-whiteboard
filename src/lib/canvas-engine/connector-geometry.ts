@@ -619,11 +619,25 @@ export const ELBOW_CLEARANCE = ANCHOR_STUB / 2
 /** What one 90-degree turn costs an elbow route, in world units of length. */
 export const ELBOW_BEND_COST = 40
 
+/**
+ * The shortest interior segment, in world units, an elbow route takes without
+ * an extra cost: `ANCHOR_STUB`, the length of a stub.
+ */
+export const ELBOW_MIN_SEGMENT = ANCHOR_STUB
+
+/**
+ * What one interior segment shorter than `ELBOW_MIN_SEGMENT` adds to the cost
+ * of an elbow route, in world units of length: ten bends. A route with a
+ * short sideways step wins only when every route without one costs more than
+ * this much extra length and bends.
+ */
+export const ELBOW_SHORT_SEGMENT_COST = 400
+
 /** How far the first search region reaches past the two ends, in world units. */
-const ELBOW_REGION_MARGIN = 120
+export const ELBOW_REGION_MARGIN = 120
 
 /** How far the search region reaches on the second try, in world units. */
-const ELBOW_REGION_WIDENED = 600
+export const ELBOW_REGION_WIDENED = 600
 
 /** Routes already found, by `routeKey`. */
 const routeCache = new Map<string, Array<Point> | null>()
@@ -838,11 +852,19 @@ function routeKey(
   return key
 }
 
-function searchElbow(
+/**
+ * One uncached router search between the two ends, in the box round both ends
+ * grown by `margin`. `routeElbow` calls it with `ELBOW_REGION_MARGIN`, then
+ * with `ELBOW_REGION_WIDENED` when that finds nothing. `shortSegmentCost` is
+ * the extra cost of an interior segment shorter than `ELBOW_MIN_SEGMENT`;
+ * Infinity forbids such segments.
+ */
+export function searchElbow(
   source: EndpointGeometry,
   target: EndpointGeometry,
   obstacles: ReadonlyArray<WorldRect>,
   margin: number,
+  shortSegmentCost: number = ELBOW_SHORT_SEGMENT_COST,
 ): Array<Point> | null {
   const boxes: Array<RouteBox> = obstacles.map((rect) =>
     padded(rect, ELBOW_CLEARANCE),
@@ -859,6 +881,8 @@ function searchElbow(
     boxes,
     region: regionAround(source, target, margin),
     bendCost: ELBOW_BEND_COST,
+    minSegment: ELBOW_MIN_SEGMENT,
+    shortSegmentCost,
   })
   return route && route.length >= 2 ? route : null
 }

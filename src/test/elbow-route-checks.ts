@@ -9,6 +9,10 @@
 //   - cross no padded obstacle, and no padded end box except its own end's
 //     box on the first or last segment;
 //   - end with a segment at least as long as the arrowhead.
+//
+// `elbowShortJogs` checks one more rule separately, because some tight
+// layouts have no route without it: no short S-step, that is, no interior
+// segment shorter than the minimum whose two neighbours run the same way.
 import type { EndpointGeometry } from '@/lib/canvas-engine/connector-geometry'
 import type { RouteBox } from '@/lib/canvas-engine/elbow-router'
 import type { WorldRect } from '@/lib/canvas-engine/hit-test'
@@ -158,6 +162,31 @@ export function elbowViolations(
     Math.abs(tail.x - beforeTail.x) + Math.abs(tail.y - beforeTail.y)
   if (tailLength < CONNECTOR_ARROW_SIZE) {
     problems.push(`last segment ${tailLength} is shorter than the arrowhead`)
+  }
+  return problems
+}
+
+/**
+ * Every short S-step in `path`, as readable strings; empty when it has none.
+ * A short S-step is an interior segment (neither the first nor the last)
+ * shorter than `minimum` whose two neighbouring segments run the same way.
+ */
+export function elbowShortJogs(
+  path: Array<Point> | null,
+  minimum: number,
+): Array<string> {
+  if (!path) return []
+  const problems: Array<string> = []
+  for (let k = 1; k + 2 < path.length; k += 1) {
+    const a = path[k]
+    const b = path[k + 1]
+    const length = Math.abs(b.x - a.x) + Math.abs(b.y - a.y)
+    if (length >= minimum) continue
+    const before = unit(path[k - 1], a)
+    const after = unit(b, path[k + 2])
+    if (before.x === after.x && before.y === after.y) {
+      problems.push(`segment ${k} is a ${length.toFixed(2)} jog`)
+    }
   }
   return problems
 }

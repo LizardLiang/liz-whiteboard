@@ -8,8 +8,22 @@
 // does. Whenever the router finds a route, `elbowViolations` must report
 // nothing for it. A failure prints the seed and the layout, ready to paste in
 // as a fixture.
+//
+// The second test checks short S-steps (`elbowShortJogs`). For each layout it
+// runs the router again in the region `routeElbow` used, with every interior
+// segment shorter than `ELBOW_MIN_SEGMENT` forbidden. That search covers the
+// whole grid, so when it finds nothing, no route on the grid avoids a short
+// segment. When it finds a route, the route `routeElbow` returns must have no
+// short S-step.
 import { describe, expect, it } from 'vitest'
-import { rectContainsRect, routeElbow } from './connector-geometry'
+import {
+  ELBOW_MIN_SEGMENT,
+  ELBOW_REGION_MARGIN,
+  ELBOW_REGION_WIDENED,
+  rectContainsRect,
+  routeElbow,
+  searchElbow,
+} from './connector-geometry'
 import { connectorPathOf, elbowObstacles, endpointGeometry } from './hit-test'
 import { DEFAULT_ELEMENT_STYLE, sceneFrom } from './scene'
 import type { WorldRect } from './hit-test'
@@ -19,7 +33,7 @@ import type {
   ConnectorAttach,
   ConnectorEndpoint,
 } from './scene'
-import { elbowViolations } from '@/test/elbow-route-checks'
+import { elbowShortJogs, elbowViolations } from '@/test/elbow-route-checks'
 
 const LAYOUTS = 2400
 const SEED = 20261201
@@ -84,6 +98,21 @@ function randomAttach(rand: ReturnType<typeof generator>): ConnectorAttach {
     default:
       return { x: 0, y: along }
   }
+}
+
+function describeLayout(elements: Array<CanvasElement>): string {
+  return JSON.stringify(
+    elements.map((e) => ({
+      id: e.id,
+      kind: e.kind,
+      x: e.x,
+      y: e.y,
+      width: e.width,
+      height: e.height,
+      cornerRadius: e.style.cornerRadius,
+      connector: e.connector,
+    })),
+  )
 }
 
 function layout(seed: number): Array<CanvasElement> {
@@ -194,18 +223,7 @@ describe('elbow routing invariant', () => {
       ]
       if (problems.length > 0 && failures.length < 5) {
         failures.push(
-          `seed ${seed}: ${problems.join('; ')}\npath ${JSON.stringify(path)}\nlayout ${JSON.stringify(
-            elements.map((e) => ({
-              id: e.id,
-              kind: e.kind,
-              x: e.x,
-              y: e.y,
-              width: e.width,
-              height: e.height,
-              cornerRadius: e.style.cornerRadius,
-              connector: e.connector,
-            })),
-          )}`,
+          `seed ${seed}: ${problems.join('; ')}\npath ${JSON.stringify(path)}\nlayout ${describeLayout(elements)}`,
         )
       }
     }
@@ -215,5 +233,53 @@ describe('elbow routing invariant', () => {
     expect(failures).toEqual([])
     // Most random layouts must have a route, or the check above proves little.
     expect(routed).toBeGreaterThan(LAYOUTS * 0.6)
+  })
+
+  it(`has no short S-step where a route without one exists (${LAYOUTS} layouts)`, () => {
+    let routed = 0
+    let cleanPossible = 0
+    let unavoidable = 0
+    let failed = 0
+    const failures: Array<string> = []
+    for (let n = 0; n < LAYOUTS; n += 1) {
+      const seed = SEED + n
+      const elements = layout(seed)
+      const scene = sceneFrom(elements)
+      const link = scene.byId.get('line')!.connector!
+      const source = endpointGeometry(scene, link.source)!
+      const target = endpointGeometry(scene, link.target)!
+      const obstacles = elbowObstacles(scene, link, source, target)
+      const route = routeElbow(source, target, obstacles)
+      if (!route) continue
+      routed += 1
+      const jogs = elbowShortJogs(route, ELBOW_MIN_SEGMENT)
+      // routeElbow keeps the narrow region's route whenever that region has one.
+      const margin = searchElbow(source, target, obstacles, ELBOW_REGION_MARGIN)
+        ? ELBOW_REGION_MARGIN
+        : ELBOW_REGION_WIDENED
+      const clean = searchElbow(source, target, obstacles, margin, Infinity)
+      if (!clean) {
+        if (jogs.length > 0) unavoidable += 1
+        continue
+      }
+      cleanPossible += 1
+      const problems = [
+        ...jogs,
+        ...elbowShortJogs(clean, ELBOW_MIN_SEGMENT).map(
+          (jog) => `the search without short segments returned ${jog}`,
+        ),
+      ]
+      if (problems.length === 0) continue
+      failed += 1
+      if (failures.length < 5) {
+        failures.push(
+          `seed ${seed}: ${problems.join('; ')}\npath ${JSON.stringify(route)}\nwithout a short segment ${JSON.stringify(clean)}\nlayout ${describeLayout(elements)}`,
+        )
+      }
+    }
+    console.info(
+      `elbow short S-steps: ${routed} routed, ${cleanPossible} could avoid every short segment, ${failed} of those have an S-step, ${unavoidable} have an S-step no grid route avoids`,
+    )
+    expect(failures).toEqual([])
   })
 })
