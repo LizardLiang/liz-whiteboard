@@ -17,12 +17,8 @@ import type { Dispatch, SetStateAction } from 'react'
 import type { CanvasEditCallbacks, MembershipUpdate } from './use-canvas-input'
 import type { CanvasElement, Scene } from '@/lib/canvas-engine/scene'
 import type { CanvasTable, TableOp } from '@/lib/canvas-engine/table'
-import { fitGroups } from '@/lib/canvas-engine/group-fit'
-import {
-  groupOwning,
-  sceneFrom,
-  updateElement,
-} from '@/lib/canvas-engine/scene'
+import { ancestorsOf, fitGroups } from '@/lib/canvas-engine/group-fit'
+import { sceneFrom, updateElement } from '@/lib/canvas-engine/scene'
 import {
   applyTableOp as applyTableOpLocally,
   tableOpShift,
@@ -38,20 +34,6 @@ function withElements(
   const next = scene.elements.map((element) => byId.get(element.id) ?? element)
   const replaced = next.some((element, i) => element !== scene.elements[i])
   return replaced ? sceneFrom(next) : scene
-}
-
-/** How many groups contain `id`. Stops on a membership cycle. */
-function nestingDepth(scene: Scene, id: string): number {
-  const seen = new Set<string>([id])
-  let depth = 0
-  let cursor = id
-  for (;;) {
-    const owner = groupOwning(scene, cursor)
-    if (!owner || seen.has(owner.id)) return depth
-    seen.add(owner.id)
-    depth += 1
-    cursor = owner.id
-  }
 }
 
 /** Write each grown frame into the live scene. */
@@ -118,7 +100,10 @@ export function fitUpdate(
   const isGroup = (element: CanvasElement) => element.group !== undefined
   const groups = all
     .filter(isGroup)
-    .sort((a, b) => nestingDepth(edited, a.id) - nestingDepth(edited, b.id))
+    .sort(
+      (a, b) =>
+        ancestorsOf(edited, a.id).length - ancestorsOf(edited, b.id).length,
+    )
   const rest = all.filter((element) => !isGroup(element))
   return {
     elements: [...groups, ...rest],
