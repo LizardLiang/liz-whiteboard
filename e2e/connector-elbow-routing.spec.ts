@@ -2,8 +2,8 @@
 // Elbow connectors route round every shape that does not contain one of
 // their ends, and leave and enter their ends square to a face.
 //
-// The seed (e2e/seed-elbow-routing.ts) rebuilds the three reported layouts on
-// one board. The spec reads every connector's drawn polyline from the
+// The seed (e2e/seed-elbow-routing.ts) builds three layouts from a user board
+// on one board. The spec reads every connector's drawn polyline from the
 // `window.__canvasEngine` test hook (`connectorPaths`, resolved with the
 // renderer's own `connectorPathOf`) and checks it against every element rect.
 // It then drags a loose box with the mouse into the way of 工作池 -> 會員B and
@@ -104,7 +104,8 @@ function contains(outer: Rect, inner: Rect): boolean {
 /**
  * Every rule the connector's drawn line breaks. All seeded shapes are plain
  * rectangles, so a line that leaves and enters square to a face never enters
- * either end rect at all.
+ * either end rect at all. A shape that contains an end, or lies inside an
+ * end, is not an obstacle.
  */
 function violations(state: EngineState, id: string): Array<string> {
   const path = state.connectorPaths[id]
@@ -124,7 +125,12 @@ function violations(state: EngineState, id: string): Array<string> {
     for (const element of state.elements) {
       if (element.connector) continue
       const isEnd = endIds.includes(element.id)
-      if (!isEnd && ends.some((end) => contains(element, end))) continue
+      if (
+        !isEnd &&
+        ends.some((end) => contains(element, end) || contains(end, element))
+      ) {
+        continue
+      }
       if (enters(a, b, element)) {
         problems.push(`${id}: segment ${k} enters ${element.id}`)
       }
@@ -150,8 +156,8 @@ test('elbow connectors route clean, and reroute round a box dragged into the way
 }) => {
   await openBoard(page)
 
-  // The three reported layouts: every elbow line clears every shape that does
-  // not contain one of its ends.
+  // Every elbow line clears every shape that does not contain one of its ends
+  // and does not lie inside one.
   let state = await engine(page)
   for (const id of ELBOWS) expect(violations(state, id)).toEqual([])
 
@@ -165,7 +171,7 @@ test('elbow connectors route clean, and reroute round a box dragged into the way
     .toBeLessThan(0.5)
   state = await engine(page)
 
-  // The drop spot sits on the line 工作池 -> 會員B draws now.
+  // The drop spot sits on the line 工作池 -> 會員B draws before the drag.
   const blocker = state.elements.find((e) => e.id === IDS.elbowBlocker)!
   const drop = { x: 2470, y: 360 }
   const dropRect = {

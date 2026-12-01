@@ -3,7 +3,7 @@
 // bun:sqlite): `bun run e2e/seed-elbow-routing.ts`. Idempotent: wipes and
 // recreates a dedicated project (IDS.elbowProject) with one canvas board.
 //
-// The board holds the stored geometry of the three reported elbow faults:
+// The board holds stored geometry from a user board, in three layouts:
 //   1. 工作池 -> 會員B and 工作池 -> 會員C, legacy ends, with the area
 //      rectangle (zIndex -10) holding neither end;
 //   2. 計算 -> 推送蝦皮店1, both ends anchored on their left faces;
