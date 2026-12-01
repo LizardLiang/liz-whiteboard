@@ -7,10 +7,17 @@
 //   - warm (nothing moved, same scene): the router runs 0 times;
 //   - drag (one shape moved): the router runs only for connectors whose
 //     widened search region meets the moved shape, before or after the move;
-//   - an unreachable target: the whole plan stays within the search budget.
+//   - an unreachable target: the clean searches stop before A* (the target
+//     is unreachable), and the whole plan, soft search included, takes no
+//     more states than one search's budget. The budget itself applies to
+//     each `routeOrthogonal` call; a plan runs at most four.
 // Wall times are printed for information only.
 import { describe, expect, it } from 'vitest'
-import { elbowSearchRegion, planElbow } from './connector-geometry'
+import {
+  ELBOW_CLEARANCE,
+  elbowSearchRegion,
+  planElbow,
+} from './connector-geometry'
 import {
   ROUTE_EXPANSION_BUDGET,
   resetRouteWork,
@@ -98,12 +105,14 @@ function frame(scene: Scene): { ms: number; routed: Set<string> } {
   return { ms: performance.now() - start, routed }
 }
 
+/** Does `b`, grown by the route clearance as an obstacle is, meet `a`? */
 function meets(a: WorldRect, b: WorldRect): boolean {
+  const c = ELBOW_CLEARANCE
   return (
-    a.x < b.x + b.width &&
-    a.x + a.width > b.x &&
-    a.y < b.y + b.height &&
-    a.y + a.height > b.y
+    a.x < b.x + b.width + c &&
+    a.x + a.width > b.x - c &&
+    a.y < b.y + b.height + c &&
+    a.y + a.height > b.y - c
   )
 }
 

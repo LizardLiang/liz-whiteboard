@@ -641,8 +641,9 @@ export const ELBOW_REGION_WIDENED = 600
 
 /**
  * What a route pays, in world units of length, for each shape it enters when
- * no route avoids every shape. Larger than any detour on a board, so a route
- * that crosses one shape fewer always wins.
+ * no route avoids every shape. A route that crosses one shape fewer wins
+ * unless its extra length and bends cost more than this, which needs a detour
+ * longer than 5000 world units.
  */
 export const ELBOW_SOFT_COST = 5000
 
@@ -765,7 +766,9 @@ export type ElbowCause = 'ends-overlap' | Exclude<RouteCause, 'found'>
  *   - plain: the plain elbow (`elbowPath`), which ignores every obstacle:
  *     for overlapping ends, and when the crossing search fails too.
  * `cause` is null for a clean route. For a crossing route it is why the clean
- * search failed; for a plain one, why the crossing search failed.
+ * search failed. For a plain route it is 'ends-overlap' when the end rects
+ * overlap (no search runs), else why the crossing search failed.
+ * The path is frozen: the route cache and the scene memo share it.
  */
 export interface ElbowPlan {
   path: ReadonlyArray<Point> | null
@@ -808,7 +811,7 @@ export function planElbow(
       a.y + a.height > b.y
     if (overlap) {
       return {
-        path: elbowPath(source, target),
+        path: plainPath(source, target),
         kind: 'plain',
         cause: 'ends-overlap',
       }
@@ -840,7 +843,20 @@ export function planElbow(
   if (soft.status === 'route') {
     return { path: soft.path, kind: 'crossing', cause }
   }
-  return { path: elbowPath(source, target), kind: 'plain', cause: soft.cause }
+  return { path: plainPath(source, target), kind: 'plain', cause: soft.cause }
+}
+
+/**
+ * The plain elbow as a frozen path of new points. `elbowPath` can return the
+ * free end's own point object, which belongs to the scene and must not be
+ * frozen.
+ */
+function plainPath(
+  source: EndpointGeometry,
+  target: EndpointGeometry,
+): ReadonlyArray<Point> | null {
+  const path = elbowPath(source, target)
+  return path ? frozen(path.map((point) => ({ x: point.x, y: point.y }))) : null
 }
 
 /**
@@ -1087,8 +1103,9 @@ function cachedSearch(
 
 /**
  * One uncached router search between the two ends, in the box round both ends
- * grown by `margin`. `planElbow` runs it with `ELBOW_REGION_MARGIN`, then
- * with `ELBOW_REGION_WIDENED` when that finds nothing. `shortSegmentCost` is
+ * grown by `margin`, in which every obstacle blocks. The same search
+ * `planElbow` runs (through its cache) for its clean stages, given here for
+ * tests that compare against other settings. `shortSegmentCost` is
  * the extra cost of an interior segment shorter than `ELBOW_MIN_SEGMENT`;
  * Infinity forbids such segments.
  */

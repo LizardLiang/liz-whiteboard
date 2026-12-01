@@ -470,6 +470,30 @@ describe('when no clean route exists', () => {
     }
   })
 
+  it('leaves the scene free point unfrozen when it draws the plain elbow', () => {
+    // A free target inside the source rect: every stub is blocked, so the
+    // line is the plain elbow, which starts or ends on the free point.
+    const scene = sceneFrom([
+      el('box', r(0, 0, 100, 100), 0),
+      el('line', r(0, 0, 1, 1), 1, {
+        kind: 'connector',
+        connector: {
+          source: { kind: 'element', elementId: 'box' },
+          target: { kind: 'point', point: { x: 50, y: 60 } },
+          routing: 'elbow',
+        },
+      }),
+    ])
+    const line = scene.byId.get('line')!
+    const path = connectorPathOf(scene, line)
+    expect(path).not.toBeNull()
+    expect(Object.isFrozen(path)).toBe(true)
+    const link = line.connector!
+    expect(
+      link.target.kind === 'point' && Object.isFrozen(link.target.point),
+    ).toBe(false)
+  })
+
   it('falls back to the plain elbow for overlapping ends', () => {
     const s = rectEnd(r(0, 0, 100, 100), SIDE.right)
     const t = rectEnd(r(40, 40, 100, 100), SIDE.left)

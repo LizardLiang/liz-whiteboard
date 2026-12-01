@@ -435,10 +435,6 @@ function elbowPathOf(
     path = memo.path
   } else {
     path = connectorPath(source, target, 'elbow', link.curvature, obstacles)
-    if (path && !Object.isFrozen(path)) {
-      for (const point of path) Object.freeze(point)
-      Object.freeze(path)
-    }
     elbowMemo.set(element, { ends, obstacles, path })
   }
   paths.set(element, path)

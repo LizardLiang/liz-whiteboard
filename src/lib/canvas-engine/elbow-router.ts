@@ -337,14 +337,19 @@ const scratch = {
   heap: new StateHeap(),
 }
 
+/**
+ * `array` when it holds `length` items, else a new one. A new array doubles
+ * the old size to save later growth, but never past the size the largest
+ * grid needs: `MAX_GRID_NODES` per node, four per node for states.
+ */
 function ensure<T extends { length: number }>(
   array: T,
   length: number,
   make: (length: number) => T,
 ): T {
-  return array.length >= length
-    ? array
-    : make(Math.max(length, array.length * 2))
+  if (array.length >= length) return array
+  const limit = length > MAX_GRID_NODES ? 4 * MAX_GRID_NODES : MAX_GRID_NODES
+  return make(Math.max(length, Math.min(array.length * 2, limit)))
 }
 
 /** A sparse grid: node (i, j) is index j * nx + i, at (xs[i], ys[j]). */
