@@ -308,8 +308,9 @@ element({
 // ── grouping board (canvas-element-grouping tactical plan, Wave 8) ─────────
 //
 // `canvasGroupRectA`/`canvasGroupRectB` side by side, bound into
-// `canvasGroup` — the frame is the members' own tight union (A8), stored
-// explicitly rather than derived, and its zIndex sits ONE BELOW its lowest
+// `canvasGroup` — the frame is the members' union plus the 24px fit padding
+// (group-fit.ts), so loading the board refits nothing, and its zIndex sits
+// ONE BELOW its lowest
 // member's (mirrors `groupSelection`'s own invariant, so hit-testing a
 // member does not get shadowed by the group's own frame).
 element({
@@ -338,10 +339,10 @@ element({
   id: IDS.canvasGroup,
   boardId: IDS.canvasGroupBoard,
   kind: 'group',
-  x: 300,
-  y: 300,
-  w: 400,
-  h: 100,
+  x: 276,
+  y: 276,
+  w: 448,
+  h: 148,
   text: null,
   zIndex: 0,
   childIds: [IDS.canvasGroupRectA, IDS.canvasGroupRectB],
@@ -393,10 +394,9 @@ element({
 
 // A TWO-LEVEL nested group — `canvasGroupOuter` -> `canvasGroupInner` ->
 // {canvasGroupInnerA, canvasGroupInnerB} — the one fixture the "ungroup
-// dissolves exactly one level" test needs. `canvasGroupOuter`'s frame is the
-// SAME rect as `canvasGroupInner`'s (a group containing only one group has
-// no wider bounds to unify) — realistic, since `boundsOfMany` on a
-// single-group selection always produces exactly this.
+// dissolves exactly one level" test needs. Each frame is its content plus
+// the 24px fit padding: `canvasGroupInner` around its two rects,
+// `canvasGroupOuter` around `canvasGroupInner`'s frame.
 element({
   id: IDS.canvasGroupInnerA,
   boardId: IDS.canvasGroupBoard,
@@ -423,10 +423,10 @@ element({
   id: IDS.canvasGroupInner,
   boardId: IDS.canvasGroupBoard,
   kind: 'group',
-  x: 300,
-  y: 700,
-  w: 320,
-  h: 80,
+  x: 276,
+  y: 676,
+  w: 368,
+  h: 128,
   text: null,
   zIndex: 7,
   childIds: [IDS.canvasGroupInnerA, IDS.canvasGroupInnerB],
@@ -435,10 +435,10 @@ element({
   id: IDS.canvasGroupOuter,
   boardId: IDS.canvasGroupBoard,
   kind: 'group',
-  x: 300,
-  y: 700,
-  w: 320,
-  h: 80,
+  x: 252,
+  y: 652,
+  w: 416,
+  h: 176,
   text: null,
   zIndex: 6,
   childIds: [IDS.canvasGroupInner],
