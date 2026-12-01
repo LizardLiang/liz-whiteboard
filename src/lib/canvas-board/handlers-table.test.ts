@@ -3,8 +3,9 @@
 // edits on one table. The data layer is a small in-memory store so the
 // read-apply-write sequence runs for real.
 
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { registerCanvasElementHandlers } from './handlers'
+import { GROUP_REFIT_SETTLE_MS } from './group-refit'
 import type { CanvasAckResult, CanvasSocket } from './handlers'
 import type * as CanvasElementModule from '@/data/canvas-element'
 import type { CanvasTable } from '@/lib/canvas-engine/table'
@@ -577,6 +578,15 @@ describe('element:create for a table', () => {
 describe('element:table-op — group frame refit', () => {
   const GROUP_ID = '55555555-5555-4555-8555-555555555555'
 
+  beforeEach(() => {
+    vi.useFakeTimers()
+    globalThis.__lizCanvasGroupRefits = undefined
+    globalThis.__lizCanvasBoardWrites = undefined
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
   /** A group whose frame holds the 360x120 table at the origin, padding 24. */
   function seedGroup() {
     store.set(GROUP_ID, {
@@ -611,6 +621,7 @@ describe('element:table-op — group frame refit', () => {
       { elementId: TABLE_ID, op: appendRow(table) },
       () => {},
     )
+    await vi.advanceTimersByTimeAsync(GROUP_REFIT_SETTLE_MS)
 
     const tableRow = store.get(TABLE_ID)
     const group = store.get(GROUP_ID)
@@ -645,6 +656,7 @@ describe('element:table-op — group frame refit', () => {
       },
       () => {},
     )
+    await vi.advanceTimersByTimeAsync(GROUP_REFIT_SETTLE_MS)
 
     expect(canvasBoardHasGroups).not.toHaveBeenCalled()
     expect(store.get(GROUP_ID).revision).toBe(1)

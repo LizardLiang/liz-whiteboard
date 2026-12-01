@@ -11,8 +11,9 @@
 // Only the data layer and the RBAC guard are mocked. The Zod schemas are the
 // real ones, so the validation cases below fail for the reason they claim to.
 
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { registerCanvasElementHandlers } from './handlers'
+import { GROUP_REFIT_SETTLE_MS } from './group-refit'
 import type { CanvasAckResult, CanvasSocket } from './handlers'
 import type * as CanvasElementModule from '@/data/canvas-element'
 import {
@@ -642,6 +643,18 @@ describe('element:update', () => {
 describe('group frame refit after a write', () => {
   const GROUP_ID = '44444444-4444-4444-8444-444444444444'
 
+  beforeEach(() => {
+    vi.useFakeTimers()
+    globalThis.__lizCanvasGroupRefits = undefined
+    globalThis.__lizCanvasBoardWrites = undefined
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  /** Let the board's writes settle so the scheduled refit runs. */
+  const settle = () => vi.advanceTimersByTimeAsync(GROUP_REFIT_SETTLE_MS)
+
   /** A group whose 200x120 frame at the origin holds ELEMENT_ID's old spot. */
   function groupRecord(overrides: Record<string, unknown> = {}) {
     return makeRecord({
@@ -687,6 +700,8 @@ describe('group frame refit after a write', () => {
       { elementId: ELEMENT_ID, positionY: 500 },
       cb,
     )
+    expect(cb).toHaveBeenCalledWith(expect.objectContaining({ ok: true }))
+    await settle()
 
     // Member box 10,500 100x50 plus 24 padding, unioned with the old frame.
     expect(updateCanvasElement).toHaveBeenCalledWith(
@@ -711,10 +726,30 @@ describe('group frame refit after a write', () => {
       event: 'element:updated',
       payload: expect.objectContaining(refit),
     })
-    expect(cb).toHaveBeenCalledWith(expect.objectContaining({ ok: true }))
   })
 
-  it('does not refit between the writes of an undo (expectedRevision)', async () => {
+  it('refits once, after the last write of a burst, never between its writes', async () => {
+    boardWithMemberBelow()
+    const h = makeHarness()
+
+    // One gesture: several writes in quick succession.
+    await h.handlers['element:update'](
+      { elementId: ELEMENT_ID, positionY: 500 },
+      vi.fn(),
+    )
+    await vi.advanceTimersByTimeAsync(GROUP_REFIT_SETTLE_MS - 10)
+    await h.handlers['element:update'](
+      { elementId: ELEMENT_ID, positionX: 10 },
+      vi.fn(),
+    )
+    await vi.advanceTimersByTimeAsync(GROUP_REFIT_SETTLE_MS - 10)
+    expect(canvasBoardHasGroups).not.toHaveBeenCalled()
+
+    await settle()
+    expect(canvasBoardHasGroups).toHaveBeenCalledTimes(1)
+  })
+
+  it('schedules nothing for an undo write (expectedRevision), and an undo write moves a scheduled refit back', async () => {
     boardWithMemberBelow()
     const h = makeHarness()
 
@@ -722,9 +757,22 @@ describe('group frame refit after a write', () => {
       { elementId: ELEMENT_ID, positionY: 500, expectedRevision: 1 },
       vi.fn(),
     )
+    await settle()
+    expect(canvasBoardHasGroups).not.toHaveBeenCalled()
 
-    expect(updateCanvasElement).toHaveBeenCalledTimes(1)
-    expect(h.emitted.filter((e) => e.event === 'element:updated')).toEqual([])
+    await h.handlers['element:update'](
+      { elementId: ELEMENT_ID, positionY: 500 },
+      vi.fn(),
+    )
+    await vi.advanceTimersByTimeAsync(GROUP_REFIT_SETTLE_MS - 10)
+    await h.handlers['element:update'](
+      { elementId: ELEMENT_ID, positionY: 500, expectedRevision: 2 },
+      vi.fn(),
+    )
+    await vi.advanceTimersByTimeAsync(GROUP_REFIT_SETTLE_MS - 10)
+    expect(canvasBoardHasGroups).not.toHaveBeenCalled()
+    await settle()
+    expect(canvasBoardHasGroups).toHaveBeenCalledTimes(1)
   })
 
   it('writes nothing when every frame already fits', async () => {
@@ -746,12 +794,14 @@ describe('group frame refit after a write', () => {
       { elementId: ELEMENT_ID, positionX: 10 },
       vi.fn(),
     )
+    await settle()
 
+    expect(canvasBoardHasGroups).toHaveBeenCalledTimes(1)
     expect(updateCanvasElement).toHaveBeenCalledTimes(1)
     expect(h.emitted.filter((e) => e.event === 'element:updated')).toEqual([])
   })
 
-  it('keeps the write acknowledged when the refit fails', async () => {
+  it('logs a refit failure and keeps the write acknowledged', async () => {
     vi.mocked(findCanvasElementById).mockResolvedValue(makeRecord())
     vi.mocked(updateCanvasElement).mockResolvedValue(makeRecord())
     vi.mocked(canvasBoardHasGroups).mockRejectedValue(new Error('disk'))
@@ -763,8 +813,13 @@ describe('group frame refit after a write', () => {
       { elementId: ELEMENT_ID, positionX: 10 },
       cb,
     )
+    await settle()
 
     expect(cb).toHaveBeenCalledWith(expect.objectContaining({ ok: true }))
+    expect(errors).toHaveBeenCalledWith(
+      'Failed to refit canvas group frames:',
+      expect.any(Error),
+    )
     errors.mockRestore()
   })
 
@@ -772,13 +827,15 @@ describe('group frame refit after a write', () => {
     vi.mocked(createCanvasElement).mockResolvedValue(makeRecord())
     const h = makeHarness()
 
-    await h.handlers['element:create'](VALID_CREATE, vi.fn())
-    expect(canvasBoardHasGroups).toHaveBeenCalledTimes(1)
-
     await h.handlers['element:create'](
       { ...VALID_CREATE, id: ELEMENT_ID, zIndex: 3, minRevision: 4 },
       vi.fn(),
     )
+    await settle()
+    expect(canvasBoardHasGroups).not.toHaveBeenCalled()
+
+    await h.handlers['element:create'](VALID_CREATE, vi.fn())
+    await settle()
     expect(canvasBoardHasGroups).toHaveBeenCalledTimes(1)
   })
 })

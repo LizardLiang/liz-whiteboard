@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { findCanvasElementsFitted, refitCanvasBoardGroups } from './group-refit'
+import {
+  GROUP_REFIT_SETTLE_MS,
+  findCanvasElementsFitted,
+  noteCanvasBoardWrite,
+  refitCanvasBoardGroups,
+} from './group-refit'
 import type { CanvasElementRecord } from '@/data/models'
 import { createCanvasBoard } from '@/data/canvas-board'
 import {
@@ -74,9 +79,14 @@ const FITTED = {
   height: 50 + 2 * P,
 }
 
-beforeEach(() => resetDb())
+beforeEach(() => {
+  resetDb()
+  globalThis.__lizCanvasGroupRefits = undefined
+  globalThis.__lizCanvasBoardWrites = undefined
+})
 afterEach(() => {
   globalThis.__lizSocketIO = undefined
+  vi.useRealTimers()
 })
 
 describe('findCanvasElementsFitted (board load)', () => {
@@ -195,6 +205,49 @@ describe('findCanvasElementsFitted (board load)', () => {
     await findCanvasElementsFitted(boardId, 'loader')
 
     expect(nsps.size).toBe(0)
+  })
+})
+
+describe('noteCanvasBoardWrite (socket writes)', () => {
+  it('serves a board as stored while its writes settle, then the scheduled refit fits it', async () => {
+    vi.useFakeTimers()
+    const boardId = await makeBoard()
+    const member = await rect(boardId, 100, 100)
+    const frame = await group(boardId, FITTED, [member.id])
+    writeDirectly(member.id, 600)
+    const announce = vi.fn()
+
+    noteCanvasBoardWrite(boardId, announce)
+    const served = await findCanvasElementsFitted(boardId, 'loader')
+    expect(frameOf(served.find((record) => record.id === frame.id))).toEqual(
+      FITTED,
+    )
+    expect((await findCanvasElementById(frame.id))!.revision).toBe(
+      frame.revision,
+    )
+
+    await vi.advanceTimersByTimeAsync(GROUP_REFIT_SETTLE_MS)
+    expect(announce).toHaveBeenCalledTimes(1)
+    const [written] = announce.mock.calls[0] as [Array<CanvasElementRecord>]
+    expect(written.map((record) => record.id)).toEqual([frame.id])
+    expect((await findCanvasElementById(frame.id))!.height).toBe(
+      600 + 50 + P - FITTED.y,
+    )
+  })
+
+  it('a write without announce schedules nothing', async () => {
+    vi.useFakeTimers()
+    const boardId = await makeBoard()
+    const member = await rect(boardId, 100, 100)
+    const frame = await group(boardId, FITTED, [member.id])
+    writeDirectly(member.id, 600)
+
+    noteCanvasBoardWrite(boardId)
+    await vi.advanceTimersByTimeAsync(GROUP_REFIT_SETTLE_MS)
+
+    expect((await findCanvasElementById(frame.id))!.revision).toBe(
+      frame.revision,
+    )
   })
 })
 

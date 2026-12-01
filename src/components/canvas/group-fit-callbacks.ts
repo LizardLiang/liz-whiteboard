@@ -9,9 +9,9 @@
 // as ordinary `element:updated` broadcasts, and one undo entry covers the edit
 // and the frames it grew.
 //
-// Grown groups go FIRST in the call, outermost first. The server refits after
-// every forward write (`group-refit.ts`); a frame that is already written when
-// the member's write arrives leaves the server nothing to do.
+// Grown groups go FIRST in the call, outermost first, so each frame is sent
+// before the members that needed it. The server's own refit (`group-refit.ts`)
+// runs after the writes settle and finds these frames already fitted.
 
 import type { Dispatch, SetStateAction } from 'react'
 import type { CanvasEditCallbacks, MembershipUpdate } from './use-canvas-input'

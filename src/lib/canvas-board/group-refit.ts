@@ -4,11 +4,18 @@
 //
 // Writers that bypass the client still have to end up fitted: another
 // socket client, and the MCP service, which writes the SQLite file directly.
-// So the server refits after every forward socket write and whenever it
+// So the server refits a board once its socket writes settle, and whenever it
 // serves a board (page load, image render, share link). A refit grows a
 // frame, persists it with the normal revision bump, and announces it as an
 // ordinary `element:updated`. A board whose frames already fit is not
 // written.
+//
+// One client gesture arrives as several `element:update` writes (a group
+// move writes the group, then each member). Between those writes the stored
+// board is half moved, so a refit there would grow a frame around members'
+// old positions. The socket refit therefore runs once the board has had no
+// write for GROUP_REFIT_SETTLE_MS, and a board load inside that window serves
+// the rows as stored and leaves the fit to that pending refit.
 //
 // Server only: imports the data layer.
 
@@ -60,6 +67,75 @@ export async function persistGroupRefit(
   return written
 }
 
+/** Quiet time after a board's last socket write before its groups refit. */
+export const GROUP_REFIT_SETTLE_MS = 400
+
+interface PendingRefit {
+  timer: ReturnType<typeof setTimeout>
+  announce: (written: Array<CanvasElementRecord>) => void
+}
+
+// On globalThis so the socket handlers and the server functions share them
+// when the build loads this module more than once (see `__lizSocketIO`).
+declare global {
+  var __lizCanvasGroupRefits: Map<string, PendingRefit> | undefined
+  var __lizCanvasBoardWrites: Map<string, number> | undefined
+}
+
+function pendingRefits(): Map<string, PendingRefit> {
+  return (globalThis.__lizCanvasGroupRefits ??= new Map())
+}
+
+function lastWrites(): Map<string, number> {
+  return (globalThis.__lizCanvasBoardWrites ??= new Map())
+}
+
+/** True while a board's socket writes have not settled. */
+function writesSettling(boardId: string): boolean {
+  if (pendingRefits().has(boardId)) return true
+  const at = lastWrites().get(boardId)
+  if (at === undefined) return false
+  if (Date.now() - at < GROUP_REFIT_SETTLE_MS) return true
+  lastWrites().delete(boardId)
+  return false
+}
+
+async function runScheduledRefit(boardId: string): Promise<void> {
+  const entry = pendingRefits().get(boardId)
+  pendingRefits().delete(boardId)
+  lastWrites().delete(boardId)
+  if (!entry) return
+  try {
+    const written = await refitCanvasBoardGroups(boardId)
+    if (written.length > 0) entry.announce(written)
+  } catch (error) {
+    console.error('Failed to refit canvas group frames:', error)
+  }
+}
+
+/**
+ * Record a socket write on `boardId`. A forward write passes `announce` and
+ * schedules a refit of the board's groups; `announce` receives the frames it
+ * grew. Every write, forward or not, moves a scheduled refit back until the
+ * board has had no write for GROUP_REFIT_SETTLE_MS.
+ */
+export function noteCanvasBoardWrite(
+  boardId: string,
+  announce?: (written: Array<CanvasElementRecord>) => void,
+): void {
+  lastWrites().set(boardId, Date.now())
+  const current = pendingRefits().get(boardId)
+  const nextAnnounce = announce ?? current?.announce
+  if (!nextAnnounce) return
+  if (current) clearTimeout(current.timer)
+  const timer = setTimeout(() => {
+    void runScheduledRefit(boardId)
+  }, GROUP_REFIT_SETTLE_MS)
+  // A pending refit never keeps the process alive on shutdown.
+  if (typeof timer === 'object') timer.unref()
+  pendingRefits().set(boardId, { timer, announce: nextAnnounce })
+}
+
 /** Refit one board's groups. Skips the board load when it has no group. */
 export async function refitCanvasBoardGroups(
   boardId: string,
@@ -106,14 +182,16 @@ function announceToBoard(
 /**
  * A board's elements for serving, with every group frame fitted first.
  * Refitted frames are persisted and announced to the board's connected
- * clients. A refit failure is logged and the stored rows are served as they
- * are.
+ * clients. A board whose socket writes have not settled is served as stored;
+ * the refit those writes scheduled fits it. A refit failure is logged and the
+ * stored rows are served as they are.
  */
 export async function findCanvasElementsFitted(
   boardId: string,
   updatedBy: string,
 ): Promise<Array<CanvasElementRecord>> {
   const records = await findCanvasElementsByBoard(boardId)
+  if (writesSettling(boardId)) return records
   try {
     const written = await persistGroupRefit(records)
     if (written.length === 0) return records
