@@ -14,7 +14,7 @@ export interface ImageEntry {
   image: CanvasImageSource | null
 }
 
-/** How long a load may run before it counts as failed. */
+/** How long export, render readiness and `settled` wait on a load. */
 export const LOAD_TIMEOUT_MS = 8_000
 
 /** How long a failed load stays failed before the next draw tries it again. */
@@ -48,6 +48,8 @@ interface Slot {
   /** The image element of the load in flight; a stale one is ignored. */
   current: ImageLike | null
   timer: ReturnType<typeof setTimeout> | null
+  /** The deadline passed: waiters are released, the load still runs. */
+  expired: boolean
 }
 
 export function createImageCache(
@@ -61,9 +63,24 @@ export function createImageCache(
   const pending = () => {
     let count = 0
     for (const slot of slots.values()) {
-      if (slot.entry.state === 'loading') count += 1
+      if (slot.entry.state === 'loading' && !slot.expired) count += 1
     }
     return count
+  }
+
+  const releaseIdle = () => {
+    if (pending() === 0) {
+      for (const resolve of idle.splice(0)) resolve()
+    }
+  }
+
+  /** The deadline: free everyone who waits, but let the load carry on. */
+  const expire = (slot: Slot, image: ImageLike) => {
+    if (slot.entry.state !== 'loading' || slot.current !== image) return
+    slot.timer = null
+    slot.expired = true
+    for (const resolve of slot.waiters.splice(0)) resolve(slot.entry)
+    releaseIdle()
   }
 
   const settle = (slot: Slot, image: ImageLike, ok: boolean) => {
@@ -76,9 +93,7 @@ export function createImageCache(
     slot.failedAt = ok ? 0 : now()
     for (const resolve of slot.waiters.splice(0)) resolve(slot.entry)
     for (const listener of [...listeners]) listener()
-    if (pending() === 0) {
-      for (const resolve of idle.splice(0)) resolve()
-    }
+    releaseIdle()
   }
 
   const start = (url: string, slot: Slot) => {
@@ -88,7 +103,8 @@ export function createImageCache(
     slot.current = image
     // A request that never answers must not leave the board, the export or the
     // render page waiting on a picture for ever.
-    slot.timer = setTimeout(() => settle(slot, image, false), LOAD_TIMEOUT_MS)
+    slot.expired = false
+    slot.timer = setTimeout(() => expire(slot, image), LOAD_TIMEOUT_MS)
     image.decoding = 'async'
     image.onload = () => {
       if (typeof image.decode !== 'function') {
@@ -113,6 +129,7 @@ export function createImageCache(
         waiters: [],
         current: null,
         timer: null,
+        expired: false,
       }
       slots.set(url, slot)
       start(url, slot)
@@ -131,6 +148,7 @@ export function createImageCache(
       const entry = get(url)
       if (entry.state !== 'loading') return Promise.resolve(entry)
       const slot = slots.get(url) as Slot
+      if (slot.expired) return Promise.resolve(entry)
       return new Promise((resolve) => slot.waiters.push(resolve))
     },
     subscribe: (listener) => {

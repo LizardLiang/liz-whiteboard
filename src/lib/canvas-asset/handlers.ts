@@ -17,6 +17,7 @@
 //     share-link token for the board, or a render token for the board whose
 //     subject still has VIEWER.
 
+import { MAX_ASSET_BYTES, MAX_UPLOAD_BODY_BYTES } from './limits'
 import { getCanvasBoardProjectId } from '@/data/resolve-project'
 import { findEffectiveRole } from '@/data/permission'
 import {
@@ -33,7 +34,6 @@ import { verifyRenderToken } from '@/lib/render/render-token'
 import { createFixedWindowRateLimiter } from '@/lib/rate-limit'
 import { isOriginAllowed } from '@/lib/auth/socket-origin'
 
-import { MAX_ASSET_BYTES, MAX_UPLOAD_BODY_BYTES } from './limits'
 
 export { MAX_ASSET_BYTES, MAX_UPLOAD_BODY_BYTES }
 
@@ -194,7 +194,11 @@ export async function handleCanvasAssetUpload(
 
   const running = _inFlight.get(userId) ?? 0
   if (running >= MAX_UPLOADS_IN_FLIGHT) {
-    return tooMany('Too many uploads at once. Wait for one to finish.')
+    return tooMany(
+      'Too many uploads at once. Wait for one to finish.',
+      'UPLOADS_IN_FLIGHT',
+      '1',
+    )
   }
   _inFlight.set(userId, running + 1)
   try {
@@ -206,12 +210,16 @@ export async function handleCanvasAssetUpload(
   }
 }
 
-function tooMany(message: string): Response {
-  return new Response(JSON.stringify({ error: 'RATE_LIMITED', message }), {
+function tooMany(
+  message: string,
+  code = 'RATE_LIMITED',
+  retryAfter = '60',
+): Response {
+  return new Response(JSON.stringify({ error: code, message }), {
     status: 429,
     headers: {
       'Content-Type': 'application/json',
-      'Retry-After': '60',
+      'Retry-After': retryAfter,
       'Cache-Control': 'no-store',
     },
   })

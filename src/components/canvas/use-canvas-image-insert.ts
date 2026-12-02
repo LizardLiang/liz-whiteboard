@@ -19,6 +19,7 @@ import {
   nextZIndex,
 } from '@/lib/canvas-engine/scene'
 import { insertSize, planImageRow } from '@/lib/canvas-asset/insert-plan'
+import { MAX_CONCURRENT_UPLOADS, runPool } from '@/lib/canvas-asset/pool'
 import {
   ImageUploadError,
   MAX_NATURAL_SIDE,
@@ -102,7 +103,7 @@ export function useCanvasImageInsert({
     async (files: ReadonlyArray<File>, at?: Point) => {
       if (!enabled || files.length === 0) return
       const centre = at ?? viewportCentre()
-      const prepared = await Promise.all(files.map(prepare))
+      const prepared = await runPool(files, MAX_CONCURRENT_UPLOADS, prepare)
 
       const failed = new Map<ImageUploadErrorKind, Array<string>>()
       const landed: Array<Extract<Prepared, { ok: true }>> = []

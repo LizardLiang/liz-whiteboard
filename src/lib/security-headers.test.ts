@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest'
 import {
   CSP_NONCE_HEADER,
   DEFAULT_MAX_BODY_BYTES,
-  buildContentSecurityPolicy,
   bodyLimitForPath,
+  buildContentSecurityPolicy,
   buildSecurityHeaders,
   checkBodyLimit,
   generateCspNonce,

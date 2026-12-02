@@ -397,7 +397,10 @@ describe('POST /api/canvas-assets', () => {
       uploadRequest({ boardId: boardA.id, bytes: PNG, cookie }),
     )
     expect(fourth.status).toBe(429)
-    expect(fourth.headers.get('Retry-After')).toBeTruthy()
+    expect(fourth.headers.get('Retry-After')).toBe('1')
+    expect(((await fourth.json()) as { error: string }).error).toBe(
+      'UPLOADS_IN_FLIGHT',
+    )
 
     // The three slots free themselves when their uploads end, however they end.
     for (const h of held) h.controller.error(new Error('client went away'))

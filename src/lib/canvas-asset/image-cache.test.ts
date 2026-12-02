@@ -27,7 +27,7 @@ function fakeImages() {
 }
 
 describe('image cache load timeout', () => {
-  it('marks a load that never answers as failed after 8 s and wakes its waiters', async () => {
+  it('frees the waiters of a load that never answers after 8 s, without a redraw', async () => {
     vi.useFakeTimers()
     try {
       const { makeImage } = fakeImages()
@@ -40,16 +40,16 @@ describe('image cache load timeout', () => {
       await vi.advanceTimersByTimeAsync(LOAD_TIMEOUT_MS - 1)
       expect(cache.get('/never').state).toBe('loading')
       await vi.advanceTimersByTimeAsync(1)
-      expect((await loaded).state).toBe('failed')
+      expect((await loaded).state).toBe('loading')
       await idle
       expect(cache.pending()).toBe(0)
-      expect(listener).toHaveBeenCalledTimes(1)
+      expect(listener).not.toHaveBeenCalled()
     } finally {
       vi.useRealTimers()
     }
   })
 
-  it('does not time out a load that finished in time, and ignores a late answer from a timed-out one', async () => {
+  it('does not time out a load that finished in time, and ignores a late answer from an abandoned element', async () => {
     vi.useFakeTimers()
     try {
       let t = 0
@@ -61,13 +61,15 @@ describe('image cache load timeout', () => {
       expect(cache.get('/ok').state).toBe('ready')
 
       cache.get('/slow')
-      await vi.advanceTimersByTimeAsync(LOAD_TIMEOUT_MS)
+      made[1].onerror?.()
       expect(cache.get('/slow').state).toBe('failed')
       t += FAILED_RETRY_MS
       expect(cache.get('/slow').state).toBe('loading')
       // The first, abandoned element answering now must not settle the retry.
       made[1].onload?.()
       expect(cache.get('/slow').state).toBe('loading')
+      made[2].onload?.()
+      expect(cache.get('/slow').state).toBe('ready')
     } finally {
       vi.useRealTimers()
     }
@@ -136,5 +138,48 @@ describe('image cache', () => {
   it('settled() resolves at once when nothing is loading', async () => {
     const cache = createImageCache(fakeImages().makeImage)
     await expect(cache.settled()).resolves.toBeUndefined()
+  })
+})
+
+describe('image cache late answers', () => {
+  it('frees waiters at 8 s but lets the load finish: ready at 12 s and a redraw fires', async () => {
+    vi.useFakeTimers()
+    try {
+      const { made, makeImage } = fakeImages()
+      const cache = createImageCache(makeImage)
+      const listener = vi.fn()
+      cache.subscribe(listener)
+      const loaded = cache.load('/slow')
+      const idle = cache.settled()
+      await vi.advanceTimersByTimeAsync(LOAD_TIMEOUT_MS)
+      await loaded
+      await idle
+      expect(cache.pending()).toBe(0)
+      expect(listener).not.toHaveBeenCalled()
+      expect(cache.get('/slow').state).toBe('loading')
+      await vi.advanceTimersByTimeAsync(4000)
+      made[0].onload?.()
+      expect(cache.get('/slow').state).toBe('ready')
+      expect(listener).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a late error after the deadline marks the slot failed and redraws', async () => {
+    vi.useFakeTimers()
+    try {
+      const { made, makeImage } = fakeImages()
+      const cache = createImageCache(makeImage)
+      const listener = vi.fn()
+      cache.subscribe(listener)
+      cache.get('/slow')
+      await vi.advanceTimersByTimeAsync(LOAD_TIMEOUT_MS + 1000)
+      made[0].onerror?.()
+      expect(cache.get('/slow').state).toBe('failed')
+      expect(listener).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

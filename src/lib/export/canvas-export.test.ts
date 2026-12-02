@@ -426,7 +426,7 @@ describe('canvas export', () => {
         const pending = fetchImageHrefs(
           sceneFrom([picture()]),
           undefined,
-          stalled as unknown as typeof fetch,
+          stalled,
         )
         expect(timeout).toHaveBeenCalledWith(8000)
         abort.abort()

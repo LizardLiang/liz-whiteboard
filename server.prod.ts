@@ -17,8 +17,8 @@ import { initializeSocketIO } from './src/routes/api/collaboration'
 import { serveStatic } from './src/lib/serve-static'
 import { stampPeerIp } from './src/lib/rate-limit'
 import {
-  buildSecurityHeaders,
   bodyLimitForPath,
+  buildSecurityHeaders,
   checkBodyLimit,
   generateCspNonce,
   maxBodyBytes,

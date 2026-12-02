@@ -1,6 +1,11 @@
 // Security response headers for the production server (audit M10).
 // Applied to every response, static and SSR, by server.prod.ts.
 
+import {
+  CANVAS_ASSET_UPLOAD_PATH,
+  MAX_UPLOAD_BODY_BYTES,
+} from '@/lib/canvas-asset/limits'
+
 const TURNSTILE = 'https://challenges.cloudflare.com'
 
 /** Request header that carries the per-request CSP nonce to the SSR handler. */
@@ -96,10 +101,6 @@ export function buildSecurityHeaders(
   }
   return headers
 }
-import {
-  CANVAS_ASSET_UPLOAD_PATH,
-  MAX_UPLOAD_BODY_BYTES,
-} from '@/lib/canvas-asset/limits'
 
 /** Default cap on a request body, in bytes (10 MB). */
 export const DEFAULT_MAX_BODY_BYTES = 10 * 1024 * 1024

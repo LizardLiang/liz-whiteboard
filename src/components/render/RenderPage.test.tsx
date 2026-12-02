@@ -6,12 +6,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render } from '@testing-library/react'
 import { RenderRoot } from './RenderPage'
+import type * as ImageCacheModule from '@/lib/canvas-asset/image-cache'
 import {
   LOAD_TIMEOUT_MS,
   createImageCache,
 } from '@/lib/canvas-asset/image-cache'
 
-const cache = vi.hoisted(() => ({ current: null as unknown }))
+const cache = vi.hoisted((): { current: unknown } => ({ current: null }))
 
 vi.mock('@/hooks/use-theme', () => ({
   useTheme: () => ({ setTheme: () => {}, resolvedTheme: 'light' }),
@@ -19,7 +20,7 @@ vi.mock('@/hooks/use-theme', () => ({
 
 vi.mock('@/lib/canvas-asset/image-cache', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('@/lib/canvas-asset/image-cache')>()
+    await importOriginal<typeof ImageCacheModule>()
   const made = actual.createImageCache(
     () =>
       ({
@@ -27,7 +28,7 @@ vi.mock('@/lib/canvas-asset/image-cache', async (importOriginal) => {
         decoding: '',
         onload: null,
         onerror: null,
-      }) as never,
+      }),
   )
   cache.current = made
   return { ...actual, imageCache: made }

@@ -290,6 +290,47 @@ test.describe('drop', () => {
     await waitForBoard(page)
     await expect.poll(() => imageCount(page), { timeout: 10_000 }).toBe(2)
   })
+
+  test('five files dropped at once all land: the client keeps to 3 uploads at a time', async ({
+    page,
+  }) => {
+    await openBoard(page)
+    const target = await worldToPage(page, { x: 700, y: 700 })
+
+    await page.evaluate(
+      ({ base64, x, y }) => {
+        const transfer = new DataTransfer()
+        for (let i = 0; i < 5; i++) {
+          const raw = atob(base64)
+          const data = new Uint8Array(raw.length)
+          for (let j = 0; j < raw.length; j++) data[j] = raw.charCodeAt(j)
+          transfer.items.add(
+            new File([data], `drop-${i}.png`, { type: 'image/png' }),
+          )
+        }
+        const canvas = document.querySelector('canvas')!
+        for (const type of ['dragenter', 'dragover', 'drop']) {
+          canvas.dispatchEvent(
+            new DragEvent(type, {
+              bubbles: true,
+              cancelable: true,
+              clientX: x,
+              clientY: y,
+              dataTransfer: transfer,
+            }),
+          )
+        }
+      },
+      { base64: landscapeBytes().toString('base64'), x: target.x, y: target.y },
+    )
+
+    await expect.poll(() => imageCount(page), { timeout: 30_000 }).toBe(5)
+    await settle(page)
+    const state = await engine(page)
+    expect(imagesOf(state)).toHaveLength(5)
+    expect(state.selectedIds).toHaveLength(5)
+    await expect(page.locator('[data-sonner-toast]')).toHaveCount(0)
+  })
 })
 
 test.describe('paste', () => {

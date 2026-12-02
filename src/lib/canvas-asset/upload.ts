@@ -56,26 +56,44 @@ export function errorKindForStatus(status: number): ImageUploadErrorKind {
   return 'network'
 }
 
-/** POST the file; resolves with the new asset's id. */
+/** How long to wait before the one retry of an in-flight 429. */
+export const BUSY_RETRY_DELAY_MS = 500
+
+/** The server's in-flight 429 is the only one that asks to retry after 1 s. */
+function isBusyResponse(response: Response): boolean {
+  return response.status === 429 && response.headers.get('Retry-After') === '1'
+}
+
+/**
+ * POST the file; resolves with the new asset's id. When the server says too
+ * many uploads are running at once, waits briefly and tries once more.
+ */
 export async function uploadCanvasAsset(
   boardId: string,
   file: Blob,
   fetchImpl: typeof fetch = fetch,
+  retryDelayMs: number = BUSY_RETRY_DELAY_MS,
 ): Promise<string> {
-  const body = new FormData()
-  body.set('file', file)
-  let response: Response
-  try {
-    response = await fetchImpl(
-      `/api/canvas-assets?boardId=${encodeURIComponent(boardId)}`,
-      {
-        method: 'POST',
-        body,
-        credentials: 'same-origin',
-      },
-    )
-  } catch {
-    throw new ImageUploadError('network')
+  const post = async (): Promise<Response> => {
+    const body = new FormData()
+    body.set('file', file)
+    try {
+      return await fetchImpl(
+        `/api/canvas-assets?boardId=${encodeURIComponent(boardId)}`,
+        {
+          method: 'POST',
+          body,
+          credentials: 'same-origin',
+        },
+      )
+    } catch {
+      throw new ImageUploadError('network')
+    }
+  }
+  let response = await post()
+  if (isBusyResponse(response)) {
+    await new Promise((resolve) => setTimeout(resolve, retryDelayMs))
+    response = await post()
   }
   if (!response.ok)
     throw new ImageUploadError(errorKindForStatus(response.status))

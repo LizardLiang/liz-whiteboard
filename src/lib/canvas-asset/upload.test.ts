@@ -81,4 +81,40 @@ describe('uploadCanvasAsset', () => {
     expect(error).toBeInstanceOf(ImageUploadError)
     expect((error as ImageUploadError).kind).toBe('network')
   })
+
+  it('retries once after an in-flight 429 (Retry-After 1) and then succeeds', async () => {
+    const answers = [
+      new Response('{}', { status: 429, headers: { 'Retry-After': '1' } }),
+      new Response(JSON.stringify({ assetId: 'abc' }), { status: 200 }),
+    ]
+    const fetchImpl = vi.fn(async () => answers.shift() as Response)
+    const id = await uploadCanvasAsset(
+      'b',
+      new Blob(['x']),
+      fetchImpl,
+      1,
+    )
+    expect(id).toBe('abc')
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not retry the per-minute 429, and fails after a second in-flight 429', async () => {
+    const minute = vi.fn(
+      async () =>
+        new Response('{}', { status: 429, headers: { 'Retry-After': '60' } }),
+    )
+    await expect(
+      uploadCanvasAsset('b', new Blob(['x']), minute as unknown as typeof fetch, 1),
+    ).rejects.toMatchObject({ kind: 'rate' })
+    expect(minute).toHaveBeenCalledTimes(1)
+
+    const busy = vi.fn(
+      async () =>
+        new Response('{}', { status: 429, headers: { 'Retry-After': '1' } }),
+    )
+    await expect(
+      uploadCanvasAsset('b', new Blob(['x']), busy as unknown as typeof fetch, 1),
+    ).rejects.toMatchObject({ kind: 'rate' })
+    expect(busy).toHaveBeenCalledTimes(2)
+  })
 })
