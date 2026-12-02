@@ -462,6 +462,7 @@ export function fromElementSnapshot(
   const connector = toEngineConnector(snapshot.props)
   const group = toEngineGroup(snapshot.props)
   const table = toEngineTable(snapshot.props)
+  const image = toEngineImage(snapshot.props)
   return {
     id: snapshot.id,
     kind: snapshot.kind,
@@ -481,5 +482,7 @@ export function fromElementSnapshot(
     ...(connector ? { connector } : {}),
     ...(group ? { group } : {}),
     ...(table ? { table } : {}),
+    // An undone image delete gets its picture reference back from the props.
+    ...(image ? { image } : {}),
   }
 }
