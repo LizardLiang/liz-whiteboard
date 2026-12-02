@@ -32,6 +32,19 @@ export const canvasEn = {
     pan: 'Pan',
     text: 'Text',
     table: 'Table',
+    image: 'Insert image',
+  },
+  image: {
+    dropHint: 'Drop images to add them to the board',
+    error: {
+      size: 'Image is over 10 MB',
+      type: 'This file type is not supported. Use PNG, JPEG, WebP or GIF.',
+      dimensions: 'Image is larger than 20,000 px on one side',
+      permission: "You don't have permission to add images to this board",
+      rate: 'Too many uploads. Try again in a minute.',
+      network: 'Upload failed. Check your connection and try again.',
+      unreadable: 'This image could not be read',
+    },
   },
   shape: {
     rectangle: 'Rectangle',

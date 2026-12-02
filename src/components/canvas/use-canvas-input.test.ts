@@ -4887,3 +4887,106 @@ describe('table rows and columns', () => {
     })
   })
 })
+
+describe('image elements', () => {
+  const IMAGE_ID = '77777777-7777-4777-8777-777777777777'
+  const NEIGHBOUR_ID = '88888888-8888-4888-8888-888888888888'
+
+  /** 300x200 at (100, 100), from a 1200x800 picture: ratio 1.5. */
+  function picture(): CanvasElement {
+    return {
+      ...makeRect(IMAGE_ID, {
+        kind: 'image',
+        x: 100,
+        y: 100,
+        width: 300,
+        height: 200,
+      }),
+      image: {
+        assetId: '99999999-9999-4999-8999-999999999999',
+        naturalWidth: 1200,
+        naturalHeight: 800,
+      },
+    }
+  }
+
+  function selectPicture(h: ReturnType<typeof setup>) {
+    act(() => {
+      h.api.setSelectedIds(new Set([IMAGE_ID]))
+    })
+    h.sync()
+  }
+
+  function press(h: ReturnType<typeof setup>, x: number, y: number) {
+    act(() => {
+      h.api.canvasHandlers.onPointerDown(
+        pointerEvent({ clientX: x, clientY: y }),
+      )
+    })
+    h.sync()
+  }
+
+  function moveTo(h: ReturnType<typeof setup>, x: number, y: number) {
+    act(() => {
+      h.api.canvasHandlers.onPointerMove(
+        pointerEvent({ clientX: x, clientY: y }),
+      )
+    })
+    h.sync()
+  }
+
+  it('resizes from a corner and keeps the picture ratio', () => {
+    const h = setup([picture()])
+    selectPicture(h)
+    // The SE grip, at the bottom-right corner (400, 300).
+    press(h, 400, 300)
+    moveTo(h, 550, 380)
+    const resized = h.scene.byId.get(IMAGE_ID)!
+    expect(resized.x).toBe(100)
+    expect(resized.y).toBe(100)
+    expect(resized.width).toBe(450)
+    expect(resized.width / resized.height).toBeCloseTo(1.5, 6)
+  })
+
+  it('has no edge grips: a press on the east midpoint does not resize', () => {
+    const h = setup([picture()])
+    selectPicture(h)
+    press(h, 400, 200)
+    moveTo(h, 600, 200)
+    const after = h.scene.byId.get(IMAGE_ID)!
+    expect(after.width).toBe(300)
+    expect(after.height).toBe(200)
+  })
+
+  it('snaps the driving edge only, and the other side follows the ratio', () => {
+    const h = setup([
+      picture(),
+      makeRect(NEIGHBOUR_ID, { x: 450, y: 450, width: 100, height: 60 }),
+    ])
+    selectPicture(h)
+    press(h, 400, 300)
+    // A right edge at 548, two short of the neighbour's right edge at 550.
+    moveTo(h, 548, 380)
+    const resized = h.scene.byId.get(IMAGE_ID)!
+    expect(resized.x + resized.width).toBeCloseTo(550)
+    expect(resized.width / resized.height).toBeCloseTo(1.5, 6)
+    expect(h.api.alignmentGuides.length).toBeGreaterThan(0)
+  })
+
+  it('opens no text editor on double-click or Enter', () => {
+    const h = setup([picture()])
+    selectPicture(h)
+    act(() => {
+      h.api.canvasHandlers.onDoubleClick(
+        pointerEvent({ clientX: 250, clientY: 200 }),
+      )
+    })
+    h.sync()
+    expect(h.api.editing).toBeNull()
+    act(() => {
+      h.api.boardHandlers.onKeyDown(keyEvent('Enter'))
+    })
+    h.sync()
+    expect(h.api.editing).toBeNull()
+  })
+})

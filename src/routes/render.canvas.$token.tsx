@@ -4,6 +4,7 @@
 // attributes (RenderPage.tsx). Reuses CanvasBoard's `isPublic` mode - no
 // toolbar, no mutations, no Socket.IO.
 
+import { useMemo } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { getRenderBoard } from '@/routes/api/render'
@@ -24,6 +25,7 @@ const RENDER_VIEWER_ID = 'render-viewer'
 
 function RenderCanvasPage() {
   const { token } = Route.useParams()
+  const assetAccess = useMemo(() => ({ render: token }), [token])
   const search = Route.useSearch()
   const { framing, plan } = useRenderFraming(search)
 
@@ -63,6 +65,7 @@ function RenderCanvasPage() {
         initialSettings={result.settings}
         isPublic
         renderFraming={framing}
+        assetAccess={assetAccess}
       />
     </RenderRoot>
   )

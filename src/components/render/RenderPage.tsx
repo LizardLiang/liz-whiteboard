@@ -7,7 +7,8 @@
 // Attributes on the root element:
 //   data-render-root         marks the element to screenshot
 //   data-render-ready        "true" once framing, fonts, theme and two
-//                            animation frames have all landed
+//                            animation frames have all landed, and every
+//                            uploaded picture has loaded or failed
 //   data-render-error        a machine-readable reason: invalid-token,
 //                            token-expired, unknown-focus:<id>, invalid-tile:r,c
 //   data-world-rect          JSON {x,y,width,height}: world area on screen
@@ -24,6 +25,13 @@ import type {
 } from '@/lib/render/framing'
 import { formatWorldRect, parseFocusIds, parseTile } from '@/lib/render/framing'
 import { useTheme } from '@/hooks/use-theme'
+import { imageCache } from '@/lib/canvas-asset/image-cache'
+
+function twoFrames(): Promise<void> {
+  return new Promise((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+  )
+}
 
 export interface RenderSearch {
   mode: FramingMode
@@ -91,9 +99,14 @@ export function RenderRoot({ theme, plan, error, children }: RenderRootProps) {
     const run = { cancelled: false }
     void (async () => {
       await document.fonts.ready
-      await new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      )
+      await twoFrames()
+      // Uploaded pictures load when the board first draws them. Wait until
+      // every one has loaded or failed, then until the frame that paints the
+      // result has run. A picture started by that frame loops back here.
+      do {
+        await imageCache.settled()
+        await twoFrames()
+      } while (imageCache.pending() > 0)
       if (!run.cancelled) setSettled(true)
     })()
     return () => {

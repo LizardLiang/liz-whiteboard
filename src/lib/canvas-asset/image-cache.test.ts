@@ -1,0 +1,88 @@
+import { describe, expect, it, vi } from 'vitest'
+import { FAILED_RETRY_MS, createImageCache } from './image-cache'
+
+function fakeImages() {
+  const made: Array<{
+    src: string
+    decoding: string
+    onload: (() => void) | null
+    onerror: (() => void) | null
+    decode?: () => Promise<void>
+  }> = []
+  const makeImage = () => {
+    const image = {
+      src: '',
+      decoding: '',
+      onload: null as (() => void) | null,
+      onerror: null as (() => void) | null,
+    }
+    made.push(image)
+    return image
+  }
+  return { made, makeImage }
+}
+
+describe('image cache', () => {
+  it('starts one load per URL and answers loading until it settles', () => {
+    const { made, makeImage } = fakeImages()
+    const cache = createImageCache(makeImage)
+    expect(cache.get('/a').state).toBe('loading')
+    expect(cache.get('/a').state).toBe('loading')
+    expect(made).toHaveLength(1)
+    expect(made[0].src).toBe('/a')
+    expect(made[0].decoding).toBe('async')
+    expect(cache.pending()).toBe(1)
+  })
+
+  it('turns ready on load and tells the subscribers', () => {
+    const { made, makeImage } = fakeImages()
+    const cache = createImageCache(makeImage)
+    const listener = vi.fn()
+    cache.subscribe(listener)
+    cache.get('/a')
+    made[0].onload?.()
+    expect(cache.get('/a').state).toBe('ready')
+    expect(cache.get('/a').image).toBe(made[0])
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(cache.pending()).toBe(0)
+  })
+
+  it('waits for decode when the image has one', async () => {
+    const { made, makeImage } = fakeImages()
+    const cache = createImageCache(makeImage)
+    cache.get('/a')
+    made[0].decode = () => Promise.resolve()
+    made[0].onload?.()
+    expect(cache.get('/a').state).toBe('loading')
+    await cache.settled()
+    expect(cache.get('/a').state).toBe('ready')
+  })
+
+  it('marks a broken file failed, and settles waiters', async () => {
+    const { made, makeImage } = fakeImages()
+    const cache = createImageCache(makeImage)
+    const loaded = cache.load('/bad')
+    made[0].onerror?.()
+    expect((await loaded).state).toBe('failed')
+    expect(cache.pending()).toBe(0)
+  })
+
+  it('retries a failed URL only after the retry delay', () => {
+    const { made, makeImage } = fakeImages()
+    let clock = 0
+    const cache = createImageCache(makeImage, () => clock)
+    cache.get('/a')
+    made[0].onerror?.()
+    clock = FAILED_RETRY_MS - 1
+    expect(cache.get('/a').state).toBe('failed')
+    expect(made).toHaveLength(1)
+    clock = FAILED_RETRY_MS
+    expect(cache.get('/a').state).toBe('loading')
+    expect(made).toHaveLength(2)
+  })
+
+  it('settled() resolves at once when nothing is loading', async () => {
+    const cache = createImageCache(fakeImages().makeImage)
+    await expect(cache.settled()).resolves.toBeUndefined()
+  })
+})

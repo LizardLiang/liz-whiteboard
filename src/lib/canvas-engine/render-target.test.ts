@@ -41,6 +41,16 @@ class RecordingTarget implements PersistentRenderTarget {
     this.calls.push({ kind: 'ellipse', payload: { cx, cy, rx, ry, paint } })
   }
 
+  image(
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    source: { assetId: string },
+  ) {
+    this.calls.push({ kind: 'image', payload: { x, y, width, height, source } })
+  }
+
   beginPath() {
     this.commands = []
   }
@@ -628,6 +638,49 @@ describe('renderPersistentScene', () => {
       expect(kinds.filter((kind) => kind === 'decoration')).toHaveLength(2)
       expect(kinds[1]).toBe('fade')
       expect(kinds[kinds.length - 1]).toBe('fade-end')
+    })
+  })
+
+  describe('image elements', () => {
+    const picture: CanvasElement = {
+      id: 'img',
+      kind: 'image',
+      x: 10,
+      y: 20,
+      width: 300,
+      height: 200,
+      rotation: 0,
+      zIndex: 0,
+      text: null,
+      style: { ...element({}).style },
+      image: { assetId: 'asset-1', naturalWidth: 1200, naturalHeight: 800 },
+    }
+
+    it('draws the picture over its rect and nothing else', () => {
+      const recorder = new RecordingTarget()
+      renderPersistentScene(recorder, sceneFrom([picture]), 'light')
+      expect(recorder.calls).toEqual([
+        {
+          kind: 'image',
+          payload: {
+            x: 10,
+            y: 20,
+            width: 300,
+            height: 200,
+            source: { assetId: 'asset-1' },
+          },
+        },
+      ])
+    })
+
+    it('draws no label even when the row carries text', () => {
+      const recorder = new RecordingTarget()
+      renderPersistentScene(
+        recorder,
+        sceneFrom([{ ...picture, text: 'caption' }]),
+        'light',
+      )
+      expect(recorder.calls.map((call) => call.kind)).toEqual(['image'])
     })
   })
 })

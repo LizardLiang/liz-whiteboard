@@ -360,4 +360,52 @@ describe('canvas export', () => {
       { width: 200, height: 100 },
     )
   })
+
+  describe('image elements', () => {
+    const picture = (): CanvasElement => ({
+      id: 'pic',
+      kind: 'image',
+      x: 0,
+      y: 0,
+      width: 300,
+      height: 200,
+      rotation: 0,
+      zIndex: 0,
+      text: null,
+      style,
+      image: { assetId: 'asset-1', naturalWidth: 1200, naturalHeight: 800 },
+    })
+
+    it('counts a picture in the export bounds', () => {
+      const bounds = canvasExportBounds(sceneFrom([picture()]), measure)
+      expect(bounds.width).toBeGreaterThan(300)
+      expect(bounds.height).toBeGreaterThan(200)
+    })
+
+    it('inlines the picture as a data URL', () => {
+      const svg = serializeCanvasSceneSvg({
+        scene: sceneFrom([picture()]),
+        theme: 'light',
+        background: 'transparent',
+        backgroundColor: '#ffffff',
+        measureText: measure,
+        imageHrefs: new Map([['asset-1', 'data:image/png;base64,AAAA']]),
+      })
+      expect(svg).toContain(
+        '<image x="0" y="0" width="300" height="200" preserveAspectRatio="none" href="data:image/png;base64,AAAA"/>',
+      )
+    })
+
+    it('exports a picture it could not fetch as the placeholder rect', () => {
+      const svg = serializeCanvasSceneSvg({
+        scene: sceneFrom([picture()]),
+        theme: 'light',
+        background: 'transparent',
+        backgroundColor: '#ffffff',
+        measureText: measure,
+      })
+      expect(svg).not.toContain('<image')
+      expect(svg).toContain('<rect x="0" y="0" width="300" height="200"')
+    })
+  })
 })
