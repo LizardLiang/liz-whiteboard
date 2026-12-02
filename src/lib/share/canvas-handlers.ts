@@ -39,7 +39,7 @@ import { generateOpaqueToken, hashOpaqueToken } from '@/lib/auth/opaque-token'
  * link is currently valid. Same three-state vocabulary as the whiteboard
  * version so `ShareLinkInvalid` renders both without branching.
  */
-function classifyShareDenial(
+export function classifyShareDenial(
   link: CanvasBoardShareLink,
 ): ShareDenialReason | null {
   if (link.revokedAt !== null) return 'REVOKED'

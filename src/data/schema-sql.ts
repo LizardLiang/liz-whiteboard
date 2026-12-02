@@ -485,6 +485,29 @@ CREATE INDEX IF NOT EXISTS "CanvasElement_boardId_idx" ON "CanvasElement"("board
 -- index the list query actually uses.
 CREATE INDEX IF NOT EXISTS "CanvasElement_boardId_zIndex_idx" ON "CanvasElement"("boardId", "zIndex");
 
+-- Uploaded image bytes for the canvas "image" element kind. One row per
+-- uploaded file; an image element stores only this row's id in its props, so
+-- the element rows and the socket stay small. The bytes are immutable once
+-- written, and a row is kept after the element that points at it is deleted
+-- so that undo can bring the element back. Rows go away with their board.
+-- "createdByUserId" is nullable and SET NULL on user delete: removing a user
+-- must not remove pictures other people still see on the board.
+CREATE TABLE IF NOT EXISTS "CanvasAsset" (
+    "id"              TEXT NOT NULL PRIMARY KEY,
+    "boardId"         TEXT NOT NULL,
+    "mime"            TEXT NOT NULL,
+    "byteSize"        INTEGER NOT NULL,
+    "bytes"           BLOB NOT NULL,
+    "createdByUserId" TEXT,
+    "createdAt"       INTEGER NOT NULL DEFAULT (unixepoch('now') * 1000),
+    CONSTRAINT "CanvasAsset_boardId_fkey" FOREIGN KEY ("boardId")
+        REFERENCES "CanvasBoard" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT "CanvasAsset_createdByUserId_fkey" FOREIGN KEY ("createdByUserId")
+        REFERENCES "User" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS "CanvasAsset_boardId_idx" ON "CanvasAsset"("boardId");
+
 -- Public read-only share links for canvas boards.
 --
 -- A SEPARATE table from "WhiteboardShareLink" rather than a generalisation of
