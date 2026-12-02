@@ -17,8 +17,8 @@ import { z } from 'zod'
 
 import { claimClientId, refuseTakenIdAfterInsertError } from './already-exists'
 import type { Column, DiagramTable, Relationship } from './models'
-import { hasReferenceSource, partitionStubs } from '@/lib/table-reference-rules'
 import type { ChangeContext } from '@/lib/schema-changelog'
+import { hasReferenceSource, partitionStubs } from '@/lib/table-reference-rules'
 import {
   db,
   genId,

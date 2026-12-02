@@ -192,7 +192,7 @@ describe('definition fields', () => {
     const before = await captureWhiteboardState(wb.id)
     await updateColumn(col.id, { length: '60' }, SYSTEM)
     const after = await captureWhiteboardState(wb.id)
-    const diff = diffBoards(before as any, after as any)
+    const diff = diffBoards(before, after)
     const fields = diff.changed.flatMap((e) => e.fields.map((f) => f.field))
     expect(fields).toContain('length')
   })

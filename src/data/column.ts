@@ -10,12 +10,12 @@ import {
 } from './already-exists'
 import type { CreateColumn, CreateColumnInput, UpdateColumn } from './schema'
 import type { Column } from './models'
+import type { IdClaim } from './already-exists'
+import type { ChangeContext } from '@/lib/schema-changelog'
 import {
   ColumnOnReferenceError,
   hasReferenceSource,
 } from '@/lib/table-reference-rules'
-import type { IdClaim } from './already-exists'
-import type { ChangeContext } from '@/lib/schema-changelog'
 import {
   db,
   genId,
