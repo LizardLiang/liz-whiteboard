@@ -13,6 +13,10 @@ import type { Column } from './models'
 import type { IdClaim } from './already-exists'
 import type { ChangeContext } from '@/lib/schema-changelog'
 import {
+  ColumnOnReferenceError,
+  hasReferenceSource,
+} from '@/lib/table-reference-rules'
+import {
   db,
   genId,
   insert,
@@ -177,8 +181,25 @@ function columnClaim(validated: CreateColumn): IdClaim {
   }
 }
 
+/**
+ * A reference node's columns are stubs written only by table-reference.ts,
+ * each tied to a source column. A column created here would have no source
+ * column, so it could never resolve and would show as missing forever.
+ */
+function refuseColumnOnReference(tableId: string): void {
+  const row = db
+    .prepare(
+      'SELECT "sourceTableId", "sourceWhiteboardId" FROM "DiagramTable" WHERE "id" = ?',
+    )
+    .get(tableId) as
+    | { sourceTableId: string | null; sourceWhiteboardId: string | null }
+    | undefined
+  if (row && hasReferenceSource(row)) throw new ColumnOnReferenceError()
+}
+
 /** Insert a column and record its creation. Callers own the transaction. */
 function insertColumn(validated: CreateColumn, ctx: ChangeContext): Column {
+  refuseColumnOnReference(validated.tableId)
   assertIdFree(columnClaim(validated))
   const id = validated.id ?? genId()
   const ts = nowMs()
@@ -241,6 +262,7 @@ export async function createColumn(
   try {
     return transaction(() => insertColumn(validated, ctx))
   } catch (error) {
+    if (error instanceof ColumnOnReferenceError) throw error
     rethrowIdTaken(error, validated)
     throw new Error(
       `Failed to create column: ${error instanceof Error ? error.message : 'Unknown error'}`,
@@ -271,6 +293,7 @@ export async function createColumns(
   try {
     return transaction(() => validated.map((data) => insertColumn(data, ctx)))
   } catch (error) {
+    if (error instanceof ColumnOnReferenceError) throw error
     if (isIdRefusal(error) || refusesAnyId(error, validated)) {
       throw new Error('Failed to create columns')
     }

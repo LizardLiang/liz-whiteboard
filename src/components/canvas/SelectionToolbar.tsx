@@ -557,7 +557,8 @@ export function SelectionToolbar({
   // pure `text` element takes alignment even though it takes no fill, stroke
   // or corner. That set is exactly `arrange` — every paintable element, text
   // included, connectors excluded — so it is reused rather than recomputed.
-  const alignable = sets.arrange
+  // A picture carries no label, so it takes no text controls.
+  const alignable = sets.arrange.filter((element) => element.kind !== 'image')
   const activeTextAlign = shared(
     alignable,
     (element) => element.style.textAlign,
@@ -622,7 +623,8 @@ export function SelectionToolbar({
       className="absolute z-10 flex items-center gap-1 rounded-md border bg-background/90 p-1 shadow-sm backdrop-blur-sm"
       style={{
         left: anchor.x,
-        top: anchor.y - (tableMode ? TABLE_TOOLBAR_OFFSET : STYLE_TOOLBAR_OFFSET),
+        top:
+          anchor.y - (tableMode ? TABLE_TOOLBAR_OFFSET : STYLE_TOOLBAR_OFFSET),
         // Centred on the selection and sitting entirely above it. A transform
         // rather than a measured width, which would need a layout pass and
         // would be wrong on the first frame of every selection.

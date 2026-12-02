@@ -34,6 +34,19 @@ export const canvasZhTW: DeepStringRecord<typeof canvasEn> = {
     pan: '平移',
     text: '文字',
     table: '表格',
+    image: '插入圖片',
+  },
+  image: {
+    dropHint: '放開滑鼠，把圖片加到畫板',
+    error: {
+      size: '圖片超過 10 MB',
+      type: '不支援這種檔案格式，請使用 PNG、JPEG、WebP 或 GIF',
+      dimensions: '圖片任一邊超過 20,000 像素',
+      permission: '你沒有在這個畫板新增圖片的權限',
+      rate: '上傳次數太多，請一分鐘後再試',
+      network: '上傳失敗，請檢查網路後再試一次',
+      unreadable: '無法讀取這張圖片',
+    },
   },
   shape: {
     rectangle: '矩形',

@@ -12,6 +12,7 @@
 // The board renders through CanvasBoard's `isPublic` mode: no toolbar, no
 // mutations, and no Socket.IO connection is ever opened on this path.
 
+import { useMemo } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { getSharedCanvasBoard } from '@/routes/api/canvas-share'
@@ -35,6 +36,7 @@ const PUBLIC_VIEWER_ID = 'public-viewer'
 export function SharedCanvasBoardPage() {
   const t = useT()
   const { token } = Route.useParams()
+  const assetAccess = useMemo(() => ({ share: token }), [token])
 
   // Public endpoint that resolves rather than throws, same as
   // getSharedWhiteboard — retry:false avoids a multi-retry spinner delay in
@@ -91,6 +93,7 @@ export function SharedCanvasBoardPage() {
           initialElements={result.elements}
           initialSettings={result.settings}
           isPublic
+          assetAccess={assetAccess}
         />
       </div>
     </div>

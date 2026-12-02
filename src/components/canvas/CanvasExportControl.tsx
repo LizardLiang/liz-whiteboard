@@ -5,6 +5,7 @@ import { cardRoleLabelsOf } from './card-role-labels'
 import type { ExportImageDialogOptions } from '@/components/whiteboard/ExportImageDialog'
 import type { CanvasTheme, DiagramStyle } from '@/lib/canvas-engine/render'
 import type { Scene } from '@/lib/canvas-engine/scene'
+import type { CanvasAssetAccess } from '@/lib/canvas-asset/url'
 import { Button } from '@/components/ui/button'
 import { useT } from '@/lib/i18n/use-t'
 import { tError } from '@/lib/i18n/t-error'
@@ -16,6 +17,7 @@ interface CanvasExportControlProps {
   theme: CanvasTheme
   diagramStyle?: DiagramStyle
   filename?: string | null
+  assetAccess?: CanvasAssetAccess
   getBackgroundColor: () => string
 }
 
@@ -24,6 +26,7 @@ export function CanvasExportControl({
   theme,
   diagramStyle,
   filename,
+  assetAccess,
   getBackgroundColor,
 }: CanvasExportControlProps) {
   const t = useT()
@@ -41,6 +44,7 @@ export function CanvasExportControl({
           background,
           backgroundColor: getBackgroundColor(),
           filename,
+          assetAccess,
         })
         toast.success(t('canvas.export.success'))
       } catch (error) {
@@ -53,7 +57,7 @@ export function CanvasExportControl({
         throw error
       }
     },
-    [diagramStyle, filename, getBackgroundColor, scene, t, theme],
+    [assetAccess, diagramStyle, filename, getBackgroundColor, scene, t, theme],
   )
 
   return (

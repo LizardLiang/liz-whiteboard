@@ -204,6 +204,18 @@ function toEngineTable(
   return normalizeTable(props.table)
 }
 
+/** An image element's picture reference, read back from stored props. */
+function toEngineImage(
+  props: CanvasElementProps | null | undefined,
+): CanvasElement['image'] {
+  if (!props || props.kind !== 'image') return undefined
+  return {
+    assetId: props.assetId,
+    naturalWidth: props.naturalWidth,
+    naturalHeight: props.naturalHeight,
+  }
+}
+
 /**
  * The stored `props` for an engine element — the inverse of
  * `toEngineConnector`/`toEngineGroup`.
@@ -226,6 +238,12 @@ function toStoredProps(element: CanvasElement): CanvasElementProps {
       throw new Error(`Table element ${element.id} has no table`)
     }
     return { kind: 'table', table: normalizeTable(element.table) }
+  }
+  if (element.kind === 'image') {
+    if (!element.image) {
+      throw new Error(`Image element ${element.id} has no image`)
+    }
+    return { kind: 'image', ...element.image }
   }
   if (element.kind === 'group') {
     if (!element.group) {
@@ -286,6 +304,7 @@ export function toEngineElement(record: CanvasElementRecord): CanvasElement {
   const connector = toEngineConnector(record.props)
   const group = toEngineGroup(record.props)
   const table = toEngineTable(record.props)
+  const image = toEngineImage(record.props)
   return {
     id: record.id,
     kind: record.kind,
@@ -304,6 +323,7 @@ export function toEngineElement(record: CanvasElementRecord): CanvasElement {
     ...(connector ? { connector } : {}),
     ...(group ? { group } : {}),
     ...(table ? { table } : {}),
+    ...(image ? { image } : {}),
   }
 }
 
@@ -442,6 +462,7 @@ export function fromElementSnapshot(
   const connector = toEngineConnector(snapshot.props)
   const group = toEngineGroup(snapshot.props)
   const table = toEngineTable(snapshot.props)
+  const image = toEngineImage(snapshot.props)
   return {
     id: snapshot.id,
     kind: snapshot.kind,
@@ -461,5 +482,7 @@ export function fromElementSnapshot(
     ...(connector ? { connector } : {}),
     ...(group ? { group } : {}),
     ...(table ? { table } : {}),
+    // An undone image delete gets its picture reference back from the props.
+    ...(image ? { image } : {}),
   }
 }

@@ -257,6 +257,45 @@ test.describe('paste', () => {
       .toBe(2)
   })
 
+  test('pasting text into the custom-colour hex field does not clone the copied element', async ({
+    page,
+  }) => {
+    await openBoard(page)
+    await drawEllipse(page)
+    await chord(page, 'c')
+    expect(ellipsesOf(await engine(page))).toHaveLength(1)
+
+    await selectionBar(page)
+      .getByRole('button', { name: 'Fill', exact: true })
+      .click()
+    await page.getByRole('button', { name: 'Custom fill colour' }).click()
+    const hex = page.getByRole('textbox', { name: 'Custom fill hex' })
+    await hex.focus()
+
+    // A `paste` event aimed at the field, as Ctrl+V into it produces. It
+    // bubbles up through the popover to the board, which used to clone the
+    // internal clipboard on it.
+    await hex.evaluate((input) => {
+      const data = new DataTransfer()
+      data.setData('text/plain', '#12ab34')
+      input.dispatchEvent(
+        new ClipboardEvent('paste', {
+          clipboardData: data,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+    })
+    await settle(page)
+
+    // The board did not act on it: still exactly one ellipse, in memory and
+    // after a reload.
+    expect(ellipsesOf(await engine(page))).toHaveLength(1)
+    await page.reload()
+    await waitForBoard(page)
+    expect(ellipsesOf(await engine(page))).toHaveLength(1)
+  })
+
   test('selects the copy, not what was copied', async ({ page }) => {
     await openBoard(page)
     await drawEllipse(page)

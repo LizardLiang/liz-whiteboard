@@ -219,6 +219,7 @@ export function elementContainsPoint(
       )
     case 'text':
     case 'table':
+    case 'image':
       // A table is its rect: every cell is inside it.
       return rectContainsPoint(rect, point)
     case 'ellipse':

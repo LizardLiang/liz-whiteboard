@@ -24,6 +24,7 @@ function recorder() {
     measureText: (text) => text.length * 8,
     rect: (x) => void xs.push(x),
     ellipse: (cx) => void xs.push(cx),
+    image: (x) => void xs.push(x),
     beginPath: noop,
     moveTo: (x) => void xs.push(x),
     lineTo: noop,

@@ -32,6 +32,7 @@ export type CanvasElementKind =
   | 'connector'
   | 'group'
   | 'table'
+  | 'image'
 
 /**
  * The SHAPE kinds: four ways of drawing one world rect.
@@ -262,13 +263,7 @@ export interface CanvasTextRun {
  * (see `effectiveRole`).
  */
 export type CanvasElementRole =
-  | 'trigger'
-  | 'action'
-  | 'system'
-  | 'data'
-  | 'note'
-  | 'none'
-  | null
+  'trigger' | 'action' | 'system' | 'data' | 'note' | 'none' | null
 
 /** Card shadow: `auto` follows the role, `on` / `off` force it. */
 export type CanvasCardShadow = 'auto' | 'on' | 'off'
@@ -507,6 +502,19 @@ export interface CanvasElement {
    * `width`/`height` are derived from the rows and columns on every op.
    */
   table?: CanvasTable
+  /**
+   * Present exactly when `kind === 'image'`, absent otherwise. The picture's
+   * bytes are not in the scene: `assetId` names a stored upload, and the
+   * natural size is the aspect ratio a resize keeps.
+   */
+  image?: CanvasImage
+}
+
+/** What an image element knows about its picture. */
+export interface CanvasImage {
+  assetId: string
+  naturalWidth: number
+  naturalHeight: number
 }
 
 /**

@@ -17,6 +17,7 @@ import { Route as RegisterRouteImport } from './routes/register'
 import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as RevokeRouteImport } from './routes/revoke'
 import { Route as TokenRouteImport } from './routes/token'
+import { Route as ApiCanvasAssetsRouteImport } from './routes/api/canvas-assets'
 import { Route as ApiCanvasBoardsRouteImport } from './routes/api/canvas-boards'
 import { Route as ApiCollabTokenRouteImport } from './routes/api/collab-token'
 import { Route as ApiMcpLifecycleRouteImport } from './routes/api/mcp-lifecycle'
@@ -33,6 +34,7 @@ import { Route as SettingsConnectionsRouteImport } from './routes/settings/conne
 import { Route as ShareTokenRouteImport } from './routes/share.$token'
 import { Route as SignupTokenRouteImport } from './routes/signup.$token'
 import { Route as WhiteboardWhiteboardIdRouteImport } from './routes/whiteboard/$whiteboardId'
+import { Route as ApiCanvasAssetsAssetIdRouteImport } from './routes/api/canvas-assets.$assetId'
 import { Route as InviteEmailTokenRouteImport } from './routes/invite.email.$token'
 import { Route as ProjectProjectIdIndexRouteImport } from './routes/project.$projectId.index'
 import { Route as RenderCanvasTokenRouteImport } from './routes/render.canvas.$token'
@@ -77,6 +79,11 @@ const RevokeRoute = RevokeRouteImport.update({
 const TokenRoute = TokenRouteImport.update({
   id: '/token',
   path: '/token',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiCanvasAssetsRoute = ApiCanvasAssetsRouteImport.update({
+  id: '/api/canvas-assets',
+  path: '/api/canvas-assets',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiCanvasBoardsRoute = ApiCanvasBoardsRouteImport.update({
@@ -159,6 +166,11 @@ const WhiteboardWhiteboardIdRoute = WhiteboardWhiteboardIdRouteImport.update({
   path: '/whiteboard/$whiteboardId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiCanvasAssetsAssetIdRoute = ApiCanvasAssetsAssetIdRouteImport.update({
+  id: '/$assetId',
+  path: '/$assetId',
+  getParentRoute: () => ApiCanvasAssetsRoute,
+} as any)
 const InviteEmailTokenRoute = InviteEmailTokenRouteImport.update({
   id: '/invite/email/$token',
   path: '/invite/email/$token',
@@ -195,6 +207,7 @@ export interface FileRoutesByFullPath {
   '/reset-password': typeof ResetPasswordRoute
   '/revoke': typeof RevokeRoute
   '/token': typeof TokenRoute
+  '/api/canvas-assets': typeof ApiCanvasAssetsRouteWithChildren
   '/api/canvas-boards': typeof ApiCanvasBoardsRoute
   '/api/collab-token': typeof ApiCollabTokenRoute
   '/api/mcp-lifecycle': typeof ApiMcpLifecycleRoute
@@ -211,6 +224,7 @@ export interface FileRoutesByFullPath {
   '/share/$token': typeof ShareTokenRoute
   '/signup/$token': typeof SignupTokenRoute
   '/whiteboard/$whiteboardId': typeof WhiteboardWhiteboardIdRoute
+  '/api/canvas-assets/$assetId': typeof ApiCanvasAssetsAssetIdRoute
   '/invite/email/$token': typeof InviteEmailTokenRoute
   '/render/canvas/$token': typeof RenderCanvasTokenRoute
   '/render/whiteboard/$token': typeof RenderWhiteboardTokenRoute
@@ -226,6 +240,7 @@ export interface FileRoutesByTo {
   '/reset-password': typeof ResetPasswordRoute
   '/revoke': typeof RevokeRoute
   '/token': typeof TokenRoute
+  '/api/canvas-assets': typeof ApiCanvasAssetsRouteWithChildren
   '/api/canvas-boards': typeof ApiCanvasBoardsRoute
   '/api/collab-token': typeof ApiCollabTokenRoute
   '/api/mcp-lifecycle': typeof ApiMcpLifecycleRoute
@@ -241,6 +256,7 @@ export interface FileRoutesByTo {
   '/share/$token': typeof ShareTokenRoute
   '/signup/$token': typeof SignupTokenRoute
   '/whiteboard/$whiteboardId': typeof WhiteboardWhiteboardIdRoute
+  '/api/canvas-assets/$assetId': typeof ApiCanvasAssetsAssetIdRoute
   '/invite/email/$token': typeof InviteEmailTokenRoute
   '/render/canvas/$token': typeof RenderCanvasTokenRoute
   '/render/whiteboard/$token': typeof RenderWhiteboardTokenRoute
@@ -257,6 +273,7 @@ export interface FileRoutesById {
   '/reset-password': typeof ResetPasswordRoute
   '/revoke': typeof RevokeRoute
   '/token': typeof TokenRoute
+  '/api/canvas-assets': typeof ApiCanvasAssetsRouteWithChildren
   '/api/canvas-boards': typeof ApiCanvasBoardsRoute
   '/api/collab-token': typeof ApiCollabTokenRoute
   '/api/mcp-lifecycle': typeof ApiMcpLifecycleRoute
@@ -273,6 +290,7 @@ export interface FileRoutesById {
   '/share/$token': typeof ShareTokenRoute
   '/signup/$token': typeof SignupTokenRoute
   '/whiteboard/$whiteboardId': typeof WhiteboardWhiteboardIdRoute
+  '/api/canvas-assets/$assetId': typeof ApiCanvasAssetsAssetIdRoute
   '/invite/email/$token': typeof InviteEmailTokenRoute
   '/render/canvas/$token': typeof RenderCanvasTokenRoute
   '/render/whiteboard/$token': typeof RenderWhiteboardTokenRoute
@@ -290,6 +308,7 @@ export interface FileRouteTypes {
     | '/reset-password'
     | '/revoke'
     | '/token'
+    | '/api/canvas-assets'
     | '/api/canvas-boards'
     | '/api/collab-token'
     | '/api/mcp-lifecycle'
@@ -306,6 +325,7 @@ export interface FileRouteTypes {
     | '/share/$token'
     | '/signup/$token'
     | '/whiteboard/$whiteboardId'
+    | '/api/canvas-assets/$assetId'
     | '/invite/email/$token'
     | '/render/canvas/$token'
     | '/render/whiteboard/$token'
@@ -321,6 +341,7 @@ export interface FileRouteTypes {
     | '/reset-password'
     | '/revoke'
     | '/token'
+    | '/api/canvas-assets'
     | '/api/canvas-boards'
     | '/api/collab-token'
     | '/api/mcp-lifecycle'
@@ -336,6 +357,7 @@ export interface FileRouteTypes {
     | '/share/$token'
     | '/signup/$token'
     | '/whiteboard/$whiteboardId'
+    | '/api/canvas-assets/$assetId'
     | '/invite/email/$token'
     | '/render/canvas/$token'
     | '/render/whiteboard/$token'
@@ -351,6 +373,7 @@ export interface FileRouteTypes {
     | '/reset-password'
     | '/revoke'
     | '/token'
+    | '/api/canvas-assets'
     | '/api/canvas-boards'
     | '/api/collab-token'
     | '/api/mcp-lifecycle'
@@ -367,6 +390,7 @@ export interface FileRouteTypes {
     | '/share/$token'
     | '/signup/$token'
     | '/whiteboard/$whiteboardId'
+    | '/api/canvas-assets/$assetId'
     | '/invite/email/$token'
     | '/render/canvas/$token'
     | '/render/whiteboard/$token'
@@ -383,6 +407,7 @@ export interface RootRouteChildren {
   ResetPasswordRoute: typeof ResetPasswordRoute
   RevokeRoute: typeof RevokeRoute
   TokenRoute: typeof TokenRoute
+  ApiCanvasAssetsRoute: typeof ApiCanvasAssetsRouteWithChildren
   ApiCanvasBoardsRoute: typeof ApiCanvasBoardsRoute
   ApiCollabTokenRoute: typeof ApiCollabTokenRoute
   ApiMcpLifecycleRoute: typeof ApiMcpLifecycleRoute
@@ -460,6 +485,13 @@ declare module '@tanstack/react-router' {
       path: '/token'
       fullPath: '/token'
       preLoaderRoute: typeof TokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/canvas-assets': {
+      id: '/api/canvas-assets'
+      path: '/api/canvas-assets'
+      fullPath: '/api/canvas-assets'
+      preLoaderRoute: typeof ApiCanvasAssetsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/canvas-boards': {
@@ -574,6 +606,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof WhiteboardWhiteboardIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/canvas-assets/$assetId': {
+      id: '/api/canvas-assets/$assetId'
+      path: '/$assetId'
+      fullPath: '/api/canvas-assets/$assetId'
+      preLoaderRoute: typeof ApiCanvasAssetsAssetIdRouteImport
+      parentRoute: typeof ApiCanvasAssetsRoute
+    }
     '/invite/email/$token': {
       id: '/invite/email/$token'
       path: '/invite/email/$token'
@@ -612,6 +651,18 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface ApiCanvasAssetsRouteChildren {
+  ApiCanvasAssetsAssetIdRoute: typeof ApiCanvasAssetsAssetIdRoute
+}
+
+const ApiCanvasAssetsRouteChildren: ApiCanvasAssetsRouteChildren = {
+  ApiCanvasAssetsAssetIdRoute: ApiCanvasAssetsAssetIdRoute,
+}
+
+const ApiCanvasAssetsRouteWithChildren = ApiCanvasAssetsRoute._addFileChildren(
+  ApiCanvasAssetsRouteChildren,
+)
+
 interface ProjectProjectIdRouteChildren {
   ProjectProjectIdIndexRoute: typeof ProjectProjectIdIndexRoute
   ProjectProjectIdFolderFolderIdRoute: typeof ProjectProjectIdFolderFolderIdRoute
@@ -634,6 +685,7 @@ const rootRouteChildren: RootRouteChildren = {
   ResetPasswordRoute: ResetPasswordRoute,
   RevokeRoute: RevokeRoute,
   TokenRoute: TokenRoute,
+  ApiCanvasAssetsRoute: ApiCanvasAssetsRouteWithChildren,
   ApiCanvasBoardsRoute: ApiCanvasBoardsRoute,
   ApiCollabTokenRoute: ApiCollabTokenRoute,
   ApiMcpLifecycleRoute: ApiMcpLifecycleRoute,

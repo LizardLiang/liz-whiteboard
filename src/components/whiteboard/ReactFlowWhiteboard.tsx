@@ -149,6 +149,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { parseColumnHandleId } from '@/lib/react-flow/edge-routing'
+import { countRetargetDeletes } from '@/lib/react-flow/reference-retarget'
 import {
   applyRelationshipUpdate,
   buildReconnectPatch,
@@ -899,7 +900,6 @@ function ReactFlowWhiteboardInner({
       sourceTableId: string
       sourceColumnIds: Array<string>
     }
-    pendingDeleteCount: number
   } | null>(null)
 
   // The picker's file/table/column catalogue. Fetched only while the picker is
@@ -1026,21 +1026,12 @@ function ReactFlowWhiteboardInner({
     [navigate],
   )
 
-  // Re-open the picker on an existing reference. The delete count is computed
-  // from the edges currently on the canvas, so the warning is about THIS
-  // board's state rather than a guess.
+  // Re-open the picker on an existing reference. The picker recomputes the
+  // delete count from the edges on the canvas as the selection changes.
   const handleRetargetReference = useCallback(
     (tableId: string) => {
       const reference = tableReferences.find((r) => r.table.id === tableId)
       if (!reference) return
-      const stubIds = new Set(reference.columns.map((c) => c.id))
-      const affected = edges.filter(
-        (edge) =>
-          (edge.source === tableId || edge.target === tableId) &&
-          [edge.sourceHandle, edge.targetHandle].some((handle) =>
-            handle ? [...stubIds].some((id) => handle.includes(id)) : false,
-          ),
-      ).length
       setPendingReference({
         mode: 'retarget',
         tableId,
@@ -1051,10 +1042,9 @@ function ReactFlowWhiteboardInner({
             .map((c) => c.sourceColumnId)
             .filter((id): id is string => id !== null),
         },
-        pendingDeleteCount: affected,
       })
     },
-    [tableReferences, edges],
+    [tableReferences],
   )
 
   // Reference nodes for the canvas. `isPublic` withholds the jump callback:
@@ -4661,7 +4651,23 @@ function ReactFlowWhiteboardInner({
             targets={referenceTargets}
             isLoading={isLoadingTargets}
             initial={pendingReference.initial}
-            pendingDeleteCount={pendingReference.pendingDeleteCount}
+            computeDeleteCount={
+              pendingReference.mode === 'retarget' && pendingReference.tableId
+                ? (selection) => {
+                    const reference = tableReferences.find(
+                      (r) => r.table.id === pendingReference.tableId,
+                    )
+                    if (!reference) return 0
+                    return countRetargetDeletes({
+                      tableId: reference.table.id,
+                      stubs: reference.columns,
+                      edges,
+                      currentSourceTableId: reference.table.sourceTableId,
+                      selection,
+                    })
+                  }
+                : undefined
+            }
             onConfirm={(selection) => {
               if (pendingReference.mode === 'retarget') {
                 if (pendingReference.tableId) {
@@ -4711,7 +4717,6 @@ function ReactFlowWhiteboardInner({
                 setPendingReference({
                   mode: 'create',
                   dropPoint: dropPoint ?? viewportCentre(),
-                  pendingDeleteCount: 0,
                 })
               }
               onAutoLayoutClick={() => handleAutoLayoutClick(nodes.length)}
@@ -4842,7 +4847,6 @@ function ReactFlowWhiteboardInner({
                       setPendingReference({
                         mode: 'create',
                         dropPoint,
-                        pendingDeleteCount: 0,
                       })
               }
               areaNodes={areaNodes}

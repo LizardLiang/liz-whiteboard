@@ -524,3 +524,33 @@ describe('group conversions', () => {
     expect(scene.byId.get(GROUP_PROPS.childIds[0])).toBeDefined()
   })
 })
+
+describe('image conversions', () => {
+  const IMAGE_PROPS = {
+    kind: 'image' as const,
+    assetId: '3f6c1b8e-2f0a-4d57-9a53-1c2d3e4f5a6b',
+    naturalWidth: 1200,
+    naturalHeight: 800,
+  }
+
+  it('survives the undo snapshot round trip with its picture reference', () => {
+    // An undone image delete restores the element from its snapshot. A
+    // snapshot that lost the reference left an image element with no asset,
+    // and the next write of it threw.
+    const element = toEngineElement(
+      record('img1', { kind: 'image', props: IMAGE_PROPS }),
+    )
+    const restored = fromElementSnapshot(toElementSnapshot('board-1', element))
+    expect(restored.image).toEqual({
+      assetId: IMAGE_PROPS.assetId,
+      naturalWidth: 1200,
+      naturalHeight: 800,
+    })
+    expect(toCreateInput('board-1', restored).props).toEqual(IMAGE_PROPS)
+  })
+
+  it('gives a non-image snapshot no image KEY at all', () => {
+    const snapshot = toElementSnapshot('board-1', toEngineElement(record('a')))
+    expect(fromElementSnapshot(snapshot)).not.toHaveProperty('image')
+  })
+})

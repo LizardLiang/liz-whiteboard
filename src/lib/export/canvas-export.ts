@@ -12,8 +12,10 @@ import type {
 import type {
   CanvasFontSpec,
   PersistentRenderTarget,
+  RenderImageSource,
   RenderPaint,
 } from '@/lib/canvas-engine/render-target'
+import type { CanvasAssetAccess } from '@/lib/canvas-asset/url'
 import type { Point } from '@/lib/canvas-engine/camera'
 import type { Scene } from '@/lib/canvas-engine/scene'
 import type { WorldRect } from '@/lib/canvas-engine/hit-test'
@@ -22,7 +24,10 @@ import {
   CanvasRenderTarget,
   FONT_FAMILY,
   canvasFont,
+  drawImagePlaceholder,
 } from '@/lib/canvas-engine/render-target'
+import { canvasAssetUrl } from '@/lib/canvas-asset/url'
+import { LOAD_TIMEOUT_MS, imageCache } from '@/lib/canvas-asset/image-cache'
 import {
   CONNECTOR_ARROW_SIZE,
   fontSpecOf,
@@ -56,6 +61,8 @@ export interface CanvasExportOptions {
   diagramStyle?: DiagramStyle
   /** Translated card role names for the chip; English when absent. */
   roleLabels?: CardRoleLabels
+  /** How this viewer reads uploaded images; null for a signed-in session. */
+  assetAccess?: CanvasAssetAccess
 }
 
 interface SvgSerializationOptions {
@@ -67,6 +74,11 @@ interface SvgSerializationOptions {
   prepared?: PreparedCanvasExport
   diagramStyle?: DiagramStyle
   roleLabels?: CardRoleLabels
+  /**
+   * Uploaded pictures as `data:` URLs by asset id, fetched by the caller. An
+   * image whose id is missing is exported as the placeholder rect.
+   */
+  imageHrefs?: ReadonlyMap<string, string>
 }
 
 interface PreparedCanvasExport {
@@ -81,8 +93,15 @@ function isDrawable(
   if (element.connector) {
     return element.style.strokeWidth > 0 && connectorPath !== null
   }
-  // A table always draws: its cells carry fills and text of their own.
-  if (element.kind === 'group' || element.kind === 'table') return true
+  // A table always draws: its cells carry fills and text of their own. An
+  // image is its picture.
+  if (
+    element.kind === 'group' ||
+    element.kind === 'table' ||
+    element.kind === 'image'
+  ) {
+    return true
+  }
   if ((element.text ?? '').length > 0) return true
   return element.style.fill !== 'none' || element.style.strokeWidth > 0
 }
@@ -295,7 +314,25 @@ class SvgRenderTarget implements PersistentRenderTarget {
 
   constructor(
     private readonly measure: (text: string, spec: CanvasFontSpec) => number,
+    private readonly imageHrefs: ReadonlyMap<string, string> = new Map(),
   ) {}
+
+  image(
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    source: RenderImageSource,
+  ): void {
+    const href = this.imageHrefs.get(source.assetId)
+    if (!href) {
+      drawImagePlaceholder(this, x, y, width, height, true)
+      return
+    }
+    this.nodes.push(
+      `<image x="${n(x)}" y="${n(y)}" width="${n(width)}" height="${n(height)}" preserveAspectRatio="none" href="${xml(href)}"/>`,
+    )
+  }
 
   measureText(text: string, spec: CanvasFontSpec): number {
     return this.measure(text, spec)
@@ -441,12 +478,13 @@ export function serializeCanvasSceneSvg({
   prepared,
   diagramStyle,
   roleLabels,
+  imageHrefs,
 }: SvgSerializationOptions): string {
   const look = cardLookOf(diagramStyle, theme, roleLabels)
   const preparedExport =
     prepared ?? prepareCanvasExport(scene, measureText, look)
   const bounds = preparedExport.bounds
-  const target = new SvgRenderTarget(measureText)
+  const target = new SvgRenderTarget(measureText, imageHrefs)
   renderPersistentScene(
     target,
     scene,
@@ -485,6 +523,53 @@ function scratchMeasurer(): (text: string, spec: CanvasFontSpec) => number {
     ctx.font = canvasFont(spec)
     return ctx.measureText(text).width
   }
+}
+
+/** The asset ids of every picture in the scene, each once. */
+export function sceneImageAssetIds(scene: Scene): Array<string> {
+  const ids = new Set<string>()
+  for (const element of scene.elements) {
+    if (element.image) ids.add(element.image.assetId)
+  }
+  return [...ids]
+}
+
+function blobDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result))
+    reader.onerror = () => reject(new Error('Could not read the image'))
+    reader.readAsDataURL(blob)
+  })
+}
+
+/**
+ * Fetch each picture and inline it as a `data:` URL, so the SVG stands alone.
+ * A picture that cannot be fetched is left out and exports as the placeholder.
+ */
+export async function fetchImageHrefs(
+  scene: Scene,
+  access: CanvasAssetAccess | undefined,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Map<string, string>> {
+  const hrefs = new Map<string, string>()
+  await Promise.all(
+    sceneImageAssetIds(scene).map(async (assetId) => {
+      try {
+        // The timeout covers the body read too, so a stalled picture is left
+        // out after LOAD_TIMEOUT_MS instead of hanging the export.
+        const response = await fetchImpl(canvasAssetUrl(assetId, access), {
+          credentials: 'same-origin',
+          signal: AbortSignal.timeout(LOAD_TIMEOUT_MS),
+        })
+        if (!response.ok) return
+        hrefs.set(assetId, await blobDataUrl(await response.blob()))
+      } catch {
+        // Left out (failed or timed out): the placeholder stands in for it.
+      }
+    }),
+  )
+  return hrefs
 }
 
 function downloadBlob(blob: Blob, filename: string): void {
@@ -537,6 +622,7 @@ export async function exportCanvasScene(
   const stem = sanitizeFilename(options.filename)
 
   if (options.format === 'svg') {
+    const imageHrefs = await fetchImageHrefs(options.scene, options.assetAccess)
     const svg = serializeCanvasSceneSvg({
       scene: options.scene,
       theme: options.theme,
@@ -546,6 +632,7 @@ export async function exportCanvasScene(
       prepared,
       diagramStyle: options.diagramStyle,
       roleLabels: options.roleLabels,
+      imageHrefs,
     })
     downloadBlob(
       new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }),
@@ -553,6 +640,17 @@ export async function exportCanvasScene(
     )
     return
   }
+
+  // Every picture must be decoded before the single synchronous render below,
+  // or it would export as the loading placeholder. The URLs are same-origin,
+  // so the canvas stays untainted and `toBlob` keeps working.
+  const imageUrlOf = (assetId: string) =>
+    canvasAssetUrl(assetId, options.assetAccess)
+  await Promise.all(
+    sceneImageAssetIds(options.scene).map((assetId) =>
+      imageCache.load(imageUrlOf(assetId)),
+    ),
+  )
 
   const canvas = document.createElement('canvas')
   const dimensions = pngExportDimensions(bounds)
@@ -573,7 +671,7 @@ export async function exportCanvasScene(
     ctx.fillRect(bounds.x, bounds.y, bounds.width, bounds.height)
   }
   renderPersistentScene(
-    new CanvasRenderTarget(ctx),
+    new CanvasRenderTarget(ctx, imageUrlOf),
     options.scene,
     options.theme,
     undefined,

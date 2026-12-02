@@ -95,6 +95,7 @@ import type {
   DiagramStyle,
 } from './card-style'
 import type { AlignmentGuide } from './alignment'
+import type { CanvasAssetAccess } from '@/lib/canvas-asset/url'
 import type { Camera, Point } from './camera'
 import type { QuickCreateDirection } from './quick-create'
 import type { WorldRect } from './hit-test'
@@ -111,6 +112,7 @@ import type {
   RenderPaint,
   RenderPathCommand,
 } from './render-target'
+import { canvasAssetUrl } from '@/lib/canvas-asset/url'
 
 export { FONT_FAMILY, canvasFont } from './render-target'
 
@@ -148,6 +150,25 @@ export const RESIZE_HANDLES: ReadonlyArray<ResizeHandle> = [
   'sw',
   'w',
 ]
+
+/** The four corner grips: all an image shows, since its aspect ratio is locked. */
+export const CORNER_HANDLES: ReadonlyArray<ResizeHandle> = [
+  'nw',
+  'ne',
+  'se',
+  'sw',
+]
+
+/**
+ * The grips an element shows and answers to. An image resizes from its
+ * corners only, so an edge grip would promise a stretch it cannot do. The
+ * drawing and the hit-test both read this, so they cannot disagree.
+ */
+export function resizeHandlesOf(
+  element: Pick<CanvasElement, 'kind'>,
+): ReadonlyArray<ResizeHandle> {
+  return element.kind === 'image' ? CORNER_HANDLES : RESIZE_HANDLES
+}
 
 /** A rectangle in SCREEN space (viewport-relative CSS pixels). */
 export interface ScreenRect {
@@ -271,6 +292,11 @@ export interface DrawOptions {
    * the whole scene.
    */
   cull?: boolean
+  /**
+   * How this viewer reads uploaded images: a share or render token, or null
+   * for a signed-in session.
+   */
+  assetAccess?: CanvasAssetAccess
 }
 
 /** Opacity of everything outside a lit flow path. */
@@ -577,6 +603,8 @@ export function creationHandleTarget(
   // A table has no "same shape one gap to the right" either: its copies would
   // be whole new grids, not a next step in a flow.
   if (element.kind === 'table') return null
+  // Nor does a picture: its copies would be new uploads of the same bytes.
+  if (element.kind === 'image') return null
   return element
 }
 
@@ -1361,6 +1389,14 @@ function drawElement(
   } else if (element.kind === 'table') {
     drawTable(target, element, theme, openCellKey, zoom, cull)
     // The cells draw their own text; the table has no label of its own.
+    return null
+  } else if (element.kind === 'image') {
+    // A picture carries no label: there is no text to lay out.
+    if (element.image) {
+      target.image(element.x, element.y, element.width, element.height, {
+        assetId: element.image.assetId,
+      })
+    }
     return null
   } else if (element.kind === 'group') {
     // A group has no fill/stroke style of its own (FR-031) — its frame is
@@ -2367,7 +2403,7 @@ function drawSelectionOverlay(
     for (const element of selected) {
       if (element.connector) continue
       const grips = handleRects(camera, element)
-      for (const handle of RESIZE_HANDLES) {
+      for (const handle of resizeHandlesOf(element)) {
         const g = grips[handle]
         ctx.fillStyle = chrome.handleFill
         ctx.fillRect(g.x, g.y, g.width, g.height)
@@ -2885,7 +2921,10 @@ export function drawScene(
   ctx.translate(-camera.x, -camera.y)
 
   const editing = selection.editing
-  const target = new CanvasRenderTarget(ctx)
+  const assetAccess = options.assetAccess ?? null
+  const target = new CanvasRenderTarget(ctx, (assetId) =>
+    canvasAssetUrl(assetId, assetAccess),
+  )
   // No fade or lit path while typing or marquee-selecting: the board has to
   // stay readable then. Path dots stop with the path; dots on
   // every connector (`flowDots: 'always'`) keep running.

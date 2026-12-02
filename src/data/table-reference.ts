@@ -16,8 +16,9 @@
 import { z } from 'zod'
 
 import { claimClientId, refuseTakenIdAfterInsertError } from './already-exists'
-import type { Column, DiagramTable } from './models'
+import type { Column, DiagramTable, Relationship } from './models'
 import type { ChangeContext } from '@/lib/schema-changelog'
+import { hasReferenceSource, partitionStubs } from '@/lib/table-reference-rules'
 import {
   db,
   genId,
@@ -140,7 +141,7 @@ export type UpdateTableReferenceInput = z.input<
 
 /** True when this DiagramTable row is a cross-file reference, not a real table. */
 export function isTableReference(table: DiagramTable): boolean {
-  return table.sourceWhiteboardId !== null && table.sourceTableId !== null
+  return hasReferenceSource(table)
 }
 
 function projectIdOf(whiteboardId: string): string | null {
@@ -562,21 +563,26 @@ export async function updateTableReference(
   // column of the same name is a different thing entirely.
   const tableUnchanged = sourceTableId === existing.sourceTableId
   const keptIds = new Set(sourceColumnIds)
-  const survivors = tableUnchanged
-    ? currentStubs.filter(
-        (c) => c.sourceColumnId !== null && keptIds.has(c.sourceColumnId),
-      )
-    : []
-  const doomed = currentStubs.filter((c) => !survivors.includes(c))
+  const { survivors, doomed } = partitionStubs(currentStubs, {
+    tableUnchanged,
+    keptSourceColumnIds: keptIds,
+  })
 
-  const deletedRelationships = doomed.reduce((total, column) => {
-    const row = db
+  // A relationship whose two ends are both dropped stubs is one relationship,
+  // so collect distinct ids across every dropped stub.
+  const doomedRelationships = new Map<string, Relationship>()
+  for (const column of doomed) {
+    const rows = db
       .prepare(
-        'SELECT COUNT(*) AS n FROM "Relationship" WHERE "sourceColumnId" = ? OR "targetColumnId" = ?',
+        'SELECT * FROM "Relationship" WHERE "sourceColumnId" = ? OR "targetColumnId" = ?',
       )
-      .get(column.id, column.id) as { n: number }
-    return total + Number(row.n)
-  }, 0)
+      .all(column.id, column.id)
+      .map((r) => mapRelationship(r)!)
+    for (const relationship of rows) {
+      doomedRelationships.set(relationship.id, relationship)
+    }
+  }
+  const deletedRelationships = doomedRelationships.size
 
   const sourceFileName =
     (
@@ -588,25 +594,19 @@ export async function updateTableReference(
   const reference = transaction(() => {
     const beforeReference = readReference(tableId)
     const batchCtx = ensureBatch(ctx, 'reference')
+    for (const relationship of doomedRelationships.values()) {
+      recordChange(batchCtx, {
+        category: 'schema',
+        entityType: 'relationship',
+        action: 'delete',
+        entityId: relationship.id,
+        entityName: relationshipDisplayName(relationship),
+        tableId,
+        tableName: existing.name,
+        before: eventRow(relationship),
+      })
+    }
     for (const column of doomed) {
-      const cascaded = db
-        .prepare(
-          'SELECT * FROM "Relationship" WHERE "sourceColumnId" = ? OR "targetColumnId" = ?',
-        )
-        .all(column.id, column.id)
-        .map((r) => mapRelationship(r)!)
-      for (const relationship of cascaded) {
-        recordChange(batchCtx, {
-          category: 'schema',
-          entityType: 'relationship',
-          action: 'delete',
-          entityId: relationship.id,
-          entityName: relationshipDisplayName(relationship),
-          tableId,
-          tableName: existing.name,
-          before: eventRow(relationship),
-        })
-      }
       // Relationship's ON DELETE CASCADE on sourceColumnId/targetColumnId
       // removes the edges with the column.
       db.prepare('DELETE FROM "Column" WHERE "id" = ?').run(column.id)

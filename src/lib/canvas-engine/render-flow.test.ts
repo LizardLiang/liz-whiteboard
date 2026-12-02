@@ -26,6 +26,7 @@ function recorder() {
       log.push(`ellipse@${cx},${cy},r${rx}`)
       paints.push({ op: 'ellipse', paint })
     },
+    image: noop,
     beginPath: noop,
     moveTo: noop,
     lineTo: noop,

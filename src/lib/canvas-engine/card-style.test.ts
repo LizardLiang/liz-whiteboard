@@ -355,6 +355,7 @@ class Recorder implements PersistentRenderTarget {
   ellipse(cx: number, cy: number, rx: number, _ry: number, paint: RenderPaint) {
     this.calls.push({ kind: 'ellipse', payload: { cx, cy, rx, paint } })
   }
+  image() {}
   beginPath() {}
   moveTo() {}
   lineTo() {}

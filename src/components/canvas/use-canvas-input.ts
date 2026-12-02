@@ -115,7 +115,6 @@ import {
 import {
   CONNECTOR_ENDS,
   CREATION_HANDLE_DIRECTIONS,
-  RESIZE_HANDLES,
   connectorBendRect,
   connectorEndpointRects,
   creationHandleRects,
@@ -124,11 +123,17 @@ import {
   fontSpecOf,
   handleRects,
   layoutElementText,
+  resizeHandlesOf,
   textFrame,
   textOriginY,
   todoBoxAt,
   withinCreationHandleReach,
 } from '@/lib/canvas-engine/render'
+import {
+  aspectLockedResize,
+  imageAspect,
+  relockImageRect,
+} from '@/lib/canvas-engine/image-resize'
 import { quickCreatePlacement } from '@/lib/canvas-engine/quick-create'
 import { cloneTargets, planClone } from '@/lib/canvas-engine/clone'
 import { Z_MAX, Z_MIN, zOrderTargets } from '@/lib/canvas-engine/z-order'
@@ -2092,6 +2097,58 @@ export function useCanvasInput({
     [viewportSize],
   )
 
+  /**
+   * An image's resize frame: the aspect-locked rect for the pointer, snapped
+   * on the driving axis only. The other side follows the ratio again after
+   * the snap, so alignment can never bend the picture.
+   */
+  const alignedImageResize = useCallback(
+    (
+      resizeGesture: Extract<Gesture, { kind: 'resize' }>,
+      world: Point,
+      disabled: boolean,
+    ): ResizeAlignment => {
+      const image = resizeGesture.beforeElement.image
+      const aspect = image ? imageAspect(image) : 1
+      const { startBounds, handle } = resizeGesture
+      const locked = aspectLockedResize(
+        handle,
+        startBounds,
+        world,
+        aspect,
+        MIN_ELEMENT_SIZE,
+      )
+      if (disabled) return { rect: locked.rect, guides: NO_GUIDES }
+      const current = latest.current
+      const candidates = alignmentCandidates(
+        current.scene,
+        current.camera,
+        viewportSize(),
+        new Set([resizeGesture.elementId]),
+      )
+      const edges = resizeAlignEdges(handle)
+      const snapped = alignResizedRect(
+        locked.rect,
+        candidates,
+        alignmentTolerance(current.camera),
+        locked.axis === 'x' ? { x: edges.x, y: null } : { x: null, y: edges.y },
+        MIN_ELEMENT_SIZE,
+      )
+      return {
+        rect: relockImageRect(
+          handle,
+          startBounds,
+          snapped.rect,
+          locked.axis,
+          aspect,
+          MIN_ELEMENT_SIZE,
+        ),
+        guides: snapped.guides,
+      }
+    },
+    [viewportSize],
+  )
+
   /** The resize's aligned bounds and guides — `alignedMoveOffset`'s sibling. */
   const alignedResizeBounds = useCallback(
     (
@@ -2259,6 +2316,8 @@ export function useCanvasInput({
 
   const beginEditing = useCallback(
     (element: CanvasElement, caret: number, isNew: boolean) => {
+      // A picture carries no label, so there is nothing to type into.
+      if (element.kind === 'image') return
       textInputRef?.current?.focus({ preventScroll: true })
       setEditing({
         elementId: element.id,
@@ -2645,7 +2704,7 @@ export function useCanvasInput({
         // multi-selection should do anyway.
         if (only && !only.connector) {
           const grips = handleRects(latest.current.camera, only)
-          const grabbed = RESIZE_HANDLES.find((handle) =>
+          const grabbed = resizeHandlesOf(only).find((handle) =>
             screenRectContains(grips[handle], screen),
           )
           if (grabbed && beginTableScale(only, grabbed)) return
@@ -2974,8 +3033,13 @@ export function useCanvasInput({
           break
         }
         case 'resize': {
-          const raw = resizedBounds(gesture.handle, gesture.startBounds, world)
-          const aligned = alignedResizeBounds(gesture, raw, event.altKey)
+          const aligned = gesture.beforeElement.image
+            ? alignedImageResize(gesture, world, event.altKey)
+            : alignedResizeBounds(
+                gesture,
+                resizedBounds(gesture.handle, gesture.startBounds, world),
+                event.altKey,
+              )
           // A group's frame stops at the smallest size that still holds its
           // members.
           writeScene((prev) =>
@@ -3082,6 +3146,7 @@ export function useCanvasInput({
       setEditing,
       alignedMoveOffset,
       alignedResizeBounds,
+      alignedImageResize,
       gesture,
       screenFromEvent,
       setCamera,
@@ -3691,8 +3756,15 @@ export function useCanvasInput({
     deleteSelection('cut')
   }, [captureSelection, deleteSelection, tableSelectionRef])
 
-  const pasteClipboard = useCallback(() => {
+  /**
+   * Paste the copy buffer. Called from the board's DOM `paste` event when no
+   * image file is on the clipboard. Nothing happens while a label is being
+   * edited (the text proxy owns that paste). A held chord never gets here: its
+   * repeat keydowns are cancelled, so the browser fires no `paste` for them.
+   */
+  const pasteElements = useCallback(() => {
     if (latest.current.readOnly) return
+    if (editingRef.current) return
     const buffer = clipboardRef.current
     if (!buffer) return
     cloneInto(buffer.elements, 'paste', buffer.pasteCount)
@@ -3868,7 +3940,8 @@ export function useCanvasInput({
   }, [callbacks, setEnteredPath, setScene])
 
   /**
-   * The four clipboard shortcuts, by key.
+   * The three keyboard clipboard shortcuts, by key. Paste is the DOM `paste`
+   * event, see `pasteElements`.
    *
    * Consulted from `onBoardKeyDown` ABOVE its modifier guard: that guard
    * returns on any ctrl/meta press before the key switch is reached, so a
@@ -3879,10 +3952,9 @@ export function useCanvasInput({
       () => ({
         c: copySelection,
         x: cutSelection,
-        v: pasteClipboard,
         d: duplicateSelection,
       }),
-      [copySelection, cutSelection, duplicateSelection, pasteClipboard],
+      [copySelection, cutSelection, duplicateSelection],
     )
 
   /**
@@ -3951,6 +4023,15 @@ export function useCanvasInput({
       if (event.key === ' ') return
       if (latest.current.readOnly) return
 
+      // Ctrl/Cmd+V is no longer acted on here: the browser follows the keydown
+      // with a `paste` event, which `CanvasBoard` routes to an image insert or
+      // to `pasteElements`. A repeat tick is cancelled, so no `paste` follows
+      // it and a held chord cannot storm the board with copies.
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'v') {
+        if (event.repeat) event.preventDefault()
+        return
+      }
+
       // Everything on the platform's primary chord: the pointerless
       // quick-create arrows, group/ungroup, and the clipboard table. Checked
       // BEFORE the blanket modifier guard below, which returns on any
@@ -3988,7 +4069,14 @@ export function useCanvasInput({
           const source = latest.current.scene.byId.get(ids[0])
           // A connector has no "same shape one gap to the right" — the same
           // exclusion `creationHandleTarget` applies to the pointer path.
-          if (!source || source.connector || source.kind === 'table') return
+          if (
+            !source ||
+            source.connector ||
+            source.kind === 'table' ||
+            source.kind === 'image'
+          ) {
+            return
+          }
           quickCreateInDirection(source, direction)
           return
         }
@@ -4590,6 +4678,7 @@ export function useCanvasInput({
     // be a second chance to get the offset, the selection hand-off or the
     // undo label wrong.
     duplicateSelection,
+    pasteElements,
     // Exposed for the same reason: `SelectionToolbar`'s Group/Ungroup
     // buttons reach the SAME gestures Ctrl+G/Ctrl+Shift+G do (canvas-
     // element-grouping tactical plan, Wave 6).

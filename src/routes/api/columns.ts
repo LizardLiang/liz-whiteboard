@@ -34,6 +34,7 @@ import {
 import { logSampledError } from '@/lib/auth/log-sample'
 import { clientBatchSchema } from '@/lib/schema-changelog/client-batch'
 import { userContext } from '@/lib/schema-changelog'
+import { ColumnOnReferenceError } from '@/lib/table-reference-rules'
 
 /** The context for a write on a column's whiteboard. The caller passed a role check on it first. */
 async function columnContext(
@@ -213,6 +214,7 @@ export const createColumnFn = createServerFn({ method: 'POST' })
         )
         return column
       } catch (error) {
+        if (error instanceof ColumnOnReferenceError) throw error
         throw new Error(
           `Failed to create column: ${clientErrorMessage(error, 'Unknown error')}`,
         )
@@ -276,6 +278,7 @@ export const createColumnsFn = createServerFn({ method: 'POST' })
         return await createColumnsOnOneBoard(user.id, input)
       } catch (error) {
         if (error instanceof ZodError) throw error
+        if (error instanceof ColumnOnReferenceError) throw error
         throw new Error(
           `Failed to create columns: ${clientErrorMessage(error, 'Unknown error')}`,
         )

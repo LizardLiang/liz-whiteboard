@@ -1360,6 +1360,7 @@ export const canvasElementKindSchema = z.enum([
   'connector',
   'group',
   'table',
+  'image',
 ])
 
 /**
@@ -1661,6 +1662,14 @@ export const tableLayoutExpectSchema = z.strictObject({
  */
 export const canvasElementPropsSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('rectangle') }),
+  // The picture's bytes live in a CanvasAsset row; the element stores only its
+  // id and the picture's natural size (the aspect ratio a resize keeps).
+  z.strictObject({
+    kind: z.literal('image'),
+    assetId: z.string().uuid(),
+    naturalWidth: z.number().int().positive().max(20000),
+    naturalHeight: z.number().int().positive().max(20000),
+  }),
   z.strictObject({ kind: z.literal('ellipse') }),
   z.strictObject({ kind: z.literal('diamond') }),
   z.strictObject({ kind: z.literal('triangle') }),

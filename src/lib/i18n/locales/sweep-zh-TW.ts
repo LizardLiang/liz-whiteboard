@@ -92,6 +92,7 @@ export const sweepZhTW: DeepStringRecord<typeof sweepEn> = {
       connector: '連接線',
       group: '群組',
       table: '表格',
+      image: '圖片',
     },
     nounA: {
       element: '元素',
@@ -103,6 +104,7 @@ export const sweepZhTW: DeepStringRecord<typeof sweepEn> = {
       connector: '連接線',
       group: '群組',
       table: '表格',
+      image: '圖片',
     },
     gesture: {
       create: '建立{kind}',

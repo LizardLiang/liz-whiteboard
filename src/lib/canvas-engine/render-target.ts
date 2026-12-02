@@ -2,6 +2,7 @@ import { textCachesFor } from './text-cache'
 import type { Point } from './camera'
 import type { CanvasFontStyle, CanvasFontWeight } from './scene'
 import type { TextCaches } from './text-cache'
+import { imageCache } from '@/lib/canvas-asset/image-cache'
 
 export type RenderPathCommand =
   | { kind: 'move'; point: Point }
@@ -44,6 +45,11 @@ export interface CanvasFontSpec {
   fontStyle: CanvasFontStyle
 }
 
+/** The picture an `image` primitive draws: the stored upload's id. */
+export interface RenderImageSource {
+  assetId: string
+}
+
 /**
  * Persistent scene primitives. Geometry and layout are decided by the engine;
  * targets only translate those decisions to a concrete output format.
@@ -70,6 +76,18 @@ export interface PersistentRenderTarget {
     rx: number,
     ry: number,
     paint: RenderPaint,
+  ) => void
+  /**
+   * A picture stretched over a world rect. A target that cannot show the
+   * picture (still loading, failed, no bytes) draws the placeholder instead:
+   * see `drawImagePlaceholder`.
+   */
+  image: (
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    source: RenderImageSource,
   ) => void
   beginPath: () => void
   moveTo: (x: number, y: number) => void
@@ -116,6 +134,68 @@ export function canvasFont(spec: CanvasFontSpec): string {
   return `${style}${weight}${spec.fontSize}px ${FONT_FAMILY}`
 }
 
+const PLACEHOLDER_FILL = 'rgba(148, 163, 184, 0.22)'
+const PLACEHOLDER_STROKE = 'rgba(148, 163, 184, 0.7)'
+
+/**
+ * What stands in for a picture that is not on screen yet. A soft grey rect
+ * while it loads; the same rect with a picture glyph and a slash through it
+ * when it failed. Drawn through the shared primitives, so the canvas and the
+ * SVG export show the same thing.
+ */
+export function drawImagePlaceholder(
+  target: PersistentRenderTarget,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  failed: boolean,
+): void {
+  target.rect(x, y, width, height, 4, {
+    fill: PLACEHOLDER_FILL,
+    stroke: failed ? PLACEHOLDER_STROKE : undefined,
+    strokeWidth: failed ? 1 : undefined,
+  })
+  if (!failed) return
+  const side = Math.min(48, Math.max(0, Math.min(width, height) * 0.4))
+  if (side < 12) return
+  const left = x + (width - side) / 2
+  const top = y + (height - side) / 2
+  target.rect(left, top, side, side, side * 0.1, {
+    stroke: PLACEHOLDER_STROKE,
+    strokeWidth: 2,
+  })
+  target.ellipse(
+    left + side * 0.32,
+    top + side * 0.34,
+    side * 0.09,
+    side * 0.09,
+    {
+      fill: PLACEHOLDER_STROKE,
+    },
+  )
+  target.beginPath()
+  target.moveTo(left + side * 0.1, top + side * 0.85)
+  target.lineTo(left + side * 0.4, top + side * 0.55)
+  target.lineTo(left + side * 0.6, top + side * 0.72)
+  target.lineTo(left + side * 0.72, top + side * 0.6)
+  target.lineTo(left + side * 0.9, top + side * 0.85)
+  target.paintPath({
+    stroke: PLACEHOLDER_STROKE,
+    strokeWidth: 2,
+    lineJoin: 'round',
+    lineCap: 'round',
+  })
+  target.beginPath()
+  target.moveTo(left - side * 0.12, top + side * 1.12)
+  target.lineTo(left + side * 1.12, top - side * 0.12)
+  target.paintPath({
+    stroke: PLACEHOLDER_STROKE,
+    strokeWidth: 2,
+    lineCap: 'round',
+  })
+}
+
 export class CanvasRenderTarget implements PersistentRenderTarget {
   private readonly alphas: Array<number> = []
 
@@ -125,8 +205,35 @@ export class CanvasRenderTarget implements PersistentRenderTarget {
    */
   readonly textCaches: TextCaches
 
-  constructor(private readonly ctx: CanvasRenderingContext2D) {
+  /**
+   * `imageUrlOf` turns a stored upload's id into the URL this viewer may read
+   * it from (a share or render token rides in it). Without it no picture can
+   * load, and every image element draws its placeholder.
+   */
+  constructor(
+    private readonly ctx: CanvasRenderingContext2D,
+    private readonly imageUrlOf?: (assetId: string) => string,
+  ) {
     this.textCaches = textCachesFor(ctx)
+  }
+
+  image(
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    source: RenderImageSource,
+  ): void {
+    const entry = this.imageUrlOf
+      ? imageCache.get(this.imageUrlOf(source.assetId))
+      : { state: 'failed' as const, image: null }
+    if (entry.state === 'ready' && entry.image) {
+      this.ctx.imageSmoothingEnabled = true
+      this.ctx.imageSmoothingQuality = 'high'
+      this.ctx.drawImage(entry.image, x, y, width, height)
+      return
+    }
+    drawImagePlaceholder(this, x, y, width, height, entry.state === 'failed')
   }
 
   measureText(text: string, spec: CanvasFontSpec): number {

@@ -8,8 +8,8 @@
  *
  * Used for both creating a reference (opened at the drop point) and
  * re-targeting an existing one. Re-targeting can delete relationship lines, so
- * the caller passes `pendingDeleteCount` and this component names the number
- * before the confirm button applies anything.
+ * the caller passes `computeDeleteCount` and this component names the number
+ * for the live selection before the confirm button applies anything.
  */
 
 import { useEffect, useMemo, useState } from 'react'
@@ -54,10 +54,17 @@ export interface ExternalTablePickerProps {
   /** Pre-selected values when re-targeting an existing reference. */
   initial?: Partial<ExternalTablePickerSelection>
   /**
-   * How many relationship lines the caller will delete if this selection is
-   * confirmed. Rendered as a warning; 0 hides it.
+   * Fixed fallback count of relationship lines the caller will delete if this
+   * selection is confirmed. Used only when `computeDeleteCount` is absent.
+   * Rendered as a warning; 0 hides it.
    */
   pendingDeleteCount?: number
+  /**
+   * Recomputes the delete count from the selection as the user edits it. When
+   * given, it replaces the fixed `pendingDeleteCount`, so the warning matches
+   * what the confirm button will delete.
+   */
+  computeDeleteCount?: (selection: ExternalTablePickerSelection) => number
   onConfirm: (selection: ExternalTablePickerSelection) => void
 }
 
@@ -67,7 +74,8 @@ export function ExternalTablePicker({
   targets,
   isLoading = false,
   initial,
-  pendingDeleteCount = 0,
+  pendingDeleteCount: fixedDeleteCount = 0,
+  computeDeleteCount,
   onConfirm,
 }: ExternalTablePickerProps) {
   const t = useT()
@@ -124,6 +132,18 @@ export function ExternalTablePicker({
     }
     if (step === 'table') setFileId(null)
   }
+
+  const pendingDeleteCount = useMemo(
+    () =>
+      computeDeleteCount && file && table
+        ? computeDeleteCount({
+            sourceWhiteboardId: file.whiteboardId,
+            sourceTableId: table.id,
+            sourceColumnIds: columnIds,
+          })
+        : fixedDeleteCount,
+    [computeDeleteCount, file, table, columnIds, fixedDeleteCount],
+  )
 
   const canConfirm = Boolean(file && table && columnIds.length > 0)
 

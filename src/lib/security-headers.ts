@@ -1,6 +1,11 @@
 // Security response headers for the production server (audit M10).
 // Applied to every response, static and SSR, by server.prod.ts.
 
+import {
+  CANVAS_ASSET_UPLOAD_PATH,
+  MAX_UPLOAD_BODY_BYTES,
+} from '@/lib/canvas-asset/limits'
+
 const TURNSTILE = 'https://challenges.cloudflare.com'
 
 /** Request header that carries the per-request CSP nonce to the SSR handler. */
@@ -107,6 +112,18 @@ export function maxBodyBytes(
   return Number.isInteger(parsed) && parsed > 0
     ? parsed
     : DEFAULT_MAX_BODY_BYTES
+}
+
+/**
+ * The body cap for one request path. Every route keeps `base`, except the
+ * canvas image upload: its file may be as large as MAX_ASSET_BYTES, and the
+ * multipart framing makes the body a little larger than the file, so a cap
+ * equal to the file limit would refuse a file just under it.
+ */
+export function bodyLimitForPath(pathname: string, base: number): number {
+  return pathname === CANVAS_ASSET_UPLOAD_PATH
+    ? Math.max(base, MAX_UPLOAD_BODY_BYTES)
+    : base
 }
 
 export type BodyVerdict = 'ok' | 'too-large' | 'length-required'

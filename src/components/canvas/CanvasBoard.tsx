@@ -14,15 +14,24 @@
 // globals because they all arrive here and are passed down as arguments.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Hand, MousePointer2, Search, Table, Type } from 'lucide-react'
+import {
+  Hand,
+  ImagePlus,
+  MousePointer2,
+  Search,
+  Table,
+  Type,
+} from 'lucide-react'
 import { TextInputProxy } from './TextInputProxy'
 import { CanvasViewMenu } from './CanvasViewMenu'
 import { ConnectorToolbar } from './ConnectorToolbar'
+import { isPasteIntoField } from './paste-target'
 import { SelectionToolbar, applyStyleChange } from './SelectionToolbar'
 import { TextEditBar } from './TextEditBar'
 import { SHAPE_TOOL_SHORTCUTS, useCanvasInput } from './use-canvas-input'
 import { useFrameLoop } from './use-frame-loop'
 import { useCanvasHighlight } from './use-canvas-highlight'
+import { useCanvasImageInsert } from './use-canvas-image-insert'
 import { useFlowAnimation } from './use-flow-animation'
 import { useCanvasTestHook } from './canvas-test-hook'
 import { withGroupFit } from './group-fit-callbacks'
@@ -32,6 +41,7 @@ import { CanvasSearch } from './CanvasSearch'
 import { CanvasExportControl } from './CanvasExportControl'
 import { BoardStyleControl } from './BoardStyleControl'
 import type {
+  ClipboardEvent,
   KeyboardEvent as ReactKeyboardEvent,
   PointerEvent as ReactPointerEvent,
 } from 'react'
@@ -55,6 +65,7 @@ import type { CanvasTool } from './use-canvas-input'
 import type { CanvasStyleChange } from './SelectionToolbar'
 import type { ZOrderCommand } from '@/lib/canvas-engine/z-order'
 import type { RenderFraming } from '@/lib/render/framing'
+import type { CanvasAssetAccess } from '@/lib/canvas-asset/url'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -79,6 +90,7 @@ import { CANVAS_SHAPE_KINDS, updateElement } from '@/lib/canvas-engine/scene'
 import { planZOrder } from '@/lib/canvas-engine/z-order'
 import { DEFAULT_CAMERA } from '@/lib/canvas-engine/camera'
 import { focusOnRect } from '@/lib/canvas-engine/camera-focus'
+import { imageCache } from '@/lib/canvas-asset/image-cache'
 import { useTheme } from '@/hooks/use-theme'
 import { usePerfTrackerEnabled } from '@/hooks/use-perf-tracker-enabled'
 import { PerfTrackerPanel } from '@/components/whiteboard/PerfTrackerPanel'
@@ -127,6 +139,12 @@ interface CanvasBoardProps {
    * hide the search and export chrome so the screenshot shows only the board.
    */
   renderFraming?: RenderFraming
+  /**
+   * How this viewer proves it may read the board's uploaded images: the share
+   * or render token the page was opened with. Omitted for a signed-in session,
+   * whose cookie travels with every image request.
+   */
+  assetAccess?: CanvasAssetAccess
 }
 
 const NO_FLOW_IDS: ReadonlySet<string> = new Set()
@@ -173,14 +191,12 @@ const TOOLS: ReadonlyArray<ToolButton> = [
     Icon: MousePointer2,
   },
   { id: 'pan', labelKey: 'canvas.tool.pan', shortcut: 'H', Icon: Hand },
-  ...CANVAS_SHAPE_KINDS.map(
-    (kind): ToolButton => ({
-      id: kind,
-      labelKey: `canvas.shape.${kind}`,
-      shortcut: SHAPE_TOOL_SHORTCUTS[kind].toUpperCase(),
-      Icon: SHAPE_TOOL_META[kind].Icon,
-    }),
-  ),
+  ...CANVAS_SHAPE_KINDS.map((kind): ToolButton => ({
+    id: kind,
+    labelKey: `canvas.shape.${kind}`,
+    shortcut: SHAPE_TOOL_SHORTCUTS[kind].toUpperCase(),
+    Icon: SHAPE_TOOL_META[kind].Icon,
+  })),
   { id: 'text', labelKey: 'canvas.tool.text', shortcut: 'T', Icon: Type },
   {
     id: 'table',
@@ -199,6 +215,7 @@ export function CanvasBoard({
   readOnly = false,
   isPublic = false,
   renderFraming,
+  assetAccess = null,
 }: CanvasBoardProps) {
   // A public visitor is always read-only. Derived here rather than trusted
   // from the caller so no future call site can pass `isPublic` and forget
@@ -294,15 +311,15 @@ export function CanvasBoard({
     applyTableOp,
     getRevision,
   } = useCanvasElements({
-      boardId,
-      enabled: true,
-      initialElements,
-      setScene,
-      on,
-      off,
-      emit,
-      onElementIdReconciled: handleIdReconciled,
-    })
+    boardId,
+    enabled: true,
+    initialElements,
+    setScene,
+    on,
+    off,
+    emit,
+    onElementIdReconciled: handleIdReconciled,
+  })
 
   // ── undo/redo reporting: focus + highlight (board-undo tactical plan,
   // Wave 4, step 12) ──────────────────────────────────────────────────────
@@ -454,6 +471,34 @@ export function CanvasBoard({
   })
 
   remapRef.current = input.remapElementId
+
+  // Pictures arrive three ways (toolbar, drop, paste) and all use one path.
+  // Read-only boards get none of them.
+  const imageInsert = useCanvasImageInsert({
+    boardId,
+    enabled: !effectiveReadOnly,
+    camera,
+    containerRef,
+    sceneRef,
+    setScene,
+    setSelectedIds: input.setSelectedIds,
+    onCreate: callbacks?.onCreate,
+  })
+  const { pasteImages } = imageInsert
+  const { pasteElements } = input
+  // Ctrl/Cmd+V reaches the board as a DOM `paste` event. An image on the
+  // clipboard becomes an image element; anything else pastes the copied
+  // elements. While a label is edited the text proxy owns the paste, and a
+  // paste into any other field (a popover input) belongs to that field.
+  const handleBoardPaste = useCallback(
+    (event: ClipboardEvent<HTMLDivElement>) => {
+      if (input.editing !== null) return
+      if (isPasteIntoField(event.target)) return
+      if (pasteImages(event)) return
+      pasteElements()
+    },
+    [input.editing, pasteElements, pasteImages],
+  )
 
   /**
    * A search-palette result was picked (canvas-cmd-k-search-panel tactical
@@ -774,10 +819,12 @@ export function CanvasBoard({
       diagramStyle,
       flowDots,
       roleLabels,
+      assetAccess,
       // A server render takes the whole framed scene, never a culled one.
       cull: cullEnabled,
     })
   }, [
+    assetAccess,
     camera,
     diagramStyle,
     flowDots,
@@ -794,6 +841,10 @@ export function CanvasBoard({
   // cleanup used to wedge it shut permanently, and nothing below e2e caught
   // that until the board was opened in a real browser.
   const { requestRedraw } = useFrameLoop(draw)
+
+  // A picture that finished loading (or failed) changes what the next frame
+  // draws, and nothing else on the board has moved.
+  useEffect(() => imageCache.subscribe(requestRedraw), [requestRedraw])
 
   // The dirty flag itself: a frame is requested when — and only when — one of
   // the inputs to `drawScene` actually changed.
@@ -915,6 +966,8 @@ export function CanvasBoard({
       aria-label={t('canvas.board.ariaLabel')}
       {...input.boardHandlers}
       onKeyDown={handleBoardKeyDown}
+      onPaste={handleBoardPaste}
+      {...imageInsert.dropHandlers}
     >
       {/* The dot grid. Behind the canvas in DOM order, which is what puts it
           behind it on screen — both are `absolute inset-0`, and the canvas
@@ -1113,6 +1166,18 @@ export function CanvasBoard({
         </div>
       )}
 
+      {imageInsert.dropActive && (
+        <div
+          aria-hidden="true"
+          data-testid="canvas-image-drop-highlight"
+          className="pointer-events-none absolute inset-2 z-10 flex items-center justify-center rounded-lg border-2 border-dashed border-primary bg-primary/10"
+        >
+          <span className="rounded-md bg-background/90 px-3 py-1.5 text-sm font-medium shadow-sm">
+            {t('canvas.image.dropHint')}
+          </span>
+        </div>
+      )}
+
       {!effectiveReadOnly && (
         <div
           className="absolute left-4 top-4 flex gap-1 rounded-md border bg-background/90 p-1 shadow-sm backdrop-blur-sm"
@@ -1133,6 +1198,27 @@ export function CanvasBoard({
               <Icon className="h-4 w-4" />
             </Button>
           ))}
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            aria-label={t('canvas.tool.image')}
+            title={t('canvas.tool.image')}
+            data-testid="canvas-image-tool"
+            onClick={imageInsert.openPicker}
+          >
+            <ImagePlus className="h-4 w-4" />
+          </Button>
+          <input
+            ref={imageInsert.pickerRef}
+            type="file"
+            multiple
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            className="hidden"
+            data-testid="canvas-image-input"
+            tabIndex={-1}
+            onChange={imageInsert.onPickerChange}
+          />
         </div>
       )}
 
@@ -1175,6 +1261,7 @@ export function CanvasBoard({
             theme={resolvedTheme}
             diagramStyle={diagramStyle}
             filename={boardName}
+            assetAccess={assetAccess}
             getBackgroundColor={() =>
               containerRef.current
                 ? getComputedStyle(containerRef.current).backgroundColor

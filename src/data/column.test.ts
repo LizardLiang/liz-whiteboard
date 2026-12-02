@@ -4,7 +4,7 @@
 // reorderColumns, duplicateColumn, updateColumn and deleteColumn.
 
 import { randomUUID } from 'node:crypto'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { AlreadyExistsError } from './already-exists'
 import {
@@ -17,6 +17,7 @@ import {
   reorderColumns,
   updateColumn,
 } from './column'
+import { createTableReference } from './table-reference'
 import {
   makeColumn,
   makeProject,
@@ -25,6 +26,9 @@ import {
   resetDb,
 } from '@/test/db-helpers'
 import { SYSTEM } from '@/lib/schema-changelog'
+import { clientErrorMessage } from '@/lib/client-error'
+import { en } from '@/lib/i18n/locales/en'
+import { ColumnOnReferenceError } from '@/lib/table-reference-rules'
 
 /** Build the FK chain a Column requires: Project → Whiteboard → DiagramTable. */
 function makeTableId(): string {
@@ -335,5 +339,105 @@ describe('deleteColumn', () => {
 
   it('throws when the column does not exist', async () => {
     await expect(deleteColumn('non-existent-id', SYSTEM)).rejects.toThrow()
+  })
+})
+
+describe('columns on a table reference', () => {
+  async function makeReference() {
+    const project = makeProject()
+    const local = makeWhiteboard({ projectId: project.id, name: 'Local' })
+    const source = makeWhiteboard({ projectId: project.id, name: 'Source' })
+    const sourceTable = makeTable({ whiteboardId: source.id, name: 'orders' })
+    const col = makeColumn({ tableId: sourceTable.id, name: 'id' })
+    const reference = await createTableReference(
+      {
+        whiteboardId: local.id,
+        sourceWhiteboardId: source.id,
+        sourceTableId: sourceTable.id,
+        sourceColumnIds: [col.id],
+      },
+      SYSTEM,
+    )
+    return { reference, sourceTable }
+  }
+
+  const input = (tableId: string) => ({
+    tableId,
+    name: 'IsRequired',
+    dataType: 'boolean' as const,
+    isPrimaryKey: false,
+    isForeignKey: false,
+    isUnique: false,
+    isNullable: true,
+    order: 5,
+  })
+
+  it('createColumn refuses a reference node and writes nothing', async () => {
+    const { reference } = await makeReference()
+
+    await expect(
+      createColumn(input(reference.table.id), SYSTEM),
+    ).rejects.toThrow(en.errors.columnOnReference)
+    expect(await findColumnsByTableId(reference.table.id)).toHaveLength(1)
+  })
+
+  it('the refusal is a typed error whose text is en.errors.columnOnReference', async () => {
+    const { reference } = await makeReference()
+
+    const error = await createColumn(input(reference.table.id), SYSTEM).catch(
+      (e: unknown) => e,
+    )
+    expect(error).toBeInstanceOf(ColumnOnReferenceError)
+    expect((error as Error).message).toBe(en.errors.columnOnReference)
+    expect((error as { code?: string }).code).toBe('COLUMN_ON_REFERENCE')
+  })
+
+  it('the refusal keeps its text through clientErrorMessage in production', async () => {
+    const { reference, sourceTable } = await makeReference()
+    const single = await createColumn(input(reference.table.id), SYSTEM).catch(
+      (e: unknown) => e,
+    )
+    const batch = await createColumns(
+      [input(sourceTable.id), input(reference.table.id)],
+      SYSTEM,
+    ).catch((e: unknown) => e)
+
+    vi.stubEnv('NODE_ENV', 'production')
+    try {
+      expect(clientErrorMessage(single, 'Failed to create column')).toBe(
+        en.errors.columnOnReference,
+      )
+      expect(clientErrorMessage(batch, 'Failed to create columns')).toBe(
+        en.errors.columnOnReference,
+      )
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('createColumns refuses a batch that touches a reference node', async () => {
+    const { reference, sourceTable } = await makeReference()
+
+    await expect(
+      createColumns([input(sourceTable.id), input(reference.table.id)], SYSTEM),
+    ).rejects.toThrow(en.errors.columnOnReference)
+    expect(await findColumnsByTableId(sourceTable.id)).toHaveLength(1)
+  })
+
+  it('duplicateColumn refuses a stub column of a reference node', async () => {
+    const { reference } = await makeReference()
+    const [stub] = await findColumnsByTableId(reference.table.id)
+
+    await expect(duplicateColumn(stub.id, SYSTEM)).rejects.toThrow(
+      /table reference/i,
+    )
+  })
+
+  it('still creates a column on the source (real) table', async () => {
+    const { sourceTable } = await makeReference()
+
+    const created = await createColumn(input(sourceTable.id), SYSTEM)
+
+    expect(created.tableId).toBe(sourceTable.id)
   })
 })

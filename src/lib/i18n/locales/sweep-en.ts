@@ -97,6 +97,7 @@ export const sweepEn = {
       connector: 'connector',
       group: 'group',
       table: 'table',
+      image: 'image',
     },
     nounA: {
       element: 'an element',
@@ -108,6 +109,7 @@ export const sweepEn = {
       connector: 'a connector',
       group: 'a group',
       table: 'a table',
+      image: 'an image',
     },
     gesture: {
       create: 'creating {kind}',

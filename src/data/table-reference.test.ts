@@ -18,10 +18,11 @@ import {
   makeColumn,
   makeProject,
   makeTable,
+  makeUser,
   makeWhiteboard,
   resetDb,
 } from '@/test/db-helpers'
-import { SYSTEM } from '@/lib/schema-changelog'
+import { SYSTEM, userContext } from '@/lib/schema-changelog'
 
 /**
  * One project, two whiteboards: `local` is where the reference node lives,
@@ -472,6 +473,63 @@ describe('updateTableReference', () => {
     expect(result.reference.table.sourceTableId).toBe(nextTable.id)
     expect(result.reference.columns[0].sourceColumnId).toBe(nextCol.id)
     expect(countRelationships(local.id)).toBe(0)
+  })
+
+  it('counts and logs once a relationship whose two ends are both dropped stubs', async () => {
+    const { local, source, sourceTable, idCol, otherCol } = makeTwoFileProject()
+    const ref = await createTableReference(
+      {
+        whiteboardId: local.id,
+        sourceWhiteboardId: source.id,
+        sourceTableId: sourceTable.id,
+        sourceColumnIds: [idCol.id, otherCol.id],
+      },
+      SYSTEM,
+    )
+    const relationship = makeRelationship({
+      whiteboardId: local.id,
+      sourceTableId: ref.table.id,
+      targetTableId: ref.table.id,
+      sourceColumnId: ref.columns[0].id,
+      targetColumnId: ref.columns[1].id,
+    })
+    const user = makeUser()
+    const nextTable = makeTable({ whiteboardId: source.id, name: 'payments' })
+    const nextCol = makeColumn({ tableId: nextTable.id, name: 'id' })
+
+    const result = await updateTableReference(
+      ref.table.id,
+      { sourceTableId: nextTable.id, sourceColumnIds: [nextCol.id] },
+      userContext(local.id, user.id),
+    )
+
+    expect(result.deletedRelationships).toBe(1)
+    expect(countRelationships(local.id)).toBe(0)
+    const events = db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM "SchemaChangeEvent" WHERE "entityType" = 'relationship' AND "action" = 'delete' AND "entityId" = ?`,
+      )
+      .get(relationship.id) as { n: number }
+    expect(Number(events.n)).toBe(1)
+  })
+
+  it('reports 0 when no stub is dropped', async () => {
+    const { local, source, sourceTable, idCol } = makeTwoFileProject()
+    const ref = await createTableReference(
+      {
+        whiteboardId: local.id,
+        sourceWhiteboardId: source.id,
+        sourceTableId: sourceTable.id,
+        sourceColumnIds: [idCol.id],
+      },
+      SYSTEM,
+    )
+    const result = await updateTableReference(
+      ref.table.id,
+      { sourceColumnIds: [idCol.id] },
+      SYSTEM,
+    )
+    expect(result.deletedRelationships).toBe(0)
   })
 
   it('keeps a relationship whose picked column survives the change', async () => {

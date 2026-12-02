@@ -88,6 +88,13 @@ function translateMessage(t: TFunction, message: string): string {
   return message
 }
 
+/** True when `message` is exactly an `errors.*` dictionary text (or template). */
+export function isKnownErrorText(message: string): boolean {
+  return (
+    KEY_BY_TEXT.has(message) || TEMPLATES.some(({ re }) => re.test(message))
+  )
+}
+
 export function tError(t: TFunction, err: unknown): string {
   return translateMessage(t, messageOf(err))
 }

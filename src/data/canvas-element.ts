@@ -17,6 +17,7 @@ import {
   createCanvasElementSchema,
   updateCanvasElementSchema,
 } from './schema'
+import { findCanvasAssetMeta } from './canvas-asset'
 import { claimClientId, refuseTakenIdAfterInsertError } from './already-exists'
 import type { CreateCanvasElement, UpdateCanvasElement } from './schema'
 import type { CanvasElementRecord } from './models'
@@ -56,6 +57,23 @@ export class RevisionMismatchError extends Error {
 }
 
 /**
+ * An image element may only point at an asset stored for ITS OWN board. Without
+ * this an editor could put another board's asset id in an element and read that
+ * picture through their own board. A missing asset and another board's asset
+ * give the same refusal, so the message is no probe for asset ids.
+ */
+function assertImageAssetOnBoard(
+  props: { kind: string; assetId?: string } | undefined,
+  boardId: string,
+): void {
+  if (props?.kind !== 'image') return
+  const asset = props.assetId ? findCanvasAssetMeta(props.assetId) : null
+  if (!asset || asset.boardId !== boardId) {
+    throw new Error('Image asset not found on this board')
+  }
+}
+
+/**
  * Create a canvas element.
  *
  * `rotation` is written as 0 and is not accepted from the caller: the column
@@ -76,6 +94,7 @@ export async function createCanvasElement(
   data: CreateCanvasElement,
 ): Promise<CanvasElementRecord> {
   const validated = createCanvasElementSchema.parse(data)
+  assertImageAssetOnBoard(validated.props, validated.boardId)
 
   const { id, claim } = claimClientId('CanvasElement', 'canvas element', {
     id: validated.id,
@@ -218,6 +237,7 @@ export async function updateCanvasElement(
     if (validated.props !== undefined && validated.props.kind !== prior.kind) {
       throw new Error("props.kind must match the element's existing kind")
     }
+    assertImageAssetOnBoard(validated.props, prior.boardId)
 
     const values: Record<string, unknown> = {
       updatedAt: nowMs(),

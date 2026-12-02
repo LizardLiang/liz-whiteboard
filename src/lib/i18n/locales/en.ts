@@ -517,6 +517,8 @@ export const en = {
       'A table reference cannot point at the same whiteboard it lives on',
     tableRefSameProject:
       'A table reference must point at a whiteboard in the same project',
+    columnOnReference:
+      'Cannot add a column to a table reference. Add it on the source table.',
     tableRefNeedsColumn: 'A table reference needs at least one column',
     areaNotFound: 'Area not found',
     areaForeign: 'Area does not belong to this whiteboard',
