@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   canvasExportBounds,
+  fetchImageHrefs,
   pngExportDimensions,
   serializeCanvasSceneSvg,
 } from './canvas-export'
@@ -406,6 +407,34 @@ describe('canvas export', () => {
       })
       expect(svg).not.toContain('<image')
       expect(svg).toContain('<rect x="0" y="0" width="300" height="200"')
+    })
+
+    it('gives up on a picture fetch after 8 s, so the export never hangs', async () => {
+      const abort = new AbortController()
+      const timeout = vi
+        .spyOn(AbortSignal, 'timeout')
+        .mockReturnValue(abort.signal)
+      const stalled = vi.fn(
+        (_url: unknown, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () =>
+              reject(new Error('timed out')),
+            )
+          }),
+      )
+      try {
+        const pending = fetchImageHrefs(
+          sceneFrom([picture()]),
+          undefined,
+          stalled as unknown as typeof fetch,
+        )
+        expect(timeout).toHaveBeenCalledWith(8000)
+        abort.abort()
+        // The timed-out picture is left out, which exports as the placeholder.
+        expect((await pending).size).toBe(0)
+      } finally {
+        timeout.mockRestore()
+      }
     })
   })
 })

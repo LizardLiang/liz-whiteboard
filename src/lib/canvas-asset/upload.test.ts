@@ -41,7 +41,7 @@ describe('errorKindForStatus', () => {
 })
 
 describe('uploadCanvasAsset', () => {
-  it('posts boardId and file, and returns the asset id', async () => {
+  it('posts the file with boardId in the query, and returns the asset id', async () => {
     const fetchImpl = vi.fn(
       async (_url: unknown, _init?: RequestInit) =>
         new Response(JSON.stringify({ assetId: 'abc' }), { status: 200 }),
@@ -53,9 +53,8 @@ describe('uploadCanvasAsset', () => {
     )
     expect(id).toBe('abc')
     const [url, init] = fetchImpl.mock.calls[0]
-    expect(url).toBe('/api/canvas-assets')
+    expect(url).toBe('/api/canvas-assets?boardId=board-1')
     const body = init?.body as FormData
-    expect(body.get('boardId')).toBe('board-1')
     expect(body.get('file')).toBeInstanceOf(Blob)
   })
 

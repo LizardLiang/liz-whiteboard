@@ -7,6 +7,7 @@ import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import {
   MAX_ASSET_BYTES,
+  _resetUploadInFlightForTests,
   _resetUploadRateLimitForTests,
   handleCanvasAssetGet,
   handleCanvasAssetUpload,
@@ -50,9 +51,10 @@ function uploadRequest(opts: {
   cookie?: string
   filename?: string
   clientType?: string
+  origin?: string
+  secFetchSite?: string
 }): Request {
   const form = new FormData()
-  form.set('boardId', opts.boardId)
   form.set(
     'file',
     new Blob([opts.bytes], { type: opts.clientType ?? 'image/png' }),
@@ -60,11 +62,12 @@ function uploadRequest(opts: {
   )
   const headers: Record<string, string> = {}
   if (opts.cookie) headers.cookie = opts.cookie
-  return new Request('http://localhost:3000/api/canvas-assets', {
-    method: 'POST',
-    headers,
-    body: form,
-  })
+  if (opts.origin) headers.origin = opts.origin
+  if (opts.secFetchSite) headers['sec-fetch-site'] = opts.secFetchSite
+  return new Request(
+    `http://localhost:3000/api/canvas-assets?boardId=${opts.boardId}`,
+    { method: 'POST', headers, body: form },
+  )
 }
 
 function getRequest(
@@ -107,6 +110,7 @@ beforeAll(() => {
 beforeEach(() => {
   resetDb()
   _resetUploadRateLimitForTests()
+  _resetUploadInFlightForTests()
 })
 
 describe('sniffImageMime', () => {
@@ -222,29 +226,34 @@ describe('POST /api/canvas-assets', () => {
 
   it('refuses early when Content-Length declares an oversized body', async () => {
     const { editor, boardA } = await setup()
-    const req = new Request('http://localhost:3000/api/canvas-assets', {
-      method: 'POST',
-      headers: {
-        cookie: await cookieFor(editor.id),
-        'content-type': 'multipart/form-data; boundary=x',
-        'content-length': String(MAX_ASSET_BYTES * 2),
+    const req = new Request(
+      `http://localhost:3000/api/canvas-assets?boardId=${boardA.id}`,
+      {
+        method: 'POST',
+        headers: {
+          cookie: await cookieFor(editor.id),
+          'content-type': 'multipart/form-data; boundary=x',
+          'content-length': String(MAX_ASSET_BYTES * 2),
+        },
+        body: 'x',
       },
-      body: 'x',
-    })
+    )
     expect((await handleCanvasAssetUpload(req)).status).toBe(413)
-    void boardA
   })
 
   it('refuses a body that is not multipart with 400', async () => {
-    const { editor } = await setup()
-    const req = new Request('http://localhost:3000/api/canvas-assets', {
-      method: 'POST',
-      headers: {
-        cookie: await cookieFor(editor.id),
-        'content-type': 'application/json',
+    const { editor, boardA } = await setup()
+    const req = new Request(
+      `http://localhost:3000/api/canvas-assets?boardId=${boardA.id}`,
+      {
+        method: 'POST',
+        headers: {
+          cookie: await cookieFor(editor.id),
+          'content-type': 'application/json',
+        },
+        body: '{}',
       },
-      body: '{}',
-    })
+    )
     expect((await handleCanvasAssetUpload(req)).status).toBe(400)
   })
 
@@ -260,6 +269,143 @@ describe('POST /api/canvas-assets', () => {
       ).status
     }
     expect(last).toBe(429)
+  })
+
+  it('refuses a cross-site Origin with 403 and stores nothing', async () => {
+    const { editor, boardA } = await setup()
+    const resp = await handleCanvasAssetUpload(
+      uploadRequest({
+        boardId: boardA.id,
+        bytes: PNG,
+        cookie: await cookieFor(editor.id),
+        origin: 'https://evil.example',
+      }),
+    )
+    expect(resp.status).toBe(403)
+    expect(db.prepare('SELECT COUNT(*) AS n FROM "CanvasAsset"').get()!.n).toBe(
+      0,
+    )
+  })
+
+  it('accepts the app origin and a LAN origin outside production', async () => {
+    const { editor, boardA } = await setup()
+    const cookie = await cookieFor(editor.id)
+    for (const origin of [
+      'http://localhost:3000',
+      'http://192.168.1.20:3001',
+    ]) {
+      const resp = await handleCanvasAssetUpload(
+        uploadRequest({ boardId: boardA.id, bytes: PNG, cookie, origin }),
+      )
+      expect(resp.status).toBe(200)
+    }
+  })
+
+  it('refuses Sec-Fetch-Site cross-site and same-site when Origin is absent', async () => {
+    const { editor, boardA } = await setup()
+    const cookie = await cookieFor(editor.id)
+    for (const secFetchSite of ['cross-site', 'same-site']) {
+      const resp = await handleCanvasAssetUpload(
+        uploadRequest({ boardId: boardA.id, bytes: PNG, cookie, secFetchSite }),
+      )
+      expect(resp.status).toBe(403)
+    }
+    const ok = await handleCanvasAssetUpload(
+      uploadRequest({
+        boardId: boardA.id,
+        bytes: PNG,
+        cookie,
+        secFetchSite: 'same-origin',
+      }),
+    )
+    expect(ok.status).toBe(200)
+  })
+
+  it('answers 404 without reading the body when the caller has no access', async () => {
+    const { stranger } = await setup()
+    let pulled = false
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull() {
+          pulled = true
+        },
+      },
+      { highWaterMark: 0 },
+    )
+    const resp = await handleCanvasAssetUpload(
+      new Request(
+        `http://localhost:3000/api/canvas-assets?boardId=${genId()}`,
+        {
+          method: 'POST',
+          headers: {
+            cookie: await cookieFor(stranger.id),
+            'content-type': 'multipart/form-data; boundary=x',
+          },
+          body,
+          duplex: 'half',
+        } as RequestInit,
+      ),
+    )
+    expect(resp.status).toBe(404)
+    expect(pulled).toBe(false)
+  })
+
+  it('answers 400 when the boardId query parameter is missing', async () => {
+    const { editor } = await setup()
+    const resp = await handleCanvasAssetUpload(
+      new Request('http://localhost:3000/api/canvas-assets', {
+        method: 'POST',
+        headers: {
+          cookie: await cookieFor(editor.id),
+          'content-type': 'multipart/form-data; boundary=x',
+        },
+        body: 'x',
+      }),
+    )
+    expect(resp.status).toBe(400)
+  })
+
+  it('allows 3 uploads in flight per user, answers 429 for a 4th, and releases on every exit', async () => {
+    const { editor, boardA } = await setup()
+    const cookie = await cookieFor(editor.id)
+    const stalled = () => {
+      let controller!: ReadableStreamDefaultController<Uint8Array>
+      const body = new ReadableStream<Uint8Array>({
+        start(c) {
+          controller = c
+        },
+      })
+      const request = new Request(
+        `http://localhost:3000/api/canvas-assets?boardId=${boardA.id}`,
+        {
+          method: 'POST',
+          headers: {
+            cookie,
+            'content-type': 'multipart/form-data; boundary=x',
+          },
+          body,
+          duplex: 'half',
+        } as RequestInit,
+      )
+      return { request, controller }
+    }
+    const held = [stalled(), stalled(), stalled()]
+    const pending = held.map((h) => handleCanvasAssetUpload(h.request))
+    await new Promise((r) => setTimeout(r, 100))
+
+    const fourth = await handleCanvasAssetUpload(
+      uploadRequest({ boardId: boardA.id, bytes: PNG, cookie }),
+    )
+    expect(fourth.status).toBe(429)
+    expect(fourth.headers.get('Retry-After')).toBeTruthy()
+
+    // The three slots free themselves when their uploads end, however they end.
+    for (const h of held) h.controller.error(new Error('client went away'))
+    await Promise.allSettled(pending)
+    const fifth = await handleCanvasAssetUpload(
+      uploadRequest({ boardId: boardA.id, bytes: PNG, cookie }),
+    )
+    expect(fifth.status).toBe(200)
   })
 })
 

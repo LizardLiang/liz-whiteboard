@@ -393,23 +393,27 @@ test.describe('refusals', () => {
     expect((await engine(page)).elements).toHaveLength(before)
 
     // The client check is a courtesy. The server enforces the cap itself.
-    const tooBig = await page.request.post('/api/canvas-assets', {
-      multipart: {
-        boardId: IDS.canvasBoard,
-        file: { name: 'huge.png', mimeType: 'image/png', buffer: big },
-      },
-    })
-    expect(tooBig.status()).toBe(413)
-    const svg = await page.request.post('/api/canvas-assets', {
-      multipart: {
-        boardId: IDS.canvasBoard,
-        file: {
-          name: 'logo.svg',
-          mimeType: 'image/png',
-          buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'),
+    const tooBig = await page.request.post(
+      `/api/canvas-assets?boardId=${IDS.canvasBoard}`,
+      {
+        multipart: {
+          file: { name: 'huge.png', mimeType: 'image/png', buffer: big },
         },
       },
-    })
+    )
+    expect(tooBig.status()).toBe(413)
+    const svg = await page.request.post(
+      `/api/canvas-assets?boardId=${IDS.canvasBoard}`,
+      {
+        multipart: {
+          file: {
+            name: 'logo.svg',
+            mimeType: 'image/png',
+            buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'),
+          },
+        },
+      },
+    )
     expect(svg.status()).toBe(415)
   })
 })

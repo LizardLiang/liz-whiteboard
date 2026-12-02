@@ -63,15 +63,17 @@ export async function uploadCanvasAsset(
   fetchImpl: typeof fetch = fetch,
 ): Promise<string> {
   const body = new FormData()
-  body.set('boardId', boardId)
   body.set('file', file)
   let response: Response
   try {
-    response = await fetchImpl('/api/canvas-assets', {
-      method: 'POST',
-      body,
-      credentials: 'same-origin',
-    })
+    response = await fetchImpl(
+      `/api/canvas-assets?boardId=${encodeURIComponent(boardId)}`,
+      {
+        method: 'POST',
+        body,
+        credentials: 'same-origin',
+      },
+    )
   } catch {
     throw new ImageUploadError('network')
   }
@@ -80,7 +82,7 @@ export async function uploadCanvasAsset(
   const parsed: unknown = await response.json().catch(() => null)
   const assetId =
     parsed && typeof parsed === 'object' && 'assetId' in parsed
-      ? (parsed).assetId
+      ? parsed.assetId
       : null
   if (typeof assetId !== 'string') throw new ImageUploadError('network')
   return assetId

@@ -18,6 +18,7 @@ import { serveStatic } from './src/lib/serve-static'
 import { stampPeerIp } from './src/lib/rate-limit'
 import {
   buildSecurityHeaders,
+  bodyLimitForPath,
   checkBodyLimit,
   generateCspNonce,
   maxBodyBytes,
@@ -55,7 +56,14 @@ const server = createServer(async (req, res) => {
     }
 
     // Bound the request body before anything reads it.
-    const verdict = checkBodyLimit(req.method ?? 'GET', req.headers, bodyLimit)
+    const verdict = checkBodyLimit(
+      req.method ?? 'GET',
+      req.headers,
+      bodyLimitForPath(
+        new URL(req.url ?? '/', 'http://localhost').pathname,
+        bodyLimit,
+      ),
+    )
     if (verdict !== 'ok') {
       res.writeHead(verdict === 'too-large' ? 413 : 411, {
         'Content-Type': 'text/plain',

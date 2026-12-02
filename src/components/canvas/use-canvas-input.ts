@@ -3756,18 +3756,15 @@ export function useCanvasInput({
     deleteSelection('cut')
   }, [captureSelection, deleteSelection, tableSelectionRef])
 
-  /** True while the last Ctrl/Cmd+V keydown was a key-repeat tick. */
-  const pasteKeyHeldRef = useRef(false)
-
   /**
    * Paste the copy buffer. Called from the board's DOM `paste` event when no
    * image file is on the clipboard. Nothing happens while a label is being
-   * edited (the text proxy owns that paste) or while the chord is held down.
+   * edited (the text proxy owns that paste). A held chord never gets here: its
+   * repeat keydowns are cancelled, so the browser fires no `paste` for them.
    */
   const pasteElements = useCallback(() => {
     if (latest.current.readOnly) return
     if (editingRef.current) return
-    if (pasteKeyHeldRef.current) return
     const buffer = clipboardRef.current
     if (!buffer) return
     cloneInto(buffer.elements, 'paste', buffer.pasteCount)
@@ -4028,10 +4025,10 @@ export function useCanvasInput({
 
       // Ctrl/Cmd+V is no longer acted on here: the browser follows the keydown
       // with a `paste` event, which `CanvasBoard` routes to an image insert or
-      // to `pasteElements`. The keydown only notes whether the key is being
-      // held, so a held chord cannot storm the board with copies.
+      // to `pasteElements`. A repeat tick is cancelled, so no `paste` follows
+      // it and a held chord cannot storm the board with copies.
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'v') {
-        pasteKeyHeldRef.current = event.repeat
+        if (event.repeat) event.preventDefault()
         return
       }
 

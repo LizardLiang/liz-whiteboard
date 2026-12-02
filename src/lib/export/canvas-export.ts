@@ -27,7 +27,7 @@ import {
   drawImagePlaceholder,
 } from '@/lib/canvas-engine/render-target'
 import { canvasAssetUrl } from '@/lib/canvas-asset/url'
-import { imageCache } from '@/lib/canvas-asset/image-cache'
+import { LOAD_TIMEOUT_MS, imageCache } from '@/lib/canvas-asset/image-cache'
 import {
   CONNECTOR_ARROW_SIZE,
   fontSpecOf,
@@ -547,21 +547,25 @@ function blobDataUrl(blob: Blob): Promise<string> {
  * Fetch each picture and inline it as a `data:` URL, so the SVG stands alone.
  * A picture that cannot be fetched is left out and exports as the placeholder.
  */
-async function fetchImageHrefs(
+export async function fetchImageHrefs(
   scene: Scene,
   access: CanvasAssetAccess | undefined,
+  fetchImpl: typeof fetch = fetch,
 ): Promise<Map<string, string>> {
   const hrefs = new Map<string, string>()
   await Promise.all(
     sceneImageAssetIds(scene).map(async (assetId) => {
       try {
-        const response = await fetch(canvasAssetUrl(assetId, access), {
+        // The timeout covers the body read too, so a stalled picture is left
+        // out after LOAD_TIMEOUT_MS instead of hanging the export.
+        const response = await fetchImpl(canvasAssetUrl(assetId, access), {
           credentials: 'same-origin',
+          signal: AbortSignal.timeout(LOAD_TIMEOUT_MS),
         })
         if (!response.ok) return
         hrefs.set(assetId, await blobDataUrl(await response.blob()))
       } catch {
-        // Left out: the placeholder stands in for it.
+        // Left out (failed or timed out): the placeholder stands in for it.
       }
     }),
   )

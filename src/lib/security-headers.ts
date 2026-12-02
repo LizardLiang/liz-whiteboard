@@ -96,6 +96,10 @@ export function buildSecurityHeaders(
   }
   return headers
 }
+import {
+  CANVAS_ASSET_UPLOAD_PATH,
+  MAX_UPLOAD_BODY_BYTES,
+} from '@/lib/canvas-asset/limits'
 
 /** Default cap on a request body, in bytes (10 MB). */
 export const DEFAULT_MAX_BODY_BYTES = 10 * 1024 * 1024
@@ -107,6 +111,18 @@ export function maxBodyBytes(
   return Number.isInteger(parsed) && parsed > 0
     ? parsed
     : DEFAULT_MAX_BODY_BYTES
+}
+
+/**
+ * The body cap for one request path. Every route keeps `base`, except the
+ * canvas image upload: its file may be as large as MAX_ASSET_BYTES, and the
+ * multipart framing makes the body a little larger than the file, so a cap
+ * equal to the file limit would refuse a file just under it.
+ */
+export function bodyLimitForPath(pathname: string, base: number): number {
+  return pathname === CANVAS_ASSET_UPLOAD_PATH
+    ? Math.max(base, MAX_UPLOAD_BODY_BYTES)
+    : base
 }
 
 export type BodyVerdict = 'ok' | 'too-large' | 'length-required'

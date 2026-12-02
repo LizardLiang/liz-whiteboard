@@ -5,7 +5,8 @@
 // the data-layer imports here must stay out of the browser bundle.
 //
 // SECURITY MODEL
-//   - Upload: session cookie + EDITOR on the board's project. Every denial is
+//   - Upload: same-origin request, session cookie + EDITOR on the board's
+//     project (checked before the body is read). Every denial is
 //     404 (SEC-ERR-03), so a caller cannot tell "no such board" from "no
 //     access". The file type comes from the file's own bytes, never from the
 //     client-sent MIME type; SVG is refused because an SVG is a script
@@ -30,11 +31,38 @@ import { hashOpaqueToken } from '@/lib/auth/opaque-token'
 import { classifyShareDenial } from '@/lib/share/canvas-handlers'
 import { verifyRenderToken } from '@/lib/render/render-token'
 import { createFixedWindowRateLimiter } from '@/lib/rate-limit'
+import { isOriginAllowed } from '@/lib/auth/socket-origin'
 
-export const MAX_ASSET_BYTES = 10 * 1024 * 1024
+import { MAX_ASSET_BYTES, MAX_UPLOAD_BODY_BYTES } from './limits'
 
-/** Multipart framing and the `boardId` field on top of the file itself. */
-const MULTIPART_OVERHEAD_BYTES = 64 * 1024
+export { MAX_ASSET_BYTES, MAX_UPLOAD_BODY_BYTES }
+
+/** Uploads one user may have reading their body at the same moment. */
+const MAX_UPLOADS_IN_FLIGHT = 3
+const _inFlight = new Map<string, number>()
+
+/** Clears the in-flight counters. For tests only. */
+export function _resetUploadInFlightForTests(): void {
+  _inFlight.clear()
+}
+
+/**
+ * Whether a state-changing request provably came from one of our own pages.
+ * A present Origin must be allowed (the same policy as the Socket.IO
+ * handshake, which also admits private-LAN origins outside production). With
+ * no Origin, a browser that says the request is cross-site or same-site is
+ * refused; a missing header means a non-browser client.
+ */
+function isSameOriginRequest(request: Request): boolean {
+  const origin = request.headers.get('origin')
+  if (origin !== null) {
+    return isOriginAllowed(origin, {
+      headers: Object.fromEntries(request.headers.entries()),
+    })
+  }
+  const site = request.headers.get('sec-fetch-site')
+  return site !== 'cross-site' && site !== 'same-site'
+}
 
 const _uploadRateLimiter = createFixedWindowRateLimiter({
   max: 60,
@@ -129,10 +157,17 @@ async function readBodyCapped(
   return out
 }
 
-/** POST /api/canvas-assets — multipart `boardId` + `file`. */
+/** POST /api/canvas-assets?boardId=<id> — multipart `file`. */
 export async function handleCanvasAssetUpload(
   request: Request,
 ): Promise<Response> {
+  if (!isSameOriginRequest(request)) {
+    return json(
+      { error: 'FORBIDDEN', message: 'Cross-origin uploads are refused.' },
+      403,
+    )
+  }
+
   const auth = await getSessionFromCookie(request)
   if (!auth) {
     return json({ error: 'UNAUTHENTICATED', message: 'Sign in required.' }, 401)
@@ -140,25 +175,57 @@ export async function handleCanvasAssetUpload(
   const userId = auth.user.id
 
   if (!checkUploadRateLimit(userId)) {
-    return new Response(
-      JSON.stringify({
-        error: 'RATE_LIMITED',
-        message: 'Too many uploads. Try again in 60 seconds.',
-      }),
-      {
-        status: 429,
-        headers: {
-          'Content-Type': 'application/json',
-          'Retry-After': '60',
-          'Cache-Control': 'no-store',
-        },
-      },
-    )
+    return tooMany('Too many uploads. Try again in 60 seconds.')
   }
 
-  const bodyLimit = MAX_ASSET_BYTES + MULTIPART_OVERHEAD_BYTES
+  // Authorise BEFORE reading the body, so a caller without access cannot make
+  // the server buffer megabytes it will then refuse.
+  const boardId = new URL(request.url).searchParams.get('boardId')
+  if (!boardId) {
+    return json(
+      { error: 'INVALID_REQUEST', message: 'boardId is required.' },
+      400,
+    )
+  }
+  const projectId = await getCanvasBoardProjectId(boardId)
+  if (!projectId) return notFound()
+  const role = await findEffectiveRole(userId, projectId)
+  if (!hasMinimumRole(role, 'EDITOR')) return notFound()
+
+  const running = _inFlight.get(userId) ?? 0
+  if (running >= MAX_UPLOADS_IN_FLIGHT) {
+    return tooMany('Too many uploads at once. Wait for one to finish.')
+  }
+  _inFlight.set(userId, running + 1)
+  try {
+    return await receiveUpload(request, boardId, userId)
+  } finally {
+    const left = (_inFlight.get(userId) ?? 1) - 1
+    if (left <= 0) _inFlight.delete(userId)
+    else _inFlight.set(userId, left)
+  }
+}
+
+function tooMany(message: string): Response {
+  return new Response(JSON.stringify({ error: 'RATE_LIMITED', message }), {
+    status: 429,
+    headers: {
+      'Content-Type': 'application/json',
+      'Retry-After': '60',
+      'Cache-Control': 'no-store',
+    },
+  })
+}
+
+async function receiveUpload(
+  request: Request,
+  boardId: string,
+  userId: string,
+): Promise<Response> {
   const declared = Number(request.headers.get('content-length'))
-  if (Number.isFinite(declared) && declared > bodyLimit) return tooLarge()
+  if (Number.isFinite(declared) && declared > MAX_UPLOAD_BODY_BYTES) {
+    return tooLarge()
+  }
 
   const contentType = request.headers.get('content-type') ?? ''
   if (!contentType.toLowerCase().startsWith('multipart/form-data')) {
@@ -168,7 +235,7 @@ export async function handleCanvasAssetUpload(
     )
   }
 
-  const raw = await readBodyCapped(request, bodyLimit)
+  const raw = await readBodyCapped(request, MAX_UPLOAD_BODY_BYTES)
   if (raw === null) return tooLarge()
 
   let form: FormData
@@ -183,21 +250,10 @@ export async function handleCanvasAssetUpload(
     )
   }
 
-  const boardId = form.get('boardId')
   const file = form.get('file')
-  if (typeof boardId !== 'string' || !(file instanceof Blob)) {
-    return json(
-      { error: 'INVALID_REQUEST', message: 'boardId and file are required.' },
-      400,
-    )
+  if (!(file instanceof Blob)) {
+    return json({ error: 'INVALID_REQUEST', message: 'file is required.' }, 400)
   }
-
-  // Authorise BEFORE looking at the file, so a caller without access learns
-  // nothing about the file checks.
-  const projectId = await getCanvasBoardProjectId(boardId)
-  if (!projectId) return notFound()
-  const role = await findEffectiveRole(userId, projectId)
-  if (!hasMinimumRole(role, 'EDITOR')) return notFound()
 
   if (file.size > MAX_ASSET_BYTES) return tooLarge()
   const bytes = new Uint8Array(await file.arrayBuffer())

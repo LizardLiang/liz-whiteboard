@@ -4,6 +4,7 @@ import {
   CSP_NONCE_HEADER,
   DEFAULT_MAX_BODY_BYTES,
   buildContentSecurityPolicy,
+  bodyLimitForPath,
   buildSecurityHeaders,
   checkBodyLimit,
   generateCspNonce,
@@ -55,6 +56,33 @@ describe('body limit', () => {
     expect(
       checkBodyLimit('POST', { 'content-length': '100' }, 10_485_760),
     ).toBe('ok')
+  })
+
+  it('lets the image upload body exceed the default cap by the multipart overhead, and nothing else', () => {
+    // A file just under 10 MB makes a body just over DEFAULT_MAX_BODY_BYTES.
+    const body = String(DEFAULT_MAX_BODY_BYTES + 1000)
+    const limitFor = (path: string) => bodyLimitForPath(path, maxBodyBytes({}))
+    expect(
+      checkBodyLimit(
+        'POST',
+        { 'content-length': body },
+        limitFor('/api/canvas-assets'),
+      ),
+    ).toBe('ok')
+    expect(
+      checkBodyLimit(
+        'POST',
+        { 'content-length': body },
+        limitFor('/api/other'),
+      ),
+    ).toBe('too-large')
+    expect(
+      checkBodyLimit(
+        'POST',
+        { 'content-length': String(DEFAULT_MAX_BODY_BYTES * 2) },
+        limitFor('/api/canvas-assets'),
+      ),
+    ).toBe('too-large')
   })
 
   it('refuses chunked bodies of unknown length but allows bodiless GET', () => {

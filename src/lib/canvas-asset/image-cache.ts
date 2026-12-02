@@ -14,6 +14,9 @@ export interface ImageEntry {
   image: CanvasImageSource | null
 }
 
+/** How long a load may run before it counts as failed. */
+export const LOAD_TIMEOUT_MS = 8_000
+
 /** How long a failed load stays failed before the next draw tries it again. */
 export const FAILED_RETRY_MS = 10_000
 
@@ -42,6 +45,9 @@ interface Slot {
   entry: ImageEntry
   failedAt: number
   waiters: Array<(entry: ImageEntry) => void>
+  /** The image element of the load in flight; a stale one is ignored. */
+  current: ImageLike | null
+  timer: ReturnType<typeof setTimeout> | null
 }
 
 export function createImageCache(
@@ -61,7 +67,9 @@ export function createImageCache(
   }
 
   const settle = (slot: Slot, image: ImageLike, ok: boolean) => {
-    if (slot.entry.state !== 'loading') return
+    if (slot.entry.state !== 'loading' || slot.current !== image) return
+    if (slot.timer !== null) clearTimeout(slot.timer)
+    slot.timer = null
     slot.entry = ok
       ? { state: 'ready', image: image as unknown as CanvasImageSource }
       : { state: 'failed', image: null }
@@ -76,6 +84,11 @@ export function createImageCache(
   const start = (url: string, slot: Slot) => {
     const image = makeImage()
     slot.entry = { state: 'loading', image: null }
+    if (slot.timer !== null) clearTimeout(slot.timer)
+    slot.current = image
+    // A request that never answers must not leave the board, the export or the
+    // render page waiting on a picture for ever.
+    slot.timer = setTimeout(() => settle(slot, image, false), LOAD_TIMEOUT_MS)
     image.decoding = 'async'
     image.onload = () => {
       if (typeof image.decode !== 'function') {
@@ -98,6 +111,8 @@ export function createImageCache(
         entry: { state: 'loading', image: null },
         failedAt: 0,
         waiters: [],
+        current: null,
+        timer: null,
       }
       slots.set(url, slot)
       start(url, slot)

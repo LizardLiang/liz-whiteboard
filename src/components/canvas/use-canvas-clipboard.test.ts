@@ -136,14 +136,17 @@ function setup(
       view.rerender()
     },
     press(key: string, patch: Record<string, unknown> = {}) {
+      const event = chord(key, patch)
       act(() => {
-        api().boardHandlers.onKeyDown(chord(key, patch))
+        api().boardHandlers.onKeyDown(event)
       })
       view.rerender()
       // The browser follows a Ctrl/Cmd+V keydown with a `paste` event; the
       // board routes it to `pasteElements` when no image is on the clipboard.
       const merged = { ctrlKey: true, metaKey: false, ...patch }
-      if (key === 'v' && (merged.ctrlKey || merged.metaKey)) {
+      // A keydown whose default was prevented produces no `paste` event.
+      const prevented = event.preventDefault.mock.calls.length > 0
+      if (key === 'v' && (merged.ctrlKey || merged.metaKey) && !prevented) {
         act(() => {
           api().pasteElements()
         })
@@ -274,6 +277,28 @@ describe('paste', () => {
     board.press('v')
     board.press('v', { repeat: true })
     board.press('v', { repeat: true })
+    expect(added(board.scene, ['a'])).toHaveLength(1)
+  })
+
+  it('cancels a repeated Ctrl+V keydown so the browser fires no paste event', () => {
+    const board = setup([shape('a')])
+    const repeat = chord('v', { repeat: true })
+    act(() => {
+      board.api().boardHandlers.onKeyDown(repeat)
+    })
+    expect(repeat.preventDefault).toHaveBeenCalled()
+  })
+
+  it('leaves a single Ctrl+V keydown alone, so its paste event fires once', () => {
+    const board = setup([shape('a')])
+    board.select('a')
+    board.press('c')
+    const single = chord('v')
+    act(() => {
+      board.api().boardHandlers.onKeyDown(single)
+    })
+    expect(single.preventDefault).not.toHaveBeenCalled()
+    board.press('v')
     expect(added(board.scene, ['a'])).toHaveLength(1)
   })
 })

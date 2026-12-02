@@ -25,6 +25,7 @@ import {
 import { TextInputProxy } from './TextInputProxy'
 import { CanvasViewMenu } from './CanvasViewMenu'
 import { ConnectorToolbar } from './ConnectorToolbar'
+import { isPasteIntoField } from './paste-target'
 import { SelectionToolbar, applyStyleChange } from './SelectionToolbar'
 import { TextEditBar } from './TextEditBar'
 import { SHAPE_TOOL_SHORTCUTS, useCanvasInput } from './use-canvas-input'
@@ -487,10 +488,12 @@ export function CanvasBoard({
   const { pasteElements } = input
   // Ctrl/Cmd+V reaches the board as a DOM `paste` event. An image on the
   // clipboard becomes an image element; anything else pastes the copied
-  // elements. While a label is edited the text proxy owns the paste.
+  // elements. While a label is edited the text proxy owns the paste, and a
+  // paste into any other field (a popover input) belongs to that field.
   const handleBoardPaste = useCallback(
     (event: ClipboardEvent<HTMLDivElement>) => {
       if (input.editing !== null) return
+      if (isPasteIntoField(event.target)) return
       if (pasteImages(event)) return
       pasteElements()
     },

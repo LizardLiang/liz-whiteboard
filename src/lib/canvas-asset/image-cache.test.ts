@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
-import { FAILED_RETRY_MS, createImageCache } from './image-cache'
+import {
+  FAILED_RETRY_MS,
+  LOAD_TIMEOUT_MS,
+  createImageCache,
+} from './image-cache'
 
 function fakeImages() {
   const made: Array<{
@@ -21,6 +25,54 @@ function fakeImages() {
   }
   return { made, makeImage }
 }
+
+describe('image cache load timeout', () => {
+  it('marks a load that never answers as failed after 8 s and wakes its waiters', async () => {
+    vi.useFakeTimers()
+    try {
+      const { makeImage } = fakeImages()
+      const cache = createImageCache(makeImage)
+      const listener = vi.fn()
+      cache.subscribe(listener)
+      const loaded = cache.load('/never')
+      const idle = cache.settled()
+      expect(LOAD_TIMEOUT_MS).toBe(8000)
+      await vi.advanceTimersByTimeAsync(LOAD_TIMEOUT_MS - 1)
+      expect(cache.get('/never').state).toBe('loading')
+      await vi.advanceTimersByTimeAsync(1)
+      expect((await loaded).state).toBe('failed')
+      await idle
+      expect(cache.pending()).toBe(0)
+      expect(listener).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not time out a load that finished in time, and ignores a late answer from a timed-out one', async () => {
+    vi.useFakeTimers()
+    try {
+      let t = 0
+      const { made, makeImage } = fakeImages()
+      const cache = createImageCache(makeImage, () => t)
+      cache.get('/ok')
+      made[0].onload?.()
+      await vi.advanceTimersByTimeAsync(LOAD_TIMEOUT_MS * 2)
+      expect(cache.get('/ok').state).toBe('ready')
+
+      cache.get('/slow')
+      await vi.advanceTimersByTimeAsync(LOAD_TIMEOUT_MS)
+      expect(cache.get('/slow').state).toBe('failed')
+      t += FAILED_RETRY_MS
+      expect(cache.get('/slow').state).toBe('loading')
+      // The first, abandoned element answering now must not settle the retry.
+      made[1].onload?.()
+      expect(cache.get('/slow').state).toBe('loading')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
 
 describe('image cache', () => {
   it('starts one load per URL and answers loading until it settles', () => {
