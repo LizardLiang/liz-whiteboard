@@ -492,12 +492,16 @@ CREATE INDEX IF NOT EXISTS "CanvasElement_boardId_zIndex_idx" ON "CanvasElement"
 -- so that undo can bring the element back. Rows go away with their board.
 -- "createdByUserId" is nullable and SET NULL on user delete: removing a user
 -- must not remove pictures other people still see on the board.
+-- "sanitizedAt" is the time the bytes were re-encoded to pixels only
+-- (src/lib/canvas-asset/sanitize.ts). NULL means "not cleaned yet": the boot
+-- pass (sanitize-stored.ts) cleans those rows.
 CREATE TABLE IF NOT EXISTS "CanvasAsset" (
     "id"              TEXT NOT NULL PRIMARY KEY,
     "boardId"         TEXT NOT NULL,
     "mime"            TEXT NOT NULL,
     "byteSize"        INTEGER NOT NULL,
     "bytes"           BLOB NOT NULL,
+    "sanitizedAt"     INTEGER,
     "createdByUserId" TEXT,
     "createdAt"       INTEGER NOT NULL DEFAULT (unixepoch('now') * 1000),
     CONSTRAINT "CanvasAsset_boardId_fkey" FOREIGN KEY ("boardId")

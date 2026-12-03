@@ -7,6 +7,7 @@
  * Usage: bun run dev:server
  */
 import { createServer } from 'node:http'
+import { startSanitizeStoredAssets } from './src/lib/canvas-asset/sanitize-stored'
 import { initializeSocketIO } from './src/routes/api/collaboration'
 
 const PORT = Number(process.env.SOCKET_IO_DEV_PORT) || 3010
@@ -39,4 +40,5 @@ initializeSocketIO(httpServer)
 
 httpServer.listen(PORT, '0.0.0.0', () => {
   console.log(`[socket-io-dev] Socket.IO listening on port ${PORT}`)
+  startSanitizeStoredAssets()
 })

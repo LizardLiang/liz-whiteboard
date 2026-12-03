@@ -5,12 +5,16 @@
 // the data-layer imports here must stay out of the browser bundle.
 //
 // SECURITY MODEL
-//   - Upload: same-origin request, session cookie + EDITOR on the board's
-//     project (checked before the body is read). Every denial is
+//   - Upload: either a same-origin request with a session cookie, or a
+//     server-to-server request with `Authorization: Bearer <collab JWT>` (the
+//     MCP server; CSRF does not apply to a header a browser will not attach on
+//     its own, so the origin check is skipped for it). Both need EDITOR on the
+//     board's project (checked before the body is read). Every denial is
 //     404 (SEC-ERR-03), so a caller cannot tell "no such board" from "no
 //     access". The file type comes from the file's own bytes, never from the
 //     client-sent MIME type; SVG is refused because an SVG is a script
-//     container on our own origin.
+//     container on our own origin. Every accepted image is then decoded and
+//     re-encoded (sanitize.ts), so only pixels are stored.
 //   - Serve: the board comes from the stored row EXCLUSIVELY. The request
 //     never names a board, so a token for board A cannot read board B's asset.
 //     Access is one of: a session with VIEWER on the board, a live canvas
@@ -18,6 +22,11 @@
 //     subject still has VIEWER.
 
 import { MAX_ASSET_BYTES, MAX_UPLOAD_BODY_BYTES } from './limits'
+import {
+  ImageDecodeError,
+  SanitizerUnavailableError,
+  sanitizeImage,
+} from './sanitize'
 import { getCanvasBoardProjectId } from '@/data/resolve-project'
 import { findEffectiveRole } from '@/data/permission'
 import {
@@ -161,18 +170,36 @@ async function readBodyCapped(
 export async function handleCanvasAssetUpload(
   request: Request,
 ): Promise<Response> {
-  if (!isSameOriginRequest(request)) {
-    return json(
-      { error: 'FORBIDDEN', message: 'Cross-origin uploads are refused.' },
-      403,
-    )
+  const bearer = parseBearer(request)
+  let userId: string
+  if (bearer !== null) {
+    const subject = await bearerSubject(bearer)
+    if (!subject) {
+      return json(
+        {
+          error: 'invalid_token',
+          message: 'The collaboration token is not valid.',
+        },
+        401,
+      )
+    }
+    userId = subject
+  } else {
+    if (!isSameOriginRequest(request)) {
+      return json(
+        { error: 'FORBIDDEN', message: 'Cross-origin uploads are refused.' },
+        403,
+      )
+    }
+    const auth = await getSessionFromCookie(request)
+    if (!auth) {
+      return json(
+        { error: 'UNAUTHENTICATED', message: 'Sign in required.' },
+        401,
+      )
+    }
+    userId = auth.user.id
   }
-
-  const auth = await getSessionFromCookie(request)
-  if (!auth) {
-    return json({ error: 'UNAUTHENTICATED', message: 'Sign in required.' }, 401)
-  }
-  const userId = auth.user.id
 
   if (!checkUploadRateLimit(userId)) {
     return tooMany('Too many uploads. Try again in 60 seconds.')
@@ -207,6 +234,26 @@ export async function handleCanvasAssetUpload(
     const left = (_inFlight.get(userId) ?? 1) - 1
     if (left <= 0) _inFlight.delete(userId)
     else _inFlight.set(userId, left)
+  }
+}
+
+/** The token of an `Authorization: Bearer <token>` header, or null when absent. */
+function parseBearer(request: Request): string | null {
+  const header = request.headers.get('authorization')
+  if (header === null) return null
+  const [scheme, token] = header.split(' ')
+  if (scheme.toLowerCase() !== 'bearer') return null
+  return token || ''
+}
+
+/** The user a collab-audience JWT names, or null when the token is not valid. */
+async function bearerSubject(token: string): Promise<string | null> {
+  if (!token) return null
+  const { validateCollabToken } = await import('@/lib/oauth/collab-verify')
+  try {
+    return (await validateCollabToken(token)).sub
+  } catch {
+    return null
   }
 }
 
@@ -282,14 +329,55 @@ async function receiveUpload(
     )
   }
 
+  let clean
+  try {
+    clean = await sanitizeImage(bytes, mime)
+  } catch (error) {
+    if (error instanceof ImageDecodeError) {
+      if (error.tooLarge) {
+        return json(
+          {
+            error: 'TOO_LARGE',
+            message: 'Images must be at most 100 megapixels.',
+          },
+          413,
+        )
+      }
+      return json(
+        {
+          error: 'UNSUPPORTED_TYPE',
+          message: 'The file is not a valid image.',
+        },
+        415,
+      )
+    }
+    if (error instanceof SanitizerUnavailableError) {
+      console.error('[canvas-asset] image decoder unavailable:', error.cause)
+      return json(
+        {
+          error: 'SERVICE_UNAVAILABLE',
+          message: 'Image uploads are unavailable right now.',
+        },
+        503,
+      )
+    }
+    throw error
+  }
+
   const asset = insertCanvasAsset({
     boardId,
     mime,
-    bytes,
+    bytes: clean.bytes,
     createdByUserId: userId,
   })
   return json(
-    { assetId: asset.id, mime: asset.mime, byteSize: asset.byteSize },
+    {
+      assetId: asset.id,
+      mime: asset.mime,
+      byteSize: asset.byteSize,
+      width: clean.width,
+      height: clean.height,
+    },
     200,
   )
 }

@@ -309,6 +309,23 @@ export function ensureCanvasBoardSettingsColumn(
 }
 ensureCanvasBoardSettingsColumn(db)
 
+// Additive column migration (image sanitizing, 2026-12-03): `CanvasAsset`
+// gained a nullable `sanitizedAt` in `schema-sql.ts`. Mirrors
+// `ensureCanvasElementRevisionColumn`. NULL is the right value for every
+// existing row: it means "not re-encoded yet", and the boot pass in
+// src/lib/canvas-asset/sanitize-stored.ts cleans those rows.
+export function ensureCanvasAssetSanitizedAtColumn(
+  database: SqliteDatabase,
+): void {
+  const columns = database
+    .prepare(`PRAGMA table_info("CanvasAsset")`)
+    .all() as Array<{ name: string }>
+  if (columns.length > 0 && !columns.some((c) => c.name === 'sanitizedAt')) {
+    database.exec(`ALTER TABLE "CanvasAsset" ADD COLUMN "sanitizedAt" INTEGER`)
+  }
+}
+ensureCanvasAssetSanitizedAtColumn(db)
+
 // Additive column migration (cross-file table references, LizMeter #83,
 // 2026-09-09): `DiagramTable` gained `sourceWhiteboardId`/`sourceTableId` and
 // `Column` gained `sourceColumnId` in `schema-sql.ts`. `CREATE TABLE IF NOT

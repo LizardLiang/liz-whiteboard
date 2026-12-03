@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url'
 // @ts-expect-error — Nitro build output has no type declarations
 import { middleware } from './.output/server/index.mjs'
 import { initializeSocketIO } from './src/routes/api/collaboration'
+import { startSanitizeStoredAssets } from './src/lib/canvas-asset/sanitize-stored'
 import { serveStatic } from './src/lib/serve-static'
 import { stampPeerIp } from './src/lib/rate-limit'
 import {
@@ -102,4 +103,5 @@ initializeSocketIO(server)
 
 server.listen(port, host, () => {
   console.log(`Server listening on http://${host}:${port}`)
+  startSanitizeStoredAssets()
 })
