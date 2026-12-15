@@ -9,6 +9,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import type { CreateIssue, UpdateIssue, UpdateIssueState } from '@/data/schema'
 import type { AuthErrorResponse } from '@/lib/auth/errors'
+import type { IssueRecord } from '@/data/models'
 import {
   clearCompletedIssuesFn,
   createIssueFn,
@@ -18,6 +19,7 @@ import {
   deleteIssueLabelFn,
   deleteIssueStateFn,
   deleteIssuesFn,
+  getIssueFn,
   getIssueLabelUsageFn,
   getIssueStateUsageFn,
   moveIssueStateFn,
@@ -27,6 +29,7 @@ import {
   updateIssueStateFn,
 } from '@/lib/issue-board/server-functions'
 import { isUnauthorizedError } from '@/lib/auth/errors'
+import { updateWithRevision } from '@/lib/issue-board/mutate'
 
 type IssuePatch = UpdateIssue
 type NewIssue = Omit<CreateIssue, 'boardId'>
@@ -78,6 +81,31 @@ export function useIssueBoardActions(boardId: string) {
         run(() => createIssueFn({ data: { ...data, boardId } })),
       updateIssue: (id: string, data: IssuePatch) =>
         run(() => updateIssueFn({ data: { id, data } })),
+      /**
+       * Write a field of an issue computed from its STORED state: reads the
+       * issue, builds the patch from it, and sends it with the revision it
+       * read. A concurrent write bumps the revision, so this re-reads and
+       * re-applies instead of overwriting what the other write changed.
+       */
+      updateIssueFrom: (
+        id: string,
+        build: (fresh: IssueRecord) => IssuePatch,
+      ) =>
+        run(() =>
+          updateWithRevision({
+            read: async () => {
+              const fresh = await getIssueFn({ data: id })
+              if (isUnauthorizedError(fresh)) throw new Error('Session expired')
+              if (!fresh) throw new Error('Issue not found')
+              return fresh
+            },
+            build,
+            write: (patch, expectedRevision) =>
+              updateIssueFn({
+                data: { id, data: { ...patch, expectedRevision } },
+              }),
+          }),
+        ),
       moveIssues: (issueIds: Array<string>, stateId: string) =>
         run(() => moveIssuesFn({ data: { boardId, issueIds, stateId } })),
       deleteIssue: (id: string) => run(() => deleteIssueFn({ data: id })),

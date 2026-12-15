@@ -1,0 +1,313 @@
+/* src/components/issues/editor/markdown-editor.css
+ * Styles for the CodeMirror live-preview notes editor. Everything hangs off
+ * `.issue-md` and reads the app's theme tokens, so light and dark mode follow
+ * the `.dark` class with no second stylesheet. Token colours come from
+ * `classHighlighter`, which emits stable `.tok-*` class names. */
+
+.issue-md {
+  --md-accent: var(--primary);
+  --md-heading: var(--foreground);
+  --md-code: oklch(0.52 0.12 150);
+  --md-keyword: oklch(0.5 0.17 310);
+  --md-string: oklch(0.5 0.12 150);
+  --md-number: oklch(0.58 0.15 55);
+  --md-type: oklch(0.55 0.12 85);
+  --md-link: oklch(0.5 0.17 255);
+  --tn-red: oklch(0.6 0.2 25);
+  --tn-comment: var(--muted-foreground);
+  width: 100%;
+  position: relative;
+}
+
+.dark .issue-md {
+  --md-code: oklch(0.8 0.14 150);
+  --md-keyword: oklch(0.78 0.13 310);
+  --md-string: oklch(0.8 0.14 150);
+  --md-number: oklch(0.8 0.13 55);
+  --md-type: oklch(0.82 0.12 85);
+  --md-link: oklch(0.78 0.12 255);
+}
+
+.issue-md .cm-editor {
+  background: transparent;
+  color: var(--foreground);
+}
+
+.issue-md-framed .cm-editor {
+  border: 1px solid var(--input);
+  border-radius: 0.5rem;
+  background: transparent;
+  overflow: hidden;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+
+.issue-md-framed .cm-editor.cm-focused {
+  outline: none;
+  border-color: var(--ring);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 50%, transparent);
+}
+
+.issue-md .cm-editor.cm-focused {
+  outline: none;
+}
+
+.issue-md .cm-scroller {
+  font-family: inherit;
+  font-size: 0.875rem;
+  line-height: 1.6;
+}
+
+.issue-md .cm-content {
+  padding: 0.5rem 0;
+  color: var(--foreground);
+  caret-color: var(--foreground);
+}
+
+.issue-md .cm-line {
+  padding: 0 0.75rem;
+}
+
+.issue-md .cm-cursor,
+.issue-md .cm-dropCursor {
+  border-left-color: var(--foreground);
+  border-left-width: 2px;
+}
+
+.issue-md .cm-selectionBackground,
+.issue-md .cm-content ::selection {
+  background: color-mix(in oklab, var(--primary) 18%, transparent);
+}
+
+.issue-md .cm-focused .cm-selectionBackground {
+  background: color-mix(in oklab, var(--primary) 28%, transparent);
+}
+
+.issue-md .cm-placeholder {
+  color: var(--muted-foreground);
+}
+
+/* Bare: reads as page body text, no frame, grows with its content. */
+.issue-md-bare .cm-editor {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+.issue-md-bare .cm-scroller {
+  overflow: visible;
+}
+
+/* min-width 0 keeps a wide table inside the column instead of widening it. */
+.issue-md-bare .cm-content {
+  padding: 0.25rem 0;
+  min-width: 0;
+}
+
+.issue-md-bare .cm-line {
+  padding: 0;
+}
+
+/* ---- Markdown tokens ---- */
+
+.issue-md .tok-heading {
+  color: var(--md-heading);
+  font-weight: 700;
+}
+.issue-md .tok-strong {
+  font-weight: 700;
+}
+.issue-md .tok-emphasis {
+  font-style: italic;
+}
+.issue-md .tok-strikethrough {
+  color: var(--muted-foreground);
+  text-decoration: line-through;
+}
+.issue-md .tok-link,
+.issue-md .tok-url {
+  color: var(--md-link);
+}
+.issue-md .tok-quote {
+  color: var(--muted-foreground);
+  font-style: italic;
+}
+.issue-md .tok-list {
+  color: var(--md-accent);
+}
+.issue-md .tok-monospace {
+  color: var(--md-code);
+  font-family:
+    ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+  font-size: 0.92em;
+}
+.issue-md .tok-processingInstruction,
+.issue-md .tok-meta {
+  color: var(--muted-foreground);
+}
+
+/* ---- Live preview (lines the caret is not on) ---- */
+
+.issue-md .cm-md-strong {
+  font-weight: 700;
+}
+.issue-md .cm-md-em {
+  font-style: italic;
+}
+.issue-md .cm-md-strike {
+  color: var(--muted-foreground);
+  text-decoration: line-through;
+}
+.issue-md .cm-md-code {
+  color: var(--md-code);
+  font-family:
+    ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+  font-size: 0.92em;
+  background: var(--muted);
+  border-radius: 3px;
+  padding: 0.1em 0.3em;
+}
+.issue-md .cm-md-link {
+  color: var(--md-link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.issue-md .cm-md-h1,
+.issue-md .cm-md-h2,
+.issue-md .cm-md-h3,
+.issue-md .cm-md-h4,
+.issue-md .cm-md-h5,
+.issue-md .cm-md-h6 {
+  color: var(--md-heading);
+  font-weight: 700;
+  line-height: 1.35;
+}
+.issue-md .cm-md-h1 {
+  font-size: 1.5em;
+}
+.issue-md .cm-md-h2 {
+  font-size: 1.3em;
+}
+.issue-md .cm-md-h3 {
+  font-size: 1.15em;
+}
+.issue-md .cm-md-h4 {
+  font-size: 1.05em;
+}
+.issue-md .cm-md-h5,
+.issue-md .cm-md-h6 {
+  font-size: 1em;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.issue-md .cm-md-quote {
+  color: var(--muted-foreground);
+  font-style: italic;
+  border-left: 2px solid var(--border);
+  padding-left: 10px;
+}
+
+.issue-md .cm-md-fence {
+  font-family:
+    ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+  font-size: 0.92em;
+  background: var(--muted);
+}
+.issue-md .cm-md-fence .tok-keyword {
+  color: var(--md-keyword);
+}
+.issue-md .cm-md-fence .tok-string {
+  color: var(--md-string);
+}
+.issue-md .cm-md-fence .tok-comment {
+  color: var(--muted-foreground);
+  font-style: italic;
+}
+.issue-md .cm-md-fence .tok-number {
+  color: var(--md-number);
+}
+.issue-md .cm-md-fence .tok-propertyName {
+  color: var(--md-link);
+}
+.issue-md .cm-md-fence .tok-typeName {
+  color: var(--md-type);
+}
+.issue-md .cm-md-fence .tok-operator,
+.issue-md .cm-md-fence .tok-punctuation {
+  color: var(--muted-foreground);
+}
+
+/* Hanging indent: the marker hangs back one step into the step the line above left empty. */
+.issue-md .cm-md-bullet,
+.issue-md .cm-md-list-mark {
+  display: inline-block;
+  margin-left: -1.4em;
+  color: var(--md-accent);
+  font-weight: 600;
+}
+.issue-md .cm-md-li-depth-1 {
+  padding-left: calc(var(--md-li-base, 0.75rem) + 1.4em);
+}
+.issue-md .cm-md-li-depth-2 {
+  padding-left: calc(var(--md-li-base, 0.75rem) + 2.8em);
+}
+.issue-md .cm-md-li-depth-3 {
+  padding-left: calc(var(--md-li-base, 0.75rem) + 4.2em);
+}
+.issue-md .cm-md-li-depth-4 {
+  padding-left: calc(var(--md-li-base, 0.75rem) + 5.6em);
+}
+.issue-md .cm-md-li-depth-5 {
+  padding-left: calc(var(--md-li-base, 0.75rem) + 7em);
+}
+.issue-md .cm-md-li-depth-6 {
+  padding-left: calc(var(--md-li-base, 0.75rem) + 8.4em);
+}
+.issue-md-bare {
+  --md-li-base: 0px;
+}
+
+.issue-md .cm-md-task {
+  margin: 0 0.4em 0 0;
+  vertical-align: middle;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+.issue-md .cm-md-task-done {
+  color: var(--muted-foreground);
+  text-decoration: line-through;
+}
+
+.issue-md .cm-md-hr {
+  display: inline-block;
+  width: 100%;
+  vertical-align: middle;
+  border-top: 1px solid var(--border);
+}
+
+.issue-md .cm-md-table-wrapper {
+  overflow-x: auto;
+  margin: 0.2em 0;
+}
+.issue-md .cm-md-table {
+  border-collapse: collapse;
+  font-size: 0.92em;
+}
+.issue-md .cm-md-table th,
+.issue-md .cm-md-table td {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+}
+.issue-md .cm-md-table thead th {
+  background: var(--muted);
+  font-weight: 700;
+}
+.issue-md .cm-md-table tbody tr:nth-child(even) {
+  background: color-mix(in oklab, var(--muted) 50%, transparent);
+}

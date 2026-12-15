@@ -14,7 +14,13 @@ import {
 } from '@/components/ui/command'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 
-export type QuickMenuKind = 'state' | 'priority' | 'due' | 'label'
+export type QuickMenuKind =
+  | 'state'
+  | 'priority'
+  | 'due'
+  | 'label'
+  | 'link'
+  | 'parent'
 
 export interface QuickMenuItem {
   /** Stable per menu; handed back to `onPick`. */

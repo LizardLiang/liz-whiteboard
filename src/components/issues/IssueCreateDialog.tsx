@@ -1,10 +1,13 @@
 // src/components/issues/IssueCreateDialog.tsx
-// New-issue dialog. This is the list view's minimal form (title, state,
-// priority, optional parent); the notes editor, labels, milestone and dates
-// join it with the detail page. Ctrl+Enter submits.
+// New-issue dialog: title, notes (live-preview editor), state, priority,
+// labels, milestone, start and due dates, and an optional parent. Ctrl+Enter
+// submits from any field, the editor included.
 
 import { useState } from 'react'
-import type { IssueStateRecord } from '@/data/models'
+import { MarkdownEditor } from './editor/MarkdownEditor'
+import { LabelChip } from './issue-visuals'
+import type { UploadFile } from './editor/uploads'
+import type { IssueLabelRecord, IssueStateRecord } from '@/data/models'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -24,24 +27,38 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { ISSUE_PRIORITY_LABELS } from '@/lib/issue-board/list-model'
+import { cn } from '@/lib/utils'
 
 export interface CreateIssueValues {
   title: string
+  notes?: string
   stateId: string
   priority: number
+  labelIds?: Array<string>
+  milestone?: string | null
+  startDate?: string | null
+  dueDate?: string | null
   parentId?: string
 }
 
 export function IssueCreateDialog({
   states,
+  labels = [],
+  milestones = [],
   defaultStateId,
   parent,
+  uploadFile,
   onCreate,
   onClose,
 }: {
   states: Array<IssueStateRecord>
+  labels?: Array<IssueLabelRecord>
+  /** Milestones already used on the board, offered as suggestions. */
+  milestones?: Array<string>
   defaultStateId?: string
   parent?: { id: string; number: number; title: string }
+  /** Stores a pasted file; absent means the editor accepts no files. */
+  uploadFile?: UploadFile
   onCreate: (values: CreateIssueValues) => Promise<unknown>
   onClose: () => void
 }) {
@@ -50,28 +67,47 @@ export function IssueCreateDialog({
     states.find((s) => s.isDefault)?.id ??
     (states.length > 0 ? states[0].id : '')
   const [title, setTitle] = useState('')
+  const [notes, setNotes] = useState('')
   const [stateId, setStateId] = useState(initialState)
   const [priority, setPriority] = useState(0)
+  const [labelIds, setLabelIds] = useState<Array<string>>([])
+  const [milestone, setMilestone] = useState('')
+  const [startDate, setStartDate] = useState('')
+  const [dueDate, setDueDate] = useState('')
   const [busy, setBusy] = useState(false)
 
-  const canSubmit = title.trim().length > 0 && stateId !== '' && !busy
+  const datesInOrder =
+    startDate === '' || dueDate === '' || dueDate >= startDate
+  const canSubmit =
+    title.trim().length > 0 && stateId !== '' && !busy && datesInOrder
 
   const submit = async () => {
     if (!canSubmit) return
     setBusy(true)
     const created = await onCreate({
       title: title.trim(),
+      notes: notes.length > 0 ? notes : undefined,
       stateId,
       priority,
+      labelIds: labelIds.length > 0 ? labelIds : undefined,
+      milestone: milestone.trim() === '' ? undefined : milestone.trim(),
+      startDate: startDate === '' ? undefined : startDate,
+      dueDate: dueDate === '' ? undefined : dueDate,
       parentId: parent?.id,
     })
     setBusy(false)
     if (created) onClose()
   }
 
+  const toggleLabel = (id: string) =>
+    setLabelIds((prev) =>
+      prev.includes(id) ? prev.filter((l) => l !== id) : [...prev, id],
+    )
+
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent
+        className="max-h-[90vh] overflow-y-auto sm:max-w-2xl"
         onKeyDown={(e) => {
           if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
             e.preventDefault()
@@ -97,6 +133,18 @@ export function IssueCreateDialog({
               maxLength={500}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="What needs doing?"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label id="issue-notes-label">Notes</Label>
+            <MarkdownEditor
+              value={notes}
+              onChange={setNotes}
+              ariaLabelledBy="issue-notes-label"
+              placeholder="Add notes in markdown. Paste an image to attach it."
+              minHeight={120}
+              maxHeight={240}
+              uploadFile={uploadFile}
             />
           </div>
           <div className="grid grid-cols-2 gap-3">
@@ -134,6 +182,71 @@ export function IssueCreateDialog({
               </Select>
             </div>
           </div>
+          {labels.length > 0 && (
+            <div className="space-y-1.5">
+              <Label>Labels</Label>
+              <div className="flex flex-wrap gap-1.5">
+                {labels.map((label) => {
+                  const on = labelIds.includes(label.id)
+                  return (
+                    <button
+                      key={label.id}
+                      type="button"
+                      aria-pressed={on}
+                      onClick={() => toggleLabel(label.id)}
+                      className={cn(
+                        'rounded-full outline-offset-2 transition-opacity focus-visible:outline-2',
+                        on ? 'opacity-100' : 'opacity-40 hover:opacity-70',
+                      )}
+                    >
+                      <LabelChip label={label} />
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+          <div className="grid grid-cols-3 gap-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="issue-milestone">Milestone</Label>
+              <Input
+                id="issue-milestone"
+                list="issue-milestone-options"
+                value={milestone}
+                maxLength={120}
+                onChange={(e) => setMilestone(e.target.value)}
+              />
+              <datalist id="issue-milestone-options">
+                {milestones.map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="issue-start">Start date</Label>
+              <Input
+                id="issue-start"
+                type="date"
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="issue-due">Due date</Label>
+              <Input
+                id="issue-due"
+                type="date"
+                value={dueDate}
+                aria-invalid={!datesInOrder}
+                onChange={(e) => setDueDate(e.target.value)}
+              />
+            </div>
+          </div>
+          {!datesInOrder && (
+            <p className="text-sm text-destructive" role="alert">
+              Due date cannot be before the start date.
+            </p>
+          )}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>

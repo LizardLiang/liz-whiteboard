@@ -3,6 +3,8 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  ancestorIds,
+  descendantIds,
   droppedStateId,
   filterIssues,
   groupIssuesByState,
@@ -10,8 +12,11 @@ import {
   isRealIsoDate,
   isoPlusDays,
   issuesToMove,
+  linkableChildren,
+  linkableParents,
   loadCollapsed,
   moveCursor,
+  msUntilNextLocalMidnight,
   nextSelection,
   pruneSelection,
   saveCollapsed,
@@ -220,6 +225,14 @@ describe('dates', () => {
     ).toBe(false)
     expect(isOverdue({ dueDate: null, state: todo }, '2026-06-01')).toBe(false)
   })
+  it('counts the milliseconds to the next local midnight', () => {
+    expect(msUntilNextLocalMidnight(new Date(2026, 11, 15, 23, 59, 0))).toBe(
+      60_000,
+    )
+    expect(msUntilNextLocalMidnight(new Date(2026, 11, 31, 0, 0, 0))).toBe(
+      24 * 3_600_000,
+    )
+  })
 })
 
 describe('clipboard', () => {
@@ -237,5 +250,25 @@ describe('clipboard', () => {
     expect(prompt).toContain('- [x] #8 Sub (Done)')
     expect(prompt).toContain('`issue_list`')
     expect(prompt).toContain('board-1')
+  })
+})
+
+describe('sub-issue linking', () => {
+  // a -> b -> c, and d on its own.
+  const tree = [
+    { id: 'a', parentId: null },
+    { id: 'b', parentId: 'a' },
+    { id: 'c', parentId: 'b' },
+    { id: 'd', parentId: null },
+  ]
+  it('walks descendants and ancestors', () => {
+    expect([...descendantIds(tree, 'a')].sort()).toEqual(['b', 'c'])
+    expect([...ancestorIds(tree, 'c')].sort()).toEqual(['a', 'b'])
+  })
+  it('never offers a child that would close a loop', () => {
+    expect(linkableChildren(tree, 'b').map((i) => i.id)).toEqual(['d'])
+  })
+  it('never offers a parent that sits below the issue', () => {
+    expect(linkableParents(tree, 'a').map((i) => i.id)).toEqual(['d'])
   })
 })

@@ -32,10 +32,10 @@ import type { IssueGroup } from '@/lib/issue-board/list-model'
 import {
   droppedStateId,
   isOverdue,
-  isoPlusDays,
   issuesToMove,
   stateDropId,
 } from '@/lib/issue-board/list-model'
+import { useToday } from '@/hooks/use-today'
 import { Checkbox } from '@/components/ui/checkbox'
 import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { cn } from '@/lib/utils'
@@ -309,7 +309,7 @@ export function IssueList(props: IssueListProps) {
     ids: Array<string>
   } | null>(null)
   const dragEndedAt = useRef(0)
-  const today = useMemo(() => isoPlusDays(0), [])
+  const today = useToday()
 
   // 5px of travel before a drag starts, so a plain click still opens the issue.
   const sensors = useSensors(

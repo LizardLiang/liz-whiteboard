@@ -86,6 +86,14 @@ export function IssueRowMenu(props: IssueRowMenuProps) {
         Add sub-issue
         <ContextMenuShortcut>{MOD}+Shift+O</ContextMenuShortcut>
       </ContextMenuItem>
+      <ContextMenuItem onSelect={() => props.onQuickMenu('link')}>
+        Link a sub-issue...
+        <ContextMenuShortcut>L</ContextMenuShortcut>
+      </ContextMenuItem>
+      <ContextMenuItem onSelect={() => props.onQuickMenu('parent')}>
+        Set parent...
+        <ContextMenuShortcut>Shift+L</ContextMenuShortcut>
+      </ContextMenuItem>
       {issue.parentId !== null && (
         <ContextMenuItem onSelect={props.onClearParent}>
           Remove from parent

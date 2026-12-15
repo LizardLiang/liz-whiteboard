@@ -202,6 +202,13 @@ export function isoPlusDays(days: number, from: Date = new Date()): string {
   return `${d.getFullYear()}-${month}-${String(d.getDate()).padStart(2, '0')}`
 }
 
+/** Milliseconds from `from` to the next local midnight (when "today" changes). */
+export function msUntilNextLocalMidnight(from: Date = new Date()): number {
+  const next = new Date(from)
+  next.setHours(24, 0, 0, 0)
+  return next.getTime() - from.getTime()
+}
+
 /** Well-formed is not enough: 2026-02-30 matches the shape but rolls forward. */
 export function isRealIsoDate(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
@@ -218,5 +225,64 @@ export function isOverdue(
 ): boolean {
   return (
     issue.dueDate !== null && !issue.state.isCompleted && issue.dueDate < today
+  )
+}
+
+type TreeNode = Pick<IssueRecord, 'id' | 'parentId'>
+
+/** Ids of every issue below `rootId` in the parent chain (children, grandchildren, ...). */
+export function descendantIds(
+  issues: ReadonlyArray<TreeNode>,
+  rootId: string,
+): Set<string> {
+  const out = new Set<string>()
+  const queue = [rootId]
+  while (queue.length > 0) {
+    const current = queue.pop()!
+    for (const issue of issues) {
+      if (issue.parentId === current && !out.has(issue.id)) {
+        out.add(issue.id)
+        queue.push(issue.id)
+      }
+    }
+  }
+  return out
+}
+
+/** Ids from `issueId`'s parent up to the top of its chain. */
+export function ancestorIds(
+  issues: ReadonlyArray<TreeNode>,
+  issueId: string,
+): Set<string> {
+  const byId = new Map(issues.map((i) => [i.id, i]))
+  const out = new Set<string>()
+  let parent = byId.get(issueId)?.parentId ?? null
+  while (parent !== null && !out.has(parent)) {
+    out.add(parent)
+    parent = byId.get(parent)?.parentId ?? null
+  }
+  return out
+}
+
+/** Issues that may become sub-issues of `issueId`: not itself, an ancestor, or already a child. */
+export function linkableChildren<T extends TreeNode>(
+  issues: ReadonlyArray<T>,
+  issueId: string,
+): Array<T> {
+  const ancestors = ancestorIds(issues, issueId)
+  return issues.filter(
+    (i) => i.id !== issueId && !ancestors.has(i.id) && i.parentId !== issueId,
+  )
+}
+
+/** Issues that may become the parent of `issueId`: not itself, a descendant, or the current parent. */
+export function linkableParents<T extends TreeNode>(
+  issues: ReadonlyArray<T>,
+  issueId: string,
+): Array<T> {
+  const below = descendantIds(issues, issueId)
+  const current = issues.find((i) => i.id === issueId)?.parentId ?? null
+  return issues.filter(
+    (i) => i.id !== issueId && !below.has(i.id) && i.id !== current,
   )
 }

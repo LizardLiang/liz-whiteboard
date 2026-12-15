@@ -6,7 +6,6 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
-import { toast } from 'sonner'
 import { HelpCircle, Plus } from 'lucide-react'
 import { IssueCreateDialog } from './IssueCreateDialog'
 import { IssueList } from './IssueList'
@@ -14,27 +13,20 @@ import { IssueManageDialog } from './IssueManageDialog'
 import { IssueQuickMenu } from './IssueQuickMenu'
 import { IssueRowMenu } from './IssueRowMenu'
 import { IssueShortcutsDialog } from './IssueShortcutsDialog'
-import type {
-  QuickMenuItem,
-  QuickMenuKind,
-  QuickMenuProps,
-} from './IssueQuickMenu'
+import { agentPromptFor, writeClipboard } from './copy'
+import { buildQuickMenuConfig } from './quick-menu-config'
+import type { QuickMenuConfig } from './quick-menu-config'
+import type { QuickMenuKind } from './IssueQuickMenu'
 import type { IssueBoardPageData } from '@/lib/issue-board/server-functions'
 import type { IssueRecord } from '@/data/models'
 import type { IssueTab } from '@/lib/issue-board/list-model'
 import { useIssueBoardActions } from '@/hooks/use-issue-board-actions'
 import { hasMinimumRole } from '@/lib/auth/permissions'
+import { formatIssueId } from '@/lib/issue-board/clipboard'
 import {
-  formatIssueAgentPrompt,
-  formatIssueId,
-} from '@/lib/issue-board/clipboard'
-import {
-  ISSUE_PRIORITY_LABELS,
   ISSUE_TABS,
   filterIssues,
   groupIssuesByState,
-  isRealIsoDate,
-  isoPlusDays,
   loadCollapsed,
   moveCursor,
   nextSelection,
@@ -64,28 +56,10 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 const ANY_LABEL = '__any__'
 
-type QuickMenuConfig = Omit<QuickMenuProps, 'anchor' | 'onClose'>
-
 interface Anchor {
   top: number
   bottom: number
   left: number
-}
-
-function formatDay(iso: string): string {
-  return new Date(`${iso}T12:00:00Z`).toLocaleDateString(undefined, {
-    month: 'short',
-    day: 'numeric',
-  })
-}
-
-async function writeClipboard(text: string, what: string): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(text)
-    toast.success(`Copied ${what}`)
-  } catch {
-    toast.error('Copy failed')
-  }
 }
 
 export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
@@ -146,6 +120,15 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
   const focusedIssue = useMemo(
     () => issues.find((i) => i.id === focusedId) ?? null,
     [issues, focusedId],
+  )
+  const milestones = useMemo(
+    () =>
+      [
+        ...new Set(
+          issues.flatMap((i) => (i.milestone === null ? [] : [i.milestone])),
+        ),
+      ].sort(),
+    [issues],
   )
   const doneCount = useMemo(
     () => issues.filter((i) => i.state.isCompleted).length,
@@ -213,24 +196,11 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
     [],
   )
   const copyPrompt = useCallback(
-    (issue: IssueRecord) => {
-      const parent =
-        issue.parentId !== null && issue.parentNumber !== null
-          ? { number: issue.parentNumber, title: issue.parentTitle ?? '' }
-          : null
-      const children = issues
-        .filter((i) => i.parentId === issue.id)
-        .map((i) => ({
-          number: i.number,
-          title: i.title,
-          stateLabel: i.state.label,
-          isCompleted: i.state.isCompleted,
-        }))
+    (issue: IssueRecord) =>
       void writeClipboard(
-        formatIssueAgentPrompt(issue, boardId, parent, children),
+        agentPromptFor(issue, issues, boardId),
         'agent prompt',
-      )
-    },
+      ),
     [issues, boardId],
   )
 
@@ -388,6 +358,12 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
         case 't':
           open('label')
           break
+        case 'l':
+          open('link')
+          break
+        case 'L':
+          open('parent')
+          break
         case 'C':
           if (event.repeat) return
           event.preventDefault()
@@ -410,106 +386,14 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
     if (quickMenu === null) return null
     const issue = issues.find((i) => i.id === quickMenu.issueId)
     if (!issue) return null
-    const { kind } = quickMenu
-
-    if (kind === 'state') {
-      return {
-        heading: 'Move to state',
-        placeholder: 'Change state to...',
-        items: [...states]
-          .sort((a, b) => a.position - b.position)
-          .map<QuickMenuItem>((s) => ({
-            value: s.id,
-            label: s.label,
-            color: s.color,
-            current: s.id === issue.state.id,
-          })),
-        onPick: (value: string) => void actions.moveIssues([issue.id], value),
-      }
-    }
-
-    if (kind === 'priority') {
-      return {
-        heading: 'Set priority',
-        placeholder: 'Set priority to...',
-        items: ISSUE_PRIORITY_LABELS.map<QuickMenuItem>((label, value) => ({
-          value: String(value),
-          label,
-          current: value === issue.priority,
-        })),
-        onPick: (value: string) =>
-          void actions.updateIssue(issue.id, { priority: Number(value) }),
-      }
-    }
-
-    if (kind === 'due') {
-      const items: Array<QuickMenuItem> = [
-        { label: 'Today', iso: isoPlusDays(0) },
-        { label: 'Tomorrow', iso: isoPlusDays(1) },
-        { label: 'Next week', iso: isoPlusDays(7) },
-      ].map(({ label, iso }) => ({
-        value: iso,
-        label,
-        hint: formatDay(iso),
-        current: issue.dueDate === iso,
-      }))
-      items.push({
-        value: '',
-        label: 'No due date',
-        current: issue.dueDate === null,
-      })
-      return {
-        heading: 'Set due date',
-        placeholder: 'Or type YYYY-MM-DD',
-        items,
-        acceptQuery: (query: string): QuickMenuItem | null =>
-          isRealIsoDate(query)
-            ? { value: query, label: query, hint: formatDay(query) }
-            : null,
-        onPick: (value: string) =>
-          void actions.updateIssue(issue.id, {
-            dueDate: value.length > 0 ? value : null,
-          }),
-      }
-    }
-
-    const attached = new Set(issue.labels.map((l) => l.id))
-    return {
-      heading: 'Toggle labels',
-      placeholder: 'Filter, or name a new one',
-      multi: true,
-      items: labels.map<QuickMenuItem>((l) => ({
-        value: l.id,
-        label: l.name,
-        color: l.color,
-        current: attached.has(l.id),
-      })),
-      // Typing an unlisted name creates the label and attaches it in one step.
-      acceptQuery: (query: string): QuickMenuItem | null => ({
-        value: `new:${query}`,
-        label: `Create "${query}"`,
-        hint: 'New',
-      }),
-      onPick: (value: string) => {
-        const current = issues.find((i) => i.id === issue.id) ?? issue
-        const ids = current.labels.map((l) => l.id)
-        if (value.startsWith('new:')) {
-          void actions.createLabel(value.slice(4)).then((created) => {
-            if (created) {
-              void actions.updateIssue(issue.id, {
-                labelIds: [...ids, created.id],
-              })
-            }
-          })
-          return
-        }
-        void actions.updateIssue(issue.id, {
-          labelIds: ids.includes(value)
-            ? ids.filter((id) => id !== value)
-            : [...ids, value],
-        })
-      },
-    }
+    return buildQuickMenuConfig({
+      kind: quickMenu.kind,
+      issue,
+      issues,
+      states,
+      labels,
+      actions,
+    })
   }, [quickMenu, issues, states, labels, actions])
 
   const renderMenu = useCallback(
@@ -704,6 +588,8 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
         <IssueCreateDialog
           key={`new-${creating.stateId ?? 'default'}-${creating.parent?.id ?? 'top'}`}
           states={[...states].sort((a, b) => a.position - b.position)}
+          labels={labels}
+          milestones={milestones}
           defaultStateId={creating.stateId}
           parent={creating.parent}
           onCreate={(values) => actions.createIssue(values)}

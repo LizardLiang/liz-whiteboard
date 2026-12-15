@@ -1,0 +1,665 @@
+// src/components/issues/IssueDetailView.tsx
+// The issue detail page: breadcrumb, prev/next and an overflow menu on top; the
+// title and live-preview notes autosave in the main column (600 ms after the
+// last key, and on blur); a side rail holds state, priority, labels, milestone
+// and dates; sub-issues sit under the notes. Server state arrives as props from
+// the route; every write goes through useIssueBoardActions.
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useNavigate } from '@tanstack/react-router'
+import {
+  ChevronLeft,
+  ChevronRight,
+  Link2,
+  MoreHorizontal,
+  X,
+} from 'lucide-react'
+import { MarkdownEditor } from './editor/MarkdownEditor'
+import { IssueCreateDialog } from './IssueCreateDialog'
+import { IssueQuickMenu } from './IssueQuickMenu'
+import { agentPromptFor, writeClipboard } from './copy'
+import { LabelChip, StateDot } from './issue-visuals'
+import { buildQuickMenuConfig } from './quick-menu-config'
+import type { MarkdownEditorHandle } from './editor/MarkdownEditor'
+import type { QuickMenuKind } from './IssueQuickMenu'
+import type { IssueBoardPageData } from '@/lib/issue-board/server-functions'
+import type { IssueRecord } from '@/data/models'
+import { useIssueBoardActions } from '@/hooks/use-issue-board-actions'
+import { useAutosaveField } from '@/hooks/use-autosave-field'
+import { useToday } from '@/hooks/use-today'
+import { hasMinimumRole } from '@/lib/auth/permissions'
+import { formatIssueId } from '@/lib/issue-board/clipboard'
+import {
+  ISSUE_PRIORITY_LABELS,
+  isOverdue,
+  isRealIsoDate,
+} from '@/lib/issue-board/list-model'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { cn } from '@/lib/utils'
+
+interface Anchor {
+  top: number
+  bottom: number
+  left: number
+}
+
+function RailField({
+  label,
+  htmlFor,
+  children,
+}: {
+  label: string
+  htmlFor?: string
+  children: React.ReactNode
+}) {
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor={htmlFor} className="text-xs text-muted-foreground">
+        {label}
+      </Label>
+      {children}
+    </div>
+  )
+}
+
+export function IssueDetailView({
+  data,
+  issue,
+}: {
+  data: IssueBoardPageData
+  issue: IssueRecord
+}) {
+  const { board, states, labels, issues } = data
+  const boardId = board.id
+  const canEdit = hasMinimumRole(data.viewerRole, 'EDITOR')
+  const actions = useIssueBoardActions(boardId)
+  const navigate = useNavigate()
+  const today = useToday()
+  const editorRef = useRef<MarkdownEditorHandle>(null)
+  const labelsButtonRef = useRef<HTMLButtonElement>(null)
+
+  const [quickMenu, setQuickMenu] = useState<{
+    kind: QuickMenuKind
+    anchor: Anchor
+  } | null>(null)
+  const [creatingSub, setCreatingSub] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [subTitle, setSubTitle] = useState('')
+
+  const orderedStates = useMemo(
+    () => [...states].sort((a, b) => a.position - b.position),
+    [states],
+  )
+  const children = useMemo(
+    () => issues.filter((i) => i.parentId === issue.id),
+    [issues, issue.id],
+  )
+  const milestones = useMemo(
+    () => [
+      ...new Set(
+        issues.flatMap((i) => (i.milestone === null ? [] : [i.milestone])),
+      ),
+    ],
+    [issues],
+  )
+  const position = issues.findIndex((i) => i.id === issue.id)
+  const previous = position > 0 ? issues[position - 1] : null
+  const next =
+    position >= 0 && position < issues.length - 1 ? issues[position + 1] : null
+
+  const goTo = useCallback(
+    (target: IssueRecord) =>
+      void navigate({
+        to: '/issues/$boardId/$number',
+        params: { boardId, number: String(target.number) },
+      }),
+    [navigate, boardId],
+  )
+
+  // ---- Autosaved fields ----
+  const titleField = useAutosaveField({
+    stored: issue.title,
+    save: async (value) => {
+      // An empty title is not a valid issue; wait for the user to type one.
+      if (value.trim().length === 0) return false
+      return (
+        (await actions.updateIssueFrom(issue.id, () => ({
+          title: value.trim(),
+        }))) !== undefined
+      )
+    },
+  })
+  const notesField = useAutosaveField({
+    stored: issue.notes,
+    save: async (value) =>
+      (await actions.updateIssueFrom(issue.id, () => ({ notes: value }))) !==
+      undefined,
+  })
+
+  const openQuickMenu = useCallback((kind: QuickMenuKind, anchor?: Anchor) => {
+    const rect = labelsButtonRef.current?.getBoundingClientRect()
+    setQuickMenu({
+      kind,
+      anchor:
+        anchor ??
+        (rect
+          ? { top: rect.top, bottom: rect.bottom, left: rect.left }
+          : {
+              top: 140,
+              bottom: 168,
+              left: Math.max(16, window.innerWidth / 2 - 128),
+            }),
+    })
+  }, [])
+
+  // ---- Keyboard map (read through a ref so the listener is attached once) ----
+  const dialogOpen = quickMenu !== null || creatingSub || confirmDelete
+  const keymap = useRef({ dialogOpen, canEdit, issue, issues, boardId })
+  useEffect(() => {
+    keymap.current = { dialogOpen, canEdit, issue, issues, boardId }
+  })
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.defaultPrevented) return
+      const k = keymap.current
+      const target = event.target as HTMLElement | null
+      const tag = target?.tagName
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target?.isContentEditable
+      ) {
+        return
+      }
+      if (k.dialogOpen) return
+
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        event.shiftKey &&
+        event.key.toLowerCase() === 'o'
+      ) {
+        event.preventDefault()
+        if (k.canEdit) setCreatingSub(true)
+        return
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) return
+      if (
+        target?.closest(
+          'button, a, [role=tab], [role=combobox], [role=checkbox], [role=menuitem]',
+        )
+      ) {
+        return
+      }
+      if (event.key === 'l' && k.canEdit) {
+        event.preventDefault()
+        openQuickMenu('link')
+      } else if (event.key === 'L' && k.canEdit) {
+        event.preventDefault()
+        openQuickMenu('parent')
+      } else if (event.key === 'C' && !event.repeat) {
+        event.preventDefault()
+        void writeClipboard(
+          agentPromptFor(k.issue, k.issues, k.boardId),
+          'agent prompt',
+        )
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [openQuickMenu])
+
+  const quickMenuConfig = quickMenu
+    ? buildQuickMenuConfig({
+        kind: quickMenu.kind,
+        issue,
+        issues,
+        states,
+        labels,
+        actions,
+      })
+    : null
+
+  const saveDate = (field: 'startDate' | 'dueDate', value: string) => {
+    if (value === '') {
+      if (issue[field] !== null)
+        void actions.updateIssueFrom(issue.id, () => ({ [field]: null }))
+      return
+    }
+    if (value !== issue[field] && isRealIsoDate(value)) {
+      void actions.updateIssueFrom(issue.id, () => ({ [field]: value }))
+    }
+  }
+
+  const saveMilestone = (value: string) => {
+    const trimmed = value.trim()
+    if (trimmed === (issue.milestone ?? '')) return
+    void actions.updateIssueFrom(issue.id, () => ({
+      milestone: trimmed === '' ? null : trimmed,
+    }))
+  }
+
+  const addSubIssue = async () => {
+    const title = subTitle.trim()
+    if (title.length === 0) return
+    const created = await actions.createIssue({
+      title,
+      parentId: issue.id,
+    })
+    if (created) setSubTitle('')
+  }
+
+  const overdue = isOverdue(issue, today)
+
+  return (
+    <div className="flex h-full flex-col bg-background">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2">
+        <nav
+          aria-label="Breadcrumb"
+          className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground"
+        >
+          <Link
+            to="/issues/$boardId"
+            params={{ boardId }}
+            className="truncate hover:text-foreground"
+          >
+            {board.name}
+          </Link>
+          {issue.parentId !== null && issue.parentNumber !== null && (
+            <>
+              <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden />
+              <Link
+                to="/issues/$boardId/$number"
+                params={{ boardId, number: String(issue.parentNumber) }}
+                className="max-w-60 truncate hover:text-foreground"
+              >
+                {formatIssueId(issue.parentNumber)} {issue.parentTitle}
+              </Link>
+            </>
+          )}
+          <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden />
+          <span className="font-medium text-foreground">
+            {formatIssueId(issue.number)}
+          </span>
+        </nav>
+        <div className="flex items-center gap-1">
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="Previous issue"
+            disabled={previous === null}
+            onClick={() => previous && goTo(previous)}
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="Next issue"
+            disabled={next === null}
+            onClick={() => next && goTo(next)}
+          >
+            <ChevronRight className="h-4 w-4" />
+          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon" aria-label="More actions">
+                <MoreHorizontal className="h-4 w-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem
+                onSelect={() =>
+                  void writeClipboard(
+                    formatIssueId(issue.number),
+                    formatIssueId(issue.number),
+                  )
+                }
+              >
+                Copy {formatIssueId(issue.number)}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onSelect={() =>
+                  void writeClipboard(
+                    agentPromptFor(issue, issues, boardId),
+                    'agent prompt',
+                  )
+                }
+              >
+                Copy agent prompt
+              </DropdownMenuItem>
+              {canEdit && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    variant="destructive"
+                    onSelect={() => setConfirmDelete(true)}
+                  >
+                    Delete
+                  </DropdownMenuItem>
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </div>
+
+      <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-auto p-6 lg:flex-row">
+        <div className="min-w-0 flex-1 space-y-6">
+          <Input
+            aria-label="Issue title"
+            value={titleField.value}
+            maxLength={500}
+            disabled={!canEdit}
+            onChange={(e) => titleField.change(e.target.value)}
+            onBlur={() => void titleField.flush()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                void titleField.flush()
+                editorRef.current?.focusStart()
+              }
+            }}
+            className="h-auto border-0 bg-transparent px-0 text-2xl font-semibold shadow-none focus-visible:ring-0 dark:bg-transparent"
+          />
+
+          <MarkdownEditor
+            ref={editorRef}
+            variant="bare"
+            value={notesField.value}
+            onChange={notesField.change}
+            onBlur={() => void notesField.flush()}
+            disabled={!canEdit}
+            ariaLabel="Notes"
+            placeholder={canEdit ? 'Add notes in markdown...' : 'No notes'}
+          />
+
+          <section data-testid="issue-sub-issues" className="space-y-2">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold">
+                Sub-issues
+                {children.length > 0 && (
+                  <span className="ml-2 font-normal text-muted-foreground">
+                    {issue.completedChildCount}/{issue.childCount}
+                  </span>
+                )}
+              </h2>
+              {canEdit && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => openQuickMenu('link')}
+                >
+                  <Link2 className="h-4 w-4" />
+                  Link existing
+                </Button>
+              )}
+            </div>
+            {children.length > 0 && (
+              <ul className="divide-y rounded-md border">
+                {children.map((child) => (
+                  <li
+                    key={child.id}
+                    className="flex items-center gap-2 px-3 py-1.5 text-sm"
+                  >
+                    <StateDot state={child.state} />
+                    <Link
+                      to="/issues/$boardId/$number"
+                      params={{ boardId, number: String(child.number) }}
+                      className="flex min-w-0 flex-1 items-baseline gap-2 hover:underline"
+                    >
+                      <span className="text-muted-foreground">
+                        {formatIssueId(child.number)}
+                      </span>
+                      <span
+                        className={cn(
+                          'truncate',
+                          child.state.isCompleted &&
+                            'text-muted-foreground line-through',
+                        )}
+                      >
+                        {child.title}
+                      </span>
+                    </Link>
+                    {canEdit && (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-6 w-6"
+                        aria-label={`Unlink ${formatIssueId(child.number)}`}
+                        onClick={() =>
+                          void actions.updateIssueFrom(child.id, () => ({
+                            parentId: null,
+                          }))
+                        }
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {canEdit && (
+              <Input
+                value={subTitle}
+                maxLength={500}
+                placeholder="Add a sub-issue"
+                aria-label="Add a sub-issue"
+                onChange={(e) => setSubTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                    e.preventDefault()
+                    void addSubIssue()
+                  }
+                }}
+              />
+            )}
+          </section>
+        </div>
+
+        <aside
+          aria-label="Issue properties"
+          className="w-full shrink-0 space-y-4 lg:w-72"
+        >
+          <RailField label="State">
+            <Select
+              value={issue.state.id}
+              disabled={!canEdit}
+              onValueChange={(stateId) =>
+                void actions.moveIssues([issue.id], stateId)
+              }
+            >
+              <SelectTrigger className="w-full" aria-label="State">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {orderedStates.map((s) => (
+                  <SelectItem key={s.id} value={s.id}>
+                    {s.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </RailField>
+
+          <RailField label="Priority">
+            <Select
+              value={String(issue.priority)}
+              disabled={!canEdit}
+              onValueChange={(value) =>
+                void actions.updateIssueFrom(issue.id, () => ({
+                  priority: Number(value),
+                }))
+              }
+            >
+              <SelectTrigger className="w-full" aria-label="Priority">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {ISSUE_PRIORITY_LABELS.map((label, value) => (
+                  <SelectItem key={label} value={String(value)}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </RailField>
+
+          <RailField label="Labels">
+            <button
+              ref={labelsButtonRef}
+              type="button"
+              disabled={!canEdit}
+              onClick={() => openQuickMenu('label')}
+              aria-label="Edit labels"
+              className="flex min-h-9 w-full flex-wrap items-center gap-1 rounded-md border px-2 py-1 text-left text-sm disabled:cursor-default"
+            >
+              {issue.labels.length === 0 ? (
+                <span className="text-muted-foreground">
+                  {canEdit ? 'Add labels' : 'No labels'}
+                </span>
+              ) : (
+                issue.labels.map((l) => <LabelChip key={l.id} label={l} />)
+              )}
+            </button>
+          </RailField>
+
+          <RailField label="Milestone" htmlFor="detail-milestone">
+            <Input
+              key={`milestone-${issue.milestone ?? ''}`}
+              id="detail-milestone"
+              list="detail-milestone-options"
+              defaultValue={issue.milestone ?? ''}
+              maxLength={120}
+              disabled={!canEdit}
+              onBlur={(e) => saveMilestone(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') e.currentTarget.blur()
+              }}
+            />
+            <datalist id="detail-milestone-options">
+              {milestones.map((m) => (
+                <option key={m} value={m} />
+              ))}
+            </datalist>
+          </RailField>
+
+          <RailField label="Start date" htmlFor="detail-start">
+            <Input
+              key={`start-${issue.startDate ?? ''}`}
+              id="detail-start"
+              type="date"
+              defaultValue={issue.startDate ?? ''}
+              disabled={!canEdit}
+              onChange={(e) => saveDate('startDate', e.target.value)}
+              onBlur={(e) => saveDate('startDate', e.target.value)}
+            />
+          </RailField>
+
+          <RailField label="Due date" htmlFor="detail-due">
+            <Input
+              key={`due-${issue.dueDate ?? ''}`}
+              id="detail-due"
+              type="date"
+              defaultValue={issue.dueDate ?? ''}
+              disabled={!canEdit}
+              data-overdue={overdue}
+              className={cn(overdue && 'border-destructive text-destructive')}
+              onChange={(e) => saveDate('dueDate', e.target.value)}
+              onBlur={(e) => saveDate('dueDate', e.target.value)}
+            />
+          </RailField>
+
+          <p className="text-xs text-muted-foreground">
+            {issue.source === 'ai'
+              ? `Added by ${issue.sourceLabel ?? 'AI'}`
+              : issue.createdByName
+                ? `Created by ${issue.createdByName}`
+                : null}
+          </p>
+        </aside>
+      </div>
+
+      {quickMenu !== null && quickMenuConfig !== null && (
+        <IssueQuickMenu
+          key={quickMenu.kind}
+          heading={quickMenuConfig.heading}
+          placeholder={quickMenuConfig.placeholder}
+          items={quickMenuConfig.items}
+          anchor={quickMenu.anchor}
+          acceptQuery={quickMenuConfig.acceptQuery}
+          multi={quickMenuConfig.multi}
+          onPick={quickMenuConfig.onPick}
+          onClose={() => setQuickMenu(null)}
+        />
+      )}
+
+      {creatingSub && (
+        <IssueCreateDialog
+          states={orderedStates}
+          labels={labels}
+          milestones={milestones}
+          parent={{ id: issue.id, number: issue.number, title: issue.title }}
+          onCreate={(values) => actions.createIssue(values)}
+          onClose={() => setCreatingSub(false)}
+        />
+      )}
+
+      <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete issue?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {formatIssueId(issue.number)} {issue.title} will be deleted.
+              Sub-issues become top-level issues. This cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                setConfirmDelete(false)
+                void actions.deleteIssue(issue.id).then((deleted) => {
+                  if (deleted)
+                    void navigate({
+                      to: '/issues/$boardId',
+                      params: { boardId },
+                    })
+                })
+              }}
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  )
+}
