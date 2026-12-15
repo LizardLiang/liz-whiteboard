@@ -257,24 +257,27 @@ export function useCanvasElements({
    * after the timeout must not re-apply a mutation already rolled back, and
    * the timeout must not fire after a reply already handled it.
    */
-  const settleOnce = useCallback(<T>(handle: (res: AckResult<T>) => void) => {
-    let settled = false
-    const timer = setTimeout(() => {
-      if (settled) return
-      settled = true
-      handle({
-        ok: false,
-        message: 'The server did not respond. Your change was not saved.',
-      })
-    }, ACK_TIMEOUT_MS)
+  const settleOnce = useCallback(
+    <T,>(handle: (res: AckResult<T>) => void) => {
+      let settled = false
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        handle({
+          ok: false,
+          message: 'The server did not respond. Your change was not saved.',
+        })
+      }, ACK_TIMEOUT_MS)
 
-    return (res: AckResult<T>) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      handle(res)
-    }
-  }, [])
+      return (res: AckResult<T>) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        handle(res)
+      }
+    },
+    [],
+  )
 
   /** Temporary ids whose `element:create` has been emitted but not acked. */
   const pendingCreatesRef = useRef<Set<string>>(new Set())
@@ -379,9 +382,7 @@ export function useCanvasElements({
         revisionsRef.current.set(merged.id, payload.revision)
       }
       setScene((prev) =>
-        prev.byId.has(merged.id)
-          ? updateElement(prev, merged.id, merged)
-          : prev,
+        prev.byId.has(merged.id) ? updateElement(prev, merged.id, merged) : prev,
       )
     }
 
@@ -480,9 +481,7 @@ export function useCanvasElements({
               // Writes Are Not Undoable's "reconciling optimistic state"
               // scenario).
               confirm(persisted)
-              setScene((prev) =>
-                removeElements(prev, [temporaryId, persisted.id]),
-              )
+              setScene((prev) => removeElements(prev, [temporaryId, persisted.id]))
               emitDeleteRef.current(persisted.id, { ephemeral: true })
               resolve({ id: temporaryId, ok: false })
               return
@@ -578,7 +577,9 @@ export function useCanvasElements({
               resolve({ id: element.id, ok: false })
               return
             }
-            const expectedRevision = options?.expectedRevisions?.get(element.id)
+            const expectedRevision = options?.expectedRevisions?.get(
+              element.id,
+            )
             emit(
               'element:update',
               {

@@ -154,13 +154,7 @@ function setup(overrides: Partial<Parameters<typeof useCanvasUndo>[0]> = {}) {
       ...overrides,
     }),
   )
-  return {
-    view,
-    ...mutations,
-    get api() {
-      return view.result.current
-    },
-  }
+  return { view, ...mutations, get api() { return view.result.current } }
 }
 
 beforeEach(() => {
@@ -938,9 +932,7 @@ describe('reporting (board-undo tactical plan, Wave 4, step 11 — "Canvas Undo 
       })
       await waitFor(() => expect(h.deleteElements).toHaveBeenCalledTimes(1))
       await waitFor(() =>
-        expect(toast.success).toHaveBeenCalledWith(
-          'Undid creating a rectangle',
-        ),
+        expect(toast.success).toHaveBeenCalledWith('Undid creating a rectangle'),
       )
       // `null`: undoing a create DELETES the element — nothing exists to
       // bring into view or highlight (headed-browser BUG-2's `rect` contract).
@@ -968,9 +960,7 @@ describe('reporting (board-undo tactical plan, Wave 4, step 11 — "Canvas Undo 
       })
       await waitFor(() => expect(h.createElement).toHaveBeenCalledTimes(2))
       await waitFor(() =>
-        expect(toast.success).toHaveBeenCalledWith(
-          'Redid creating a rectangle',
-        ),
+        expect(toast.success).toHaveBeenCalledWith('Redid creating a rectangle'),
       )
       // The recreated element's rect (makeRect()'s default geometry) — the
       // POST-redo state, not derived from a caller-side scene read.
@@ -1028,10 +1018,7 @@ describe('reporting (board-undo tactical plan, Wave 4, step 11 — "Canvas Undo 
       const b = makeRect({ id: RECT_B_ID, x: 200 })
       act(() => {
         h.api.callbacks.onUpdate?.(
-          [
-            { ...a, x: 999 },
-            { ...b, x: 888 },
-          ],
+          [{ ...a, x: 999 }, { ...b, x: 888 }],
           [a, b],
           'move',
         )
@@ -1068,8 +1055,7 @@ describe('reporting (board-undo tactical plan, Wave 4, step 11 — "Canvas Undo 
       expect(toast.warning).toHaveBeenCalledWith(
         "This rectangle changed since your edit, so that change can't be undone.",
       )
-      const [message] = (toast.warning as ReturnType<typeof vi.fn>).mock
-        .calls[0]
+      const [message] = (toast.warning as ReturnType<typeof vi.fn>).mock.calls[0]
       expect(message.toLowerCase()).not.toMatch(
         /another user|someone else|collaborator/,
       )
@@ -1224,11 +1210,7 @@ describe('camera focus target reflects the POST-write state (headed-browser BUG-
     await waitFor(() => expect(h.updateElements).toHaveBeenCalledTimes(2))
     focusCalls.length = 0
 
-    const cameraBeforeRedo: Camera = {
-      x: before.x + before.width / 2 - VIEWPORT.width / 2,
-      y: 0,
-      zoom: 1,
-    }
+    const cameraBeforeRedo: Camera = { x: before.x + before.width / 2 - VIEWPORT.width / 2, y: 0, zoom: 1 }
 
     act(() => {
       h.api.redo()
@@ -1424,7 +1406,9 @@ describe('grouping — recordGroup / recordUngroup (canvas-element-grouping tact
       h.api.undo()
     })
     await waitFor(() =>
-      expect(toast.success).toHaveBeenCalledWith('Undid ungrouping 2 elements'),
+      expect(toast.success).toHaveBeenCalledWith(
+        'Undid ungrouping 2 elements',
+      ),
     )
   })
 
@@ -1609,7 +1593,9 @@ describe('grouping — recordGroup / recordUngroup (canvas-element-grouping tact
           group: { childIds: [RECT_ID] },
         })
         await waitFor(() =>
-          expect(toast.success).toHaveBeenCalledWith('Undid moving an element'),
+          expect(toast.success).toHaveBeenCalledWith(
+            'Undid moving an element',
+          ),
         )
       })
 
@@ -1666,7 +1652,9 @@ describe('grouping — recordGroup / recordUngroup (canvas-element-grouping tact
           group: { childIds: [GROUP_ID] },
         })
         await waitFor(() =>
-          expect(toast.success).toHaveBeenCalledWith('Undid moving an element'),
+          expect(toast.success).toHaveBeenCalledWith(
+            'Undid moving an element',
+          ),
         )
       })
 
@@ -1696,7 +1684,7 @@ describe('grouping — recordGroup / recordUngroup (canvas-element-grouping tact
   })
 })
 
-describe("recordClone remaps a cloned group's childIds through the SERVER ids (bug found and fixed during Wave 8 e2e testing)", () => {
+describe('recordClone remaps a cloned group\'s childIds through the SERVER ids (bug found and fixed during Wave 8 e2e testing)', () => {
   // `planClone` (clone.ts, Wave 4) already remaps a cloned group's
   // `childIds` through its OWN client-side idMap before `onClone` ever
   // fires — the elements handed to `onClone` below are exactly that

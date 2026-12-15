@@ -531,7 +531,9 @@ export function useCanvasUndo({
         const deleteOps = operations.filter((op) => op.kind === 'delete')
         const entry = entryFromAckedWrites(
           operations,
-          deleteOps.length > 0 ? { gesture, count: deleteOps.length } : null,
+          deleteOps.length > 0
+            ? { gesture, count: deleteOps.length }
+            : null,
         )
         if (!entry) return
         push(entry)
@@ -754,7 +756,8 @@ export function useCanvasUndo({
           ? updateElements(groupUpdates.map((update) => update.after))
           : Promise.resolve([] as Array<CanvasMutationResult>),
       ]).then(([createResult, updateResults]) => {
-        const created = createResult.ok && createResult.revision !== undefined
+        const created =
+          createResult.ok && createResult.revision !== undefined
         const operations: Array<CanvasUndoOperation> = []
         if (created) {
           operations.push({

@@ -92,9 +92,7 @@ function makeMutations({
     },
   )
   const updateElements = vi.fn((elements: Array<CanvasElement>) =>
-    Promise.resolve(
-      elements.map((e) => ({ id: e.id, ok: true, revision: bump(e.id) })),
-    ),
+    Promise.resolve(elements.map((e) => ({ id: e.id, ok: true, revision: bump(e.id) }))),
   )
   const deleteElements = vi.fn((ids: Array<string>) =>
     Promise.resolve(
@@ -247,9 +245,7 @@ describe('one gesture, one entry', () => {
       h.api.undo()
     })
     await waitFor(() =>
-      expect(toast.success).toHaveBeenCalledWith(
-        'Undid duplicating an element',
-      ),
+      expect(toast.success).toHaveBeenCalledWith('Undid duplicating an element'),
     )
   })
 })

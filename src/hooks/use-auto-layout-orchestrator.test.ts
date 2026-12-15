@@ -659,7 +659,11 @@ describe('useAutoLayoutOrchestrator', () => {
       type: 'comment',
       position: { x: 0, y: 0 },
     }
-    mockGetNodes.mockReturnValueOnce([tableNode, areaNode, commentNode] as any)
+    mockGetNodes.mockReturnValueOnce([
+      tableNode,
+      areaNode,
+      commentNode,
+    ] as any)
 
     // Layout result only contains the table node's position — mirrors what
     // the real d3-force layout would produce once comment/area nodes are
