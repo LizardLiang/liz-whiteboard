@@ -23,6 +23,7 @@ import {
   formatDay,
 } from './issue-visuals'
 import { useIssueDrag } from './use-issue-drag'
+import { useIssueCode } from './issue-code-context'
 import type { ReactNode } from 'react'
 import type { IssueRecord } from '@/data/models'
 import type { IssueGroup } from '@/lib/issue-board/list-model'
@@ -47,6 +48,7 @@ interface RowProps {
 }
 
 function IssueRow(props: RowProps) {
+  const codeOf = useIssueCode()
   const {
     issue,
     today,
@@ -102,11 +104,11 @@ function IssueRow(props: RowProps) {
                 if (wasJustDragged()) return
                 onOpen(issue)
               }}
-              aria-label={`Open #${issue.number} ${issue.title}`}
+              aria-label={`Open ${codeOf(issue.number)} ${issue.title}`}
             >
               <PriorityIcon priority={issue.priority} />
               <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                #{issue.number}
+                {codeOf(issue.number)}
               </span>
               <StateDot state={issue.state} />
               {issue.parentTitle !== null && (

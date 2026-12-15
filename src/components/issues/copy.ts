@@ -22,18 +22,29 @@ export function agentPromptFor(
   issue: IssueRecord,
   issues: ReadonlyArray<IssueRecord>,
   boardId: string,
+  codeOf: (number: number) => string,
 ): string {
   const parent =
     issue.parentId !== null && issue.parentNumber !== null
-      ? { number: issue.parentNumber, title: issue.parentTitle ?? '' }
+      ? { code: codeOf(issue.parentNumber), title: issue.parentTitle ?? '' }
       : null
   const children = issues
     .filter((i) => i.parentId === issue.id)
     .map((i) => ({
-      number: i.number,
+      code: codeOf(i.number),
       title: i.title,
       stateLabel: i.state.label,
       isCompleted: i.state.isCompleted,
     }))
-  return formatIssueAgentPrompt(issue, boardId, parent, children)
+  return formatIssueAgentPrompt(
+    {
+      id: issue.id,
+      code: codeOf(issue.number),
+      title: issue.title,
+      notes: issue.notes,
+    },
+    boardId,
+    parent,
+    children,
+  )
 }

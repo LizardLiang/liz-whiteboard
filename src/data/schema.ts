@@ -4,6 +4,7 @@
 import { z } from 'zod'
 import { AREA_COLOR_IDS } from '@/lib/area-colors'
 import { DEFAULT_ELEMENT_STYLE } from '@/lib/canvas-engine/scene'
+import { ISSUE_KEY_PATTERN } from '@/lib/issue-board/issue-key'
 
 // ============================================================================
 // JSON Sub-Schemas (for nested JSON fields)
@@ -1384,14 +1385,27 @@ export const ISSUE_COLORS = [
 
 export const issueColorSchema = z.enum(ISSUE_COLORS)
 
+/** 2-5 characters, uppercase letters/digits, starting with a letter. Typed text is uppercased first. */
+export const issueBoardKeySchema = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .regex(
+    ISSUE_KEY_PATTERN,
+    'Key must be 2-5 letters or digits and start with a letter',
+  )
+
 export const createIssueBoardSchema = z.object({
   name: z.string().trim().min(1).max(255),
   projectId: z.string().uuid(),
   folderId: z.string().uuid().nullable().optional(),
+  /** Absent: the key is prefilled from the name. */
+  key: issueBoardKeySchema.optional(),
 })
 
 export const updateIssueBoardSchema = z.object({
   name: z.string().trim().min(1).max(255).optional(),
+  key: issueBoardKeySchema.optional(),
   folderId: z.string().uuid().nullable().optional(),
 })
 

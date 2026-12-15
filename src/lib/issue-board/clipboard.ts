@@ -1,28 +1,25 @@
 // src/lib/issue-board/clipboard.ts
-// Pure formatters behind "Copy #N" and "Copy agent prompt". No DOM, no
+// Pure formatters behind "Copy SIP-01" and "Copy agent prompt". No DOM, no
 // clipboard call: callers own writing the result.
 
 export interface ClipboardIssue {
-  number: number
+  id: string
+  /** The code users see, e.g. SIP-01. */
+  code: string
   title: string
   notes: string | null
 }
 
 export interface ClipboardParent {
-  number: number
+  code: string
   title: string
 }
 
 export interface ClipboardChild {
-  number: number
+  code: string
   title: string
   stateLabel: string
   isCompleted: boolean
-}
-
-/** `#<number>`, exactly what "Copy #N" puts on the clipboard. */
-export function formatIssueId(number: number): string {
-  return `#${number}`
 }
 
 /** Any run of line breaks, and the whitespace around it, becomes one space. */
@@ -58,14 +55,14 @@ export function formatIssueAgentPrompt(
   }
 
   if (parent !== null) {
-    sections.push(`## Parent\n${formatIssueId(parent.number)} ${parent.title}`)
+    sections.push(`## Parent\n${parent.code} ${parent.title}`)
   }
 
   if (children.length > 0) {
     const rows = children
       .map(
         (c) =>
-          `- [${c.isCompleted ? 'x' : ' '}] ${formatIssueId(c.number)} ${c.title} (${c.stateLabel})`,
+          `- [${c.isCompleted ? 'x' : ' '}] ${c.code} ${c.title} (${c.stateLabel})`,
       )
       .join('\n')
     sections.push(`## Sub-issues\n${rows}`)
@@ -74,8 +71,8 @@ export function formatIssueAgentPrompt(
   sections.push(
     [
       '---',
-      `This task is issue ${formatIssueId(issue.number)} on issue board \`${boardId}\`. Re-read it with the issue tools:`,
-      `\`issue_list\` with \`boardId: ${boardId}\` and \`number: ${issue.number}\`.`,
+      `This task is issue ${issue.code} (${issue.id}) on issue board \`${boardId}\`. Re-read it with the issue tools:`,
+      `\`issue_list\` with \`boardId: ${boardId}\` and \`issueId: ${issue.id}\`.`,
       'Mark it done with `issue_complete`, or update it with `issue_update`.',
     ].join('\n'),
   )

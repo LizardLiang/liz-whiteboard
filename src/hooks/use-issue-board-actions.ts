@@ -24,6 +24,7 @@ import {
   getIssueStateUsageFn,
   moveIssueStateFn,
   moveIssuesFn,
+  updateIssueBoardFn,
   updateIssueFn,
   updateIssueLabelFn,
   updateIssueStateFn,
@@ -83,6 +84,9 @@ export function useIssueBoardActions(boardId: string) {
     }
 
     return {
+      /** Rename the board's key; every displayed code follows on the refetch. */
+      updateBoardKey: (key: string) =>
+        run(() => updateIssueBoardFn({ data: { id: boardId, data: { key } } })),
       createIssue: (data: NewIssue) =>
         run(() => createIssueFn({ data: { ...data, boardId } })),
       updateIssue: (id: string, data: IssuePatch) =>

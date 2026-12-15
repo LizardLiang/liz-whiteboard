@@ -197,4 +197,53 @@ db.query(
   now,
 )
 
+// ── Issue board with 100 numbers issued (issue-keys.spec.ts) ────────────────
+// Key WID, nextNumber 101: every code on it renders three digits wide. The
+// project cascade-delete above removes it on every re-seed. The "key" column
+// is added here when the app has not booted against this database file yet
+// (src/db.ts adds it, and a unique index on it, at boot).
+if (
+  !(
+    db.query('PRAGMA table_info("IssueBoard")').all() as Array<{ name: string }>
+  ).some((c) => c.name === 'key')
+) {
+  db.exec('ALTER TABLE "IssueBoard" ADD COLUMN "key" TEXT')
+}
+db.query(
+  'INSERT INTO "IssueBoard" (id, name, projectId, folderId, key, nextNumber, createdAt, updatedAt) VALUES (?,?,?,?,?,?,?,?)',
+).run(
+  IDS.issueWideBoard,
+  'E2E Wide Codes',
+  IDS.project,
+  null,
+  'WID',
+  101,
+  now,
+  now,
+)
+db.query(
+  'INSERT INTO "IssueState" (id, boardId, label, color, position, isDefault, isCompleted, createdAt) VALUES (?,?,?,?,?,?,?,?)',
+).run(IDS.issueWideState, IDS.issueWideBoard, 'Todo', '#7aa2f7', 0, 1, 0, now)
+for (const [id, number, title] of [
+  [IDS.issueWideFirst, 1, 'Wide first issue'],
+  [IDS.issueWideLast, 100, 'Wide hundredth issue'],
+] as const) {
+  db.query(
+    'INSERT INTO "Issue" (id, boardId, number, title, notes, stateId, priority, source, createdById, createdAt, updatedAt, revision) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+  ).run(
+    id,
+    IDS.issueWideBoard,
+    number,
+    title,
+    '',
+    IDS.issueWideState,
+    0,
+    'user',
+    IDS.user,
+    now,
+    now,
+    0,
+  )
+}
+
 console.log(`[e2e seed] ok — whiteboard ${IDS.whiteboard}`)

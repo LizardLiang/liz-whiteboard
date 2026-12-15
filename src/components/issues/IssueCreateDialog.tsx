@@ -56,7 +56,7 @@ export function IssueCreateDialog({
   /** Milestones already used on the board, offered as suggestions. */
   milestones?: Array<string>
   defaultStateId?: string
-  parent?: { id: string; number: number; title: string }
+  parent?: { id: string; code: string; title: string }
   /** Stores a pasted file; absent means the editor accepts no files. */
   uploadFile?: UploadFile
   onCreate: (values: CreateIssueValues) => Promise<unknown>
@@ -119,7 +119,7 @@ export function IssueCreateDialog({
           <DialogTitle>{parent ? 'New sub-issue' : 'New issue'}</DialogTitle>
           <DialogDescription>
             {parent
-              ? `Filed under #${parent.number} ${parent.title}. Press Ctrl+Enter to create.`
+              ? `Filed under ${parent.code} ${parent.title}. Press Ctrl+Enter to create.`
               : 'Press Ctrl+Enter to create.'}
           </DialogDescription>
         </DialogHeader>

@@ -414,6 +414,8 @@ export interface IssueBoard {
   name: string
   projectId: string
   folderId: string | null
+  /** Short uppercase prefix of the issue codes (SIP in SIP-01), unique per project. */
+  key: string
   nextNumber: number
   createdAt: Date
   updatedAt: Date

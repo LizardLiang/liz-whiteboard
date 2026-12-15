@@ -32,6 +32,7 @@ import {
   createIssueBoard,
   deleteIssueBoard,
   findIssueBoardById,
+  listIssueBoardKeys,
   updateIssueBoard,
 } from '@/data/issue-board'
 import {
@@ -40,7 +41,6 @@ import {
   deleteIssue,
   deleteIssues,
   findIssueById,
-  findIssueByNumber,
   listIssues,
   moveIssuesToState,
   updateIssue,
@@ -113,27 +113,15 @@ export const getIssueBoardPage = createServerFn({ method: 'GET' })
   )
 
 /**
- * Load one issue by its board-scoped number, with the board's states and labels.
+ * Keys the issue boards of a project already use, for the create dialog's prefill.
  * @requires viewer
  */
-export const getIssueByNumberFn = createServerFn({ method: 'GET' })
-  .inputValidator((params: unknown) =>
-    z
-      .object({ boardId: idSchema, number: z.number().int().min(1) })
-      .parse(params),
-  )
+export const listIssueBoardKeysFn = createServerFn({ method: 'GET' })
+  .inputValidator((projectId: unknown) => idSchema.parse(projectId))
   .handler(
-    requireAuth(async ({ user }, params) => {
-      const projectId = await getIssueBoardProjectId(params.boardId)
+    requireAuth(async ({ user }, projectId) => {
       await requireServerFnRole(user.id, projectId, 'VIEWER')
-      const issue = await findIssueByNumber(params.boardId, params.number)
-      if (!issue) return null
-      const [states, labels, viewerRole] = await Promise.all([
-        listIssueStates(params.boardId),
-        listIssueLabels(params.boardId),
-        findEffectiveRole(user.id, projectId!),
-      ])
-      return { issue, states, labels, viewerRole }
+      return listIssueBoardKeys(projectId)
     }),
   )
 

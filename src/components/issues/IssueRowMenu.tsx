@@ -3,6 +3,7 @@
 // text (priority, due date, labels) hand off to the single-key quick menus;
 // the rest act directly.
 
+import { useIssueCode } from './issue-code-context'
 import type { IssueRecord, IssueStateRecord } from '@/data/models'
 import type { QuickMenuKind } from './IssueQuickMenu'
 import {
@@ -36,6 +37,7 @@ export interface IssueRowMenuProps {
 
 export function IssueRowMenu(props: IssueRowMenuProps) {
   const { issue, states } = props
+  const codeOf = useIssueCode()
   return (
     <ContextMenuContent
       className="w-56"
@@ -53,7 +55,7 @@ export function IssueRowMenu(props: IssueRowMenuProps) {
         Copy
       </ContextMenuLabel>
       <ContextMenuItem onSelect={props.onCopyId}>
-        Copy #{issue.number}
+        Copy {codeOf(issue.number)}
         <ContextMenuShortcut>{MOD}+C</ContextMenuShortcut>
       </ContextMenuItem>
       <ContextMenuItem onSelect={props.onCopyPrompt}>

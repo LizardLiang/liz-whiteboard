@@ -32,7 +32,7 @@ import { Route as ApiCollabTokenRouteImport } from './routes/api/collab-token'
 import { Route as ApiCanvasBoardsRouteImport } from './routes/api/canvas-boards'
 import { Route as ProjectProjectIdIndexRouteImport } from './routes/project.$projectId.index'
 import { Route as ApiIssueAttachmentsIndexRouteImport } from './routes/api/issue-attachments/index'
-import { Route as IssuesBoardIdNumberRouteImport } from './routes/issues/$boardId_.$number'
+import { Route as IssuesBoardIdIssueIdRouteImport } from './routes/issues/$boardId_.$issueId'
 import { Route as DemoStartServerFuncsRouteImport } from './routes/demo/start.server-funcs'
 import { Route as DemoStartApiRequestRouteImport } from './routes/demo/start.api-request'
 import { Route as DemoFormSimpleRouteImport } from './routes/demo/form.simple'
@@ -162,9 +162,9 @@ const ApiIssueAttachmentsIndexRoute =
     path: '/api/issue-attachments/',
     getParentRoute: () => rootRouteImport,
   } as any)
-const IssuesBoardIdNumberRoute = IssuesBoardIdNumberRouteImport.update({
-  id: '/issues/$boardId_/$number',
-  path: '/issues/$boardId/$number',
+const IssuesBoardIdIssueIdRoute = IssuesBoardIdIssueIdRouteImport.update({
+  id: '/issues/$boardId_/$issueId',
+  path: '/issues/$boardId/$issueId',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DemoStartServerFuncsRoute = DemoStartServerFuncsRouteImport.update({
@@ -258,7 +258,7 @@ export interface FileRoutesByFullPath {
   '/demo/form/simple': typeof DemoFormSimpleRoute
   '/demo/start/api-request': typeof DemoStartApiRequestRoute
   '/demo/start/server-funcs': typeof DemoStartServerFuncsRoute
-  '/issues/$boardId/$number': typeof IssuesBoardIdNumberRoute
+  '/issues/$boardId/$issueId': typeof IssuesBoardIdIssueIdRoute
   '/api/issue-attachments/': typeof ApiIssueAttachmentsIndexRoute
   '/project/$projectId/': typeof ProjectProjectIdIndexRoute
   '/demo/start/ssr/data-only': typeof DemoStartSsrDataOnlyRoute
@@ -295,7 +295,7 @@ export interface FileRoutesByTo {
   '/demo/form/simple': typeof DemoFormSimpleRoute
   '/demo/start/api-request': typeof DemoStartApiRequestRoute
   '/demo/start/server-funcs': typeof DemoStartServerFuncsRoute
-  '/issues/$boardId/$number': typeof IssuesBoardIdNumberRoute
+  '/issues/$boardId/$issueId': typeof IssuesBoardIdIssueIdRoute
   '/api/issue-attachments': typeof ApiIssueAttachmentsIndexRoute
   '/project/$projectId': typeof ProjectProjectIdIndexRoute
   '/demo/start/ssr/data-only': typeof DemoStartSsrDataOnlyRoute
@@ -334,7 +334,7 @@ export interface FileRoutesById {
   '/demo/form/simple': typeof DemoFormSimpleRoute
   '/demo/start/api-request': typeof DemoStartApiRequestRoute
   '/demo/start/server-funcs': typeof DemoStartServerFuncsRoute
-  '/issues/$boardId_/$number': typeof IssuesBoardIdNumberRoute
+  '/issues/$boardId_/$issueId': typeof IssuesBoardIdIssueIdRoute
   '/api/issue-attachments/': typeof ApiIssueAttachmentsIndexRoute
   '/project/$projectId/': typeof ProjectProjectIdIndexRoute
   '/demo/start/ssr/data-only': typeof DemoStartSsrDataOnlyRoute
@@ -374,7 +374,7 @@ export interface FileRouteTypes {
     | '/demo/form/simple'
     | '/demo/start/api-request'
     | '/demo/start/server-funcs'
-    | '/issues/$boardId/$number'
+    | '/issues/$boardId/$issueId'
     | '/api/issue-attachments/'
     | '/project/$projectId/'
     | '/demo/start/ssr/data-only'
@@ -411,7 +411,7 @@ export interface FileRouteTypes {
     | '/demo/form/simple'
     | '/demo/start/api-request'
     | '/demo/start/server-funcs'
-    | '/issues/$boardId/$number'
+    | '/issues/$boardId/$issueId'
     | '/api/issue-attachments'
     | '/project/$projectId'
     | '/demo/start/ssr/data-only'
@@ -449,7 +449,7 @@ export interface FileRouteTypes {
     | '/demo/form/simple'
     | '/demo/start/api-request'
     | '/demo/start/server-funcs'
-    | '/issues/$boardId_/$number'
+    | '/issues/$boardId_/$issueId'
     | '/api/issue-attachments/'
     | '/project/$projectId/'
     | '/demo/start/ssr/data-only'
@@ -488,7 +488,7 @@ export interface RootRouteChildren {
   DemoFormSimpleRoute: typeof DemoFormSimpleRoute
   DemoStartApiRequestRoute: typeof DemoStartApiRequestRoute
   DemoStartServerFuncsRoute: typeof DemoStartServerFuncsRoute
-  IssuesBoardIdNumberRoute: typeof IssuesBoardIdNumberRoute
+  IssuesBoardIdIssueIdRoute: typeof IssuesBoardIdIssueIdRoute
   ApiIssueAttachmentsIndexRoute: typeof ApiIssueAttachmentsIndexRoute
   DemoStartSsrDataOnlyRoute: typeof DemoStartSsrDataOnlyRoute
   DemoStartSsrFullSsrRoute: typeof DemoStartSsrFullSsrRoute
@@ -659,11 +659,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiIssueAttachmentsIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/issues/$boardId_/$number': {
-      id: '/issues/$boardId_/$number'
-      path: '/issues/$boardId/$number'
-      fullPath: '/issues/$boardId/$number'
-      preLoaderRoute: typeof IssuesBoardIdNumberRouteImport
+    '/issues/$boardId_/$issueId': {
+      id: '/issues/$boardId_/$issueId'
+      path: '/issues/$boardId/$issueId'
+      fullPath: '/issues/$boardId/$issueId'
+      preLoaderRoute: typeof IssuesBoardIdIssueIdRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/demo/start/server-funcs': {
@@ -795,7 +795,7 @@ const rootRouteChildren: RootRouteChildren = {
   DemoFormSimpleRoute: DemoFormSimpleRoute,
   DemoStartApiRequestRoute: DemoStartApiRequestRoute,
   DemoStartServerFuncsRoute: DemoStartServerFuncsRoute,
-  IssuesBoardIdNumberRoute: IssuesBoardIdNumberRoute,
+  IssuesBoardIdIssueIdRoute: IssuesBoardIdIssueIdRoute,
   ApiIssueAttachmentsIndexRoute: ApiIssueAttachmentsIndexRoute,
   DemoStartSsrDataOnlyRoute: DemoStartSsrDataOnlyRoute,
   DemoStartSsrFullSsrRoute: DemoStartSsrFullSsrRoute,

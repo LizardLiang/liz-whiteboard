@@ -19,6 +19,7 @@ import { IssueAttachmentStrip } from './IssueAttachmentStrip'
 import { IssueCreateDialog } from './IssueCreateDialog'
 import { IssueQuickMenu } from './IssueQuickMenu'
 import { agentPromptFor, writeClipboard } from './copy'
+import { IssueCodeProvider, useBoardCodeOf } from './issue-code-context'
 import { LabelChip, StateDot } from './issue-visuals'
 import { buildQuickMenuConfig } from './quick-menu-config'
 import type { MarkdownEditorHandle } from './editor/MarkdownEditor'
@@ -30,7 +31,6 @@ import { useAutosaveField } from '@/hooks/use-autosave-field'
 import { useToday } from '@/hooks/use-today'
 import { useIssueUpload } from '@/hooks/use-issue-upload'
 import { hasMinimumRole } from '@/lib/auth/permissions'
-import { formatIssueId } from '@/lib/issue-board/clipboard'
 import {
   ISSUE_PRIORITY_LABELS,
   isOverdue,
@@ -104,6 +104,7 @@ export function IssueDetailView({
   const uploadToIssue = useIssueUpload(boardId, issue.id)
   const uploadStaged = useIssueUpload(boardId)
   const navigate = useNavigate()
+  const codeOf = useBoardCodeOf(board)
   const today = useToday()
   const editorRef = useRef<MarkdownEditorHandle>(null)
   const labelsButtonRef = useRef<HTMLButtonElement>(null)
@@ -140,8 +141,8 @@ export function IssueDetailView({
   const goTo = useCallback(
     (target: IssueRecord) =>
       void navigate({
-        to: '/issues/$boardId/$number',
-        params: { boardId, number: String(target.number) },
+        to: '/issues/$boardId/$issueId',
+        params: { boardId, issueId: target.id },
       }),
     [navigate, boardId],
   )
@@ -184,9 +185,9 @@ export function IssueDetailView({
 
   // ---- Keyboard map (read through a ref so the listener is attached once) ----
   const dialogOpen = quickMenu !== null || creatingSub || confirmDelete
-  const keymap = useRef({ dialogOpen, canEdit, issue, issues, boardId })
+  const keymap = useRef({ dialogOpen, canEdit, issue, issues, boardId, codeOf })
   useEffect(() => {
-    keymap.current = { dialogOpen, canEdit, issue, issues, boardId }
+    keymap.current = { dialogOpen, canEdit, issue, issues, boardId, codeOf }
   })
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -230,7 +231,7 @@ export function IssueDetailView({
       } else if (event.key === 'C' && !event.repeat) {
         event.preventDefault()
         void writeClipboard(
-          agentPromptFor(k.issue, k.issues, k.boardId),
+          agentPromptFor(k.issue, k.issues, k.boardId, k.codeOf),
           'agent prompt',
         )
       }
@@ -247,6 +248,7 @@ export function IssueDetailView({
         states,
         labels,
         actions,
+        codeOf,
       })
     : null
 
@@ -296,396 +298,402 @@ export function IssueDetailView({
   const overdue = isOverdue(issue, today)
 
   return (
-    <div className="flex h-full flex-col bg-background">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2">
-        <nav
-          aria-label="Breadcrumb"
-          className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground"
-        >
-          <Link
-            to="/issues/$boardId"
-            params={{ boardId }}
-            className="truncate hover:text-foreground"
+    <IssueCodeProvider codeOf={codeOf}>
+      <div className="flex h-full flex-col bg-background">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2">
+          <nav
+            aria-label="Breadcrumb"
+            className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground"
           >
-            {board.name}
-          </Link>
-          {issue.parentId !== null && issue.parentNumber !== null && (
-            <>
-              <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden />
-              <Link
-                to="/issues/$boardId/$number"
-                params={{ boardId, number: String(issue.parentNumber) }}
-                className="max-w-60 truncate hover:text-foreground"
-              >
-                {formatIssueId(issue.parentNumber)} {issue.parentTitle}
-              </Link>
-            </>
-          )}
-          <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden />
-          <span className="font-medium text-foreground">
-            {formatIssueId(issue.number)}
-          </span>
-        </nav>
-        <div className="flex items-center gap-1">
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="Previous issue"
-            disabled={previous === null}
-            onClick={() => previous && goTo(previous)}
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="Next issue"
-            disabled={next === null}
-            onClick={() => next && goTo(next)}
-          >
-            <ChevronRight className="h-4 w-4" />
-          </Button>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" aria-label="More actions">
-                <MoreHorizontal className="h-4 w-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem
-                onSelect={() =>
-                  void writeClipboard(
-                    formatIssueId(issue.number),
-                    formatIssueId(issue.number),
-                  )
-                }
-              >
-                Copy {formatIssueId(issue.number)}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onSelect={() =>
-                  void writeClipboard(
-                    agentPromptFor(issue, issues, boardId),
-                    'agent prompt',
-                  )
-                }
-              >
-                Copy agent prompt
-              </DropdownMenuItem>
-              {canEdit && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    variant="destructive"
-                    onSelect={() => setConfirmDelete(true)}
-                  >
-                    Delete
-                  </DropdownMenuItem>
-                </>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      </div>
-
-      <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-auto p-6 lg:flex-row">
-        <div className="min-w-0 flex-1 space-y-6">
-          <Input
-            aria-label="Issue title"
-            value={titleField.value}
-            maxLength={500}
-            disabled={!canEdit}
-            onChange={(e) => titleField.change(e.target.value)}
-            onBlur={() => void titleField.flush()}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                e.preventDefault()
-                void titleField.flush()
-                editorRef.current?.focusStart()
-              }
-            }}
-            className="h-auto border-0 bg-transparent px-0 text-2xl font-semibold shadow-none focus-visible:ring-0 dark:bg-transparent"
-          />
-
-          <MarkdownEditor
-            ref={editorRef}
-            variant="bare"
-            value={notesField.value}
-            onChange={notesField.change}
-            onBlur={() => void notesField.flush()}
-            disabled={!canEdit}
-            ariaLabel="Notes"
-            placeholder={canEdit ? 'Add notes in markdown...' : 'No notes'}
-            uploadFile={canEdit ? uploadToIssue : undefined}
-          />
-
-          <IssueAttachmentStrip
-            boardId={boardId}
-            issueId={issue.id}
-            canEdit={canEdit}
-            onInsert={(markdown) => {
-              const base = notesField.value
-              const separator =
-                base.length === 0 || base.endsWith('\n') ? '' : '\n'
-              notesField.change(`${base}${separator}${markdown}`)
-            }}
-          />
-
-          <section data-testid="issue-sub-issues" className="space-y-2">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold">
-                Sub-issues
-                {children.length > 0 && (
-                  <span className="ml-2 font-normal text-muted-foreground">
-                    {issue.completedChildCount}/{issue.childCount}
-                  </span>
-                )}
-              </h2>
-              {canEdit && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => openQuickMenu('link')}
+            <Link
+              to="/issues/$boardId"
+              params={{ boardId }}
+              className="truncate hover:text-foreground"
+            >
+              {board.name}
+            </Link>
+            {issue.parentId !== null && issue.parentNumber !== null && (
+              <>
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                <Link
+                  to="/issues/$boardId/$issueId"
+                  params={{ boardId, issueId: issue.parentId }}
+                  className="max-w-60 truncate hover:text-foreground"
                 >
-                  <Link2 className="h-4 w-4" />
-                  Link existing
-                </Button>
-              )}
-            </div>
-            {children.length > 0 && (
-              <ul className="divide-y rounded-md border">
-                {children.map((child) => (
-                  <li
-                    key={child.id}
-                    className="flex items-center gap-2 px-3 py-1.5 text-sm"
-                  >
-                    <StateDot state={child.state} />
-                    <Link
-                      to="/issues/$boardId/$number"
-                      params={{ boardId, number: String(child.number) }}
-                      className="flex min-w-0 flex-1 items-baseline gap-2 hover:underline"
-                    >
-                      <span className="text-muted-foreground">
-                        {formatIssueId(child.number)}
-                      </span>
-                      <span
-                        className={cn(
-                          'truncate',
-                          child.state.isCompleted &&
-                            'text-muted-foreground line-through',
-                        )}
-                      >
-                        {child.title}
-                      </span>
-                    </Link>
-                    {canEdit && (
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-6 w-6"
-                        aria-label={`Unlink ${formatIssueId(child.number)}`}
-                        onClick={() =>
-                          void actions.updateIssueFrom(child.id, () => ({
-                            parentId: null,
-                          }))
-                        }
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </Button>
-                    )}
-                  </li>
-                ))}
-              </ul>
+                  {codeOf(issue.parentNumber)} {issue.parentTitle}
+                </Link>
+              </>
             )}
-            {canEdit && (
-              <Input
-                value={subTitle}
-                maxLength={500}
-                placeholder="Add a sub-issue"
-                aria-label="Add a sub-issue"
-                onChange={(e) => setSubTitle(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                    e.preventDefault()
-                    void addSubIssue()
+            <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden />
+            <span className="font-medium text-foreground">
+              {codeOf(issue.number)}
+            </span>
+          </nav>
+          <div className="flex items-center gap-1">
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Previous issue"
+              disabled={previous === null}
+              onClick={() => previous && goTo(previous)}
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Next issue"
+              disabled={next === null}
+              onClick={() => next && goTo(next)}
+            >
+              <ChevronRight className="h-4 w-4" />
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="icon" aria-label="More actions">
+                  <MoreHorizontal className="h-4 w-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  onSelect={() =>
+                    void writeClipboard(
+                      codeOf(issue.number),
+                      codeOf(issue.number),
+                    )
                   }
+                >
+                  Copy {codeOf(issue.number)}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onSelect={() =>
+                    void writeClipboard(
+                      agentPromptFor(issue, issues, boardId, codeOf),
+                      'agent prompt',
+                    )
+                  }
+                >
+                  Copy agent prompt
+                </DropdownMenuItem>
+                {canEdit && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      variant="destructive"
+                      onSelect={() => setConfirmDelete(true)}
+                    >
+                      Delete
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </div>
+
+        <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-auto p-6 lg:flex-row">
+          <div className="min-w-0 flex-1 space-y-6">
+            <Input
+              aria-label="Issue title"
+              value={titleField.value}
+              maxLength={500}
+              disabled={!canEdit}
+              onChange={(e) => titleField.change(e.target.value)}
+              onBlur={() => void titleField.flush()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  void titleField.flush()
+                  editorRef.current?.focusStart()
+                }
+              }}
+              className="h-auto border-0 bg-transparent px-0 text-2xl font-semibold shadow-none focus-visible:ring-0 dark:bg-transparent"
+            />
+
+            <MarkdownEditor
+              ref={editorRef}
+              variant="bare"
+              value={notesField.value}
+              onChange={notesField.change}
+              onBlur={() => void notesField.flush()}
+              disabled={!canEdit}
+              ariaLabel="Notes"
+              placeholder={canEdit ? 'Add notes in markdown...' : 'No notes'}
+              uploadFile={canEdit ? uploadToIssue : undefined}
+            />
+
+            <IssueAttachmentStrip
+              boardId={boardId}
+              issueId={issue.id}
+              canEdit={canEdit}
+              onInsert={(markdown) => {
+                const base = notesField.value
+                const separator =
+                  base.length === 0 || base.endsWith('\n') ? '' : '\n'
+                notesField.change(`${base}${separator}${markdown}`)
+              }}
+            />
+
+            <section data-testid="issue-sub-issues" className="space-y-2">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold">
+                  Sub-issues
+                  {children.length > 0 && (
+                    <span className="ml-2 font-normal text-muted-foreground">
+                      {issue.completedChildCount}/{issue.childCount}
+                    </span>
+                  )}
+                </h2>
+                {canEdit && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => openQuickMenu('link')}
+                  >
+                    <Link2 className="h-4 w-4" />
+                    Link existing
+                  </Button>
+                )}
+              </div>
+              {children.length > 0 && (
+                <ul className="divide-y rounded-md border">
+                  {children.map((child) => (
+                    <li
+                      key={child.id}
+                      className="flex items-center gap-2 px-3 py-1.5 text-sm"
+                    >
+                      <StateDot state={child.state} />
+                      <Link
+                        to="/issues/$boardId/$issueId"
+                        params={{ boardId, issueId: child.id }}
+                        className="flex min-w-0 flex-1 items-baseline gap-2 hover:underline"
+                      >
+                        <span className="text-muted-foreground">
+                          {codeOf(child.number)}
+                        </span>
+                        <span
+                          className={cn(
+                            'truncate',
+                            child.state.isCompleted &&
+                              'text-muted-foreground line-through',
+                          )}
+                        >
+                          {child.title}
+                        </span>
+                      </Link>
+                      {canEdit && (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-6 w-6"
+                          aria-label={`Unlink ${codeOf(child.number)}`}
+                          onClick={() =>
+                            void actions.updateIssueFrom(child.id, () => ({
+                              parentId: null,
+                            }))
+                          }
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {canEdit && (
+                <Input
+                  value={subTitle}
+                  maxLength={500}
+                  placeholder="Add a sub-issue"
+                  aria-label="Add a sub-issue"
+                  onChange={(e) => setSubTitle(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                      e.preventDefault()
+                      void addSubIssue()
+                    }
+                  }}
+                />
+              )}
+            </section>
+          </div>
+
+          <aside
+            aria-label="Issue properties"
+            className="w-full shrink-0 space-y-4 lg:w-72"
+          >
+            <RailField label="State">
+              <Select
+                value={issue.state.id}
+                disabled={!canEdit}
+                onValueChange={(stateId) =>
+                  void actions.moveIssues([issue.id], stateId)
+                }
+              >
+                <SelectTrigger className="w-full" aria-label="State">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {orderedStates.map((s) => (
+                    <SelectItem key={s.id} value={s.id}>
+                      {s.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </RailField>
+
+            <RailField label="Priority">
+              <Select
+                value={String(issue.priority)}
+                disabled={!canEdit}
+                onValueChange={(value) =>
+                  void actions.updateIssueFrom(issue.id, () => ({
+                    priority: Number(value),
+                  }))
+                }
+              >
+                <SelectTrigger className="w-full" aria-label="Priority">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {ISSUE_PRIORITY_LABELS.map((label, value) => (
+                    <SelectItem key={label} value={String(value)}>
+                      {label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </RailField>
+
+            <RailField label="Labels">
+              <button
+                ref={labelsButtonRef}
+                type="button"
+                disabled={!canEdit}
+                onClick={() => openQuickMenu('label')}
+                aria-label="Edit labels"
+                className="flex min-h-9 w-full flex-wrap items-center gap-1 rounded-md border px-2 py-1 text-left text-sm disabled:cursor-default"
+              >
+                {issue.labels.length === 0 ? (
+                  <span className="text-muted-foreground">
+                    {canEdit ? 'Add labels' : 'No labels'}
+                  </span>
+                ) : (
+                  issue.labels.map((l) => <LabelChip key={l.id} label={l} />)
+                )}
+              </button>
+            </RailField>
+
+            <RailField label="Milestone" htmlFor="detail-milestone">
+              <Input
+                key={`milestone-${issue.milestone ?? ''}`}
+                id="detail-milestone"
+                list="detail-milestone-options"
+                defaultValue={issue.milestone ?? ''}
+                maxLength={120}
+                disabled={!canEdit}
+                onBlur={(e) => saveMilestone(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.currentTarget.blur()
                 }}
               />
-            )}
-          </section>
+              <datalist id="detail-milestone-options">
+                {milestones.map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+            </RailField>
+
+            <RailField label="Start date" htmlFor="detail-start">
+              <Input
+                key={`start-${issue.startDate ?? ''}`}
+                id="detail-start"
+                type="date"
+                defaultValue={issue.startDate ?? ''}
+                disabled={!canEdit}
+                onBlur={(e) => void saveDate('startDate', e.currentTarget)}
+              />
+            </RailField>
+
+            <RailField label="Due date" htmlFor="detail-due">
+              <Input
+                key={`due-${issue.dueDate ?? ''}`}
+                id="detail-due"
+                type="date"
+                defaultValue={issue.dueDate ?? ''}
+                disabled={!canEdit}
+                data-overdue={overdue}
+                className={cn(overdue && 'border-destructive text-destructive')}
+                onBlur={(e) => void saveDate('dueDate', e.currentTarget)}
+              />
+            </RailField>
+
+            <p className="text-xs text-muted-foreground">
+              {issue.source === 'ai'
+                ? `Added by ${issue.sourceLabel ?? 'AI'}`
+                : issue.createdByName
+                  ? `Created by ${issue.createdByName}`
+                  : null}
+            </p>
+          </aside>
         </div>
 
-        <aside
-          aria-label="Issue properties"
-          className="w-full shrink-0 space-y-4 lg:w-72"
-        >
-          <RailField label="State">
-            <Select
-              value={issue.state.id}
-              disabled={!canEdit}
-              onValueChange={(stateId) =>
-                void actions.moveIssues([issue.id], stateId)
-              }
-            >
-              <SelectTrigger className="w-full" aria-label="State">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {orderedStates.map((s) => (
-                  <SelectItem key={s.id} value={s.id}>
-                    {s.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </RailField>
+        {quickMenu !== null && quickMenuConfig !== null && (
+          <IssueQuickMenu
+            key={quickMenu.kind}
+            heading={quickMenuConfig.heading}
+            placeholder={quickMenuConfig.placeholder}
+            items={quickMenuConfig.items}
+            anchor={quickMenu.anchor}
+            acceptQuery={quickMenuConfig.acceptQuery}
+            multi={quickMenuConfig.multi}
+            onPick={quickMenuConfig.onPick}
+            onClose={() => setQuickMenu(null)}
+          />
+        )}
 
-          <RailField label="Priority">
-            <Select
-              value={String(issue.priority)}
-              disabled={!canEdit}
-              onValueChange={(value) =>
-                void actions.updateIssueFrom(issue.id, () => ({
-                  priority: Number(value),
-                }))
-              }
-            >
-              <SelectTrigger className="w-full" aria-label="Priority">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {ISSUE_PRIORITY_LABELS.map((label, value) => (
-                  <SelectItem key={label} value={String(value)}>
-                    {label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </RailField>
+        {creatingSub && (
+          <IssueCreateDialog
+            states={orderedStates}
+            labels={labels}
+            milestones={milestones}
+            parent={{
+              id: issue.id,
+              code: codeOf(issue.number),
+              title: issue.title,
+            }}
+            uploadFile={canEdit ? uploadStaged : undefined}
+            onCreate={(values) => actions.createIssue(values)}
+            onClose={() => setCreatingSub(false)}
+          />
+        )}
 
-          <RailField label="Labels">
-            <button
-              ref={labelsButtonRef}
-              type="button"
-              disabled={!canEdit}
-              onClick={() => openQuickMenu('label')}
-              aria-label="Edit labels"
-              className="flex min-h-9 w-full flex-wrap items-center gap-1 rounded-md border px-2 py-1 text-left text-sm disabled:cursor-default"
-            >
-              {issue.labels.length === 0 ? (
-                <span className="text-muted-foreground">
-                  {canEdit ? 'Add labels' : 'No labels'}
-                </span>
-              ) : (
-                issue.labels.map((l) => <LabelChip key={l.id} label={l} />)
-              )}
-            </button>
-          </RailField>
-
-          <RailField label="Milestone" htmlFor="detail-milestone">
-            <Input
-              key={`milestone-${issue.milestone ?? ''}`}
-              id="detail-milestone"
-              list="detail-milestone-options"
-              defaultValue={issue.milestone ?? ''}
-              maxLength={120}
-              disabled={!canEdit}
-              onBlur={(e) => saveMilestone(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') e.currentTarget.blur()
-              }}
-            />
-            <datalist id="detail-milestone-options">
-              {milestones.map((m) => (
-                <option key={m} value={m} />
-              ))}
-            </datalist>
-          </RailField>
-
-          <RailField label="Start date" htmlFor="detail-start">
-            <Input
-              key={`start-${issue.startDate ?? ''}`}
-              id="detail-start"
-              type="date"
-              defaultValue={issue.startDate ?? ''}
-              disabled={!canEdit}
-              onBlur={(e) => void saveDate('startDate', e.currentTarget)}
-            />
-          </RailField>
-
-          <RailField label="Due date" htmlFor="detail-due">
-            <Input
-              key={`due-${issue.dueDate ?? ''}`}
-              id="detail-due"
-              type="date"
-              defaultValue={issue.dueDate ?? ''}
-              disabled={!canEdit}
-              data-overdue={overdue}
-              className={cn(overdue && 'border-destructive text-destructive')}
-              onBlur={(e) => void saveDate('dueDate', e.currentTarget)}
-            />
-          </RailField>
-
-          <p className="text-xs text-muted-foreground">
-            {issue.source === 'ai'
-              ? `Added by ${issue.sourceLabel ?? 'AI'}`
-              : issue.createdByName
-                ? `Created by ${issue.createdByName}`
-                : null}
-          </p>
-        </aside>
+        <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Delete issue?</AlertDialogTitle>
+              <AlertDialogDescription>
+                {codeOf(issue.number)} {issue.title} will be deleted. Sub-issues
+                become top-level issues. This cannot be undone.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                onClick={() => {
+                  setConfirmDelete(false)
+                  // Leave first: once the delete lands this issue no longer exists.
+                  void navigate({ to: '/issues/$boardId', params: { boardId } })
+                  void actions.deleteIssue(issue.id)
+                }}
+              >
+                Delete
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </div>
-
-      {quickMenu !== null && quickMenuConfig !== null && (
-        <IssueQuickMenu
-          key={quickMenu.kind}
-          heading={quickMenuConfig.heading}
-          placeholder={quickMenuConfig.placeholder}
-          items={quickMenuConfig.items}
-          anchor={quickMenu.anchor}
-          acceptQuery={quickMenuConfig.acceptQuery}
-          multi={quickMenuConfig.multi}
-          onPick={quickMenuConfig.onPick}
-          onClose={() => setQuickMenu(null)}
-        />
-      )}
-
-      {creatingSub && (
-        <IssueCreateDialog
-          states={orderedStates}
-          labels={labels}
-          milestones={milestones}
-          parent={{ id: issue.id, number: issue.number, title: issue.title }}
-          uploadFile={canEdit ? uploadStaged : undefined}
-          onCreate={(values) => actions.createIssue(values)}
-          onClose={() => setCreatingSub(false)}
-        />
-      )}
-
-      <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete issue?</AlertDialogTitle>
-            <AlertDialogDescription>
-              {formatIssueId(issue.number)} {issue.title} will be deleted.
-              Sub-issues become top-level issues. This cannot be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                setConfirmDelete(false)
-                // Leave first: once the delete lands this issue no longer exists.
-                void navigate({ to: '/issues/$boardId', params: { boardId } })
-                void actions.deleteIssue(issue.id)
-              }}
-            >
-              Delete
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </div>
+    </IssueCodeProvider>
   )
 }

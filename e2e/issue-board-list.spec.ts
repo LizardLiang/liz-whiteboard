@@ -59,8 +59,12 @@ test.describe('Issue board list view', () => {
     await addIssue(page, 'Alpha issue')
     await addIssue(page, 'Beta issue')
     await expect(section(page, 'Todo').getByText('Alpha issue')).toBeVisible()
-    await expect(section(page, 'Todo').getByText('#1')).toBeVisible()
-    await expect(section(page, 'Todo').getByText('#2')).toBeVisible()
+    await expect(
+      section(page, 'Todo').getByText(/^[A-Z][A-Z0-9]{1,4}-01$/),
+    ).toBeVisible()
+    await expect(
+      section(page, 'Todo').getByText(/^[A-Z][A-Z0-9]{1,4}-02$/),
+    ).toBeVisible()
     await expect(
       section(page, 'Todo').getByTestId('issue-state-count'),
     ).toHaveText('2')
@@ -133,7 +137,7 @@ test.describe('Issue board list view', () => {
 
     // Drag a row onto the Testing section.
     const source = row(page, 'Drag me').getByRole('button', {
-      name: /Open #\d+ Drag me/,
+      name: /Open [A-Z][A-Z0-9]{1,4}-\d+ Drag me/,
     })
     const target = section(page, 'Testing')
     const from = (await source.boundingBox())!

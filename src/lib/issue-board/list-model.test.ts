@@ -25,7 +25,7 @@ import {
   stateDropId,
   visibleIssueIds,
 } from './list-model'
-import { formatIssueAgentPrompt, formatIssueId } from './clipboard'
+import { formatIssueAgentPrompt } from './clipboard'
 import type { IssueRecord, IssueStateRecord } from '@/data/models'
 
 function state(
@@ -269,20 +269,21 @@ describe('dates', () => {
 })
 
 describe('clipboard', () => {
-  it('formats the number and an agent prompt with parent, children and the lookup hint', () => {
-    expect(formatIssueId(7)).toBe('#7')
+  it('formats an agent prompt with code, uuid, parent, children and the lookup hint', () => {
     const prompt = formatIssueAgentPrompt(
-      { number: 7, title: 'Fix\nit', notes: '```js\nopen' },
+      { id: 'uuid-7', code: 'SIP-07', title: 'Fix\nit', notes: '```js\nopen' },
       'board-1',
-      { number: 2, title: 'Epic' },
-      [{ number: 8, title: 'Sub', stateLabel: 'Done', isCompleted: true }],
+      { code: 'SIP-02', title: 'Epic' },
+      [{ code: 'SIP-08', title: 'Sub', stateLabel: 'Done', isCompleted: true }],
     )
     expect(prompt).toContain('# Fix it')
     expect(prompt).toContain('```js\nopen\n```')
-    expect(prompt).toContain('## Parent\n#2 Epic')
-    expect(prompt).toContain('- [x] #8 Sub (Done)')
+    expect(prompt).toContain('## Parent\nSIP-02 Epic')
+    expect(prompt).toContain('- [x] SIP-08 Sub (Done)')
     expect(prompt).toContain('`issue_list`')
     expect(prompt).toContain('board-1')
+    expect(prompt).toContain('issue SIP-07 (uuid-7)')
+    expect(prompt).toContain('issueId: uuid-7')
   })
 })
 

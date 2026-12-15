@@ -15,6 +15,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { SCHEMA_SQL } from './data/schema-sql'
 import { DEFAULT_ELEMENT_STYLE } from './lib/canvas-engine/scene'
+import { prefillIssueKey } from './lib/issue-board/issue-key'
 import type {
   Area,
   CanvasBoard,
@@ -287,6 +288,63 @@ export function ensureTableReferenceColumns(database: SqliteDatabase): void {
   }
 }
 ensureTableReferenceColumns(db)
+
+// Additive column migration (issue keys, issue-tracking-board phase 8,
+// 2026-12-16): `IssueBoard` gained `key` in `schema-sql.ts`. A database that
+// already holds issue boards from earlier phases gets the column added, every
+// board without a key is given its name-derived key (made unique within its
+// project, oldest board first), and only then is the unique index created —
+// creating it first would fail on a missing column. Idempotent: a second run
+// finds nothing to add or backfill.
+//
+// Exported so a test can drive the ALTER branch against a rigged old table.
+export function ensureIssueBoardKeyColumn(database: SqliteDatabase): void {
+  const columns = database
+    .prepare(`PRAGMA table_info("IssueBoard")`)
+    .all() as Array<{ name: string }>
+  if (columns.length === 0) return
+  if (!columns.some((c) => c.name === 'key')) {
+    database.exec(`ALTER TABLE "IssueBoard" ADD COLUMN "key" TEXT`)
+  }
+  const unkeyed = database
+    .prepare(
+      `SELECT "id", "name", "projectId" FROM "IssueBoard"
+       WHERE "key" IS NULL ORDER BY "createdAt" ASC, "id" ASC`,
+    )
+    .all() as Array<{ id: string; name: string; projectId: string }>
+  if (unkeyed.length > 0) {
+    const taken = new Map<string, Set<string>>()
+    const used = (projectId: string): Set<string> => {
+      let set = taken.get(projectId)
+      if (!set) {
+        set = new Set(
+          (
+            database
+              .prepare(
+                `SELECT "key" FROM "IssueBoard" WHERE "projectId" = ? AND "key" IS NOT NULL`,
+              )
+              .all(projectId) as Array<{ key: string }>
+          ).map((r) => r.key),
+        )
+        taken.set(projectId, set)
+      }
+      return set
+    }
+    const setKey = database.prepare(
+      `UPDATE "IssueBoard" SET "key" = ? WHERE "id" = ?`,
+    )
+    for (const board of unkeyed) {
+      const set = used(board.projectId)
+      const key = prefillIssueKey(board.name, set)
+      set.add(key)
+      setKey.run(key, board.id)
+    }
+  }
+  database.exec(
+    `CREATE UNIQUE INDEX IF NOT EXISTS "IssueBoard_projectId_key_key" ON "IssueBoard"("projectId", "key")`,
+  )
+}
+ensureIssueBoardKeyColumn(db)
 
 // Backfill ownerless projects to a pre-designated account (by email), if it
 // already exists. Runs once per process at DB-init time, before any HTTP
@@ -741,6 +799,7 @@ export function mapIssueBoard(r: Row): IssueBoard | null {
     name: r.name as string,
     projectId: r.projectId as string,
     folderId: (r.folderId as string | null) ?? null,
+    key: r.key as string,
     nextNumber: Number(r.nextNumber),
     createdAt: fromDbDate(r.createdAt),
     updatedAt: fromDbDate(r.updatedAt),

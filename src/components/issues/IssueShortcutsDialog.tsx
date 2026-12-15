@@ -40,7 +40,7 @@ const SECTIONS: Array<{ title: string; shortcuts: Array<Shortcut> }> = [
       { keys: ['T'], label: 'Toggle labels' },
       { keys: ['L'], label: 'Link an existing issue as a sub-issue' },
       { keys: ['Shift', 'L'], label: 'Set the parent issue' },
-      { keys: [MOD, 'C'], label: 'Copy #number' },
+      { keys: [MOD, 'C'], label: 'Copy issue code' },
       { keys: ['Shift', 'C'], label: 'Copy agent prompt' },
     ],
   },

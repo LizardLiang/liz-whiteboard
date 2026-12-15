@@ -22,6 +22,7 @@ import {
   formatDay,
 } from './issue-visuals'
 import { useIssueDrag } from './use-issue-drag'
+import { useIssueCode } from './issue-code-context'
 import type { ReactNode } from 'react'
 import type { IssueRecord } from '@/data/models'
 import type { IssueGroup } from '@/lib/issue-board/list-model'
@@ -43,6 +44,7 @@ interface CardProps {
 }
 
 function IssueCard(props: CardProps) {
+  const codeOf = useIssueCode()
   const { issue, today, focused, dragging, canEdit } = props
   const { attributes, listeners, setNodeRef } = useDraggable({
     id: issue.id,
@@ -76,12 +78,12 @@ function IssueCard(props: CardProps) {
               if (props.wasJustDragged()) return
               props.onOpen(issue)
             }}
-            aria-label={`Open #${issue.number} ${issue.title}`}
+            aria-label={`Open ${codeOf(issue.number)} ${issue.title}`}
           >
             <span className="flex items-center gap-2">
               <PriorityIcon priority={issue.priority} />
               <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                #{issue.number}
+                {codeOf(issue.number)}
               </span>
               <span className="flex-1" />
               {issue.childCount > 0 && (

@@ -292,6 +292,14 @@ export const IDS = {
   // the case that only passes because focus resolves through
   // `resolvedBounds` (the connector's drawn path), not its 1x1 placeholder.
   canvasSearchConnector: 'a0000000-0000-4000-8000-000000000007',
+
+  // Issue board whose 100th issue number has been issued (issue-keys.spec.ts):
+  // key WID, nextNumber 101, issues numbered 1 and 100, so every code on it
+  // renders with three digits (WID-001 ... WID-100).
+  issueWideBoard: 'c1550000-0000-4000-8000-000000000001',
+  issueWideState: 'c1550000-0000-4000-8000-000000000002',
+  issueWideFirst: 'c1550000-0000-4000-8000-000000000003',
+  issueWideLast: 'c1550000-0000-4000-8000-000000000004',
 }
 
 export const STORAGE_STATE = 'e2e/.auth/state.json'

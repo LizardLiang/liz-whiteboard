@@ -1,5 +1,5 @@
-// src/routes/issues/$boardId_.$number.tsx
-// The issue detail route, /issues/$boardId/$number. The trailing underscore on
+// src/routes/issues/$boardId_.$issueId.tsx
+// The issue detail route, /issues/$boardId/$issueId (the issue uuid). The trailing underscore on
 // `$boardId_` keeps this route out of the board route's Outlet, so the detail
 // page replaces the board page instead of rendering inside it.
 //
@@ -14,7 +14,7 @@ import { useIssueBoardSync } from '@/hooks/use-issue-board-sync'
 import { IssueDetailView } from '@/components/issues/IssueDetailView'
 import { classifyQueryFailure, isUnauthorizedError } from '@/lib/auth/errors'
 
-export const Route = createFileRoute('/issues/$boardId_/$number')({
+export const Route = createFileRoute('/issues/$boardId_/$issueId')({
   component: IssueDetailPage,
 })
 
@@ -40,19 +40,14 @@ function CenteredMessage({
 }
 
 function IssueDetailPage() {
-  const { boardId, number } = Route.useParams()
-  const issueNumber = /^[1-9]\d*$/.test(number) ? Number(number) : Number.NaN
+  const { boardId, issueId } = Route.useParams()
 
   const { data, isLoading, isError, error } = useQuery({
     queryKey: ['issue-board', boardId],
     queryFn: () => getIssueBoardPage({ data: boardId }),
-    enabled: Number.isInteger(issueNumber) && issueNumber >= 1,
   })
   useIssueBoardSync(boardId)
 
-  if (!Number.isInteger(issueNumber) || issueNumber < 1) {
-    return <CenteredMessage title="Issue not found" />
-  }
   if (isLoading) {
     return <CenteredMessage title="Loading issue..." />
   }
@@ -71,7 +66,7 @@ function IssueDetailPage() {
       />
     )
   }
-  const issue = data?.issues.find((i) => i.number === issueNumber)
+  const issue = data?.issues.find((i) => i.id === issueId)
   if (!data || !issue) {
     return <CenteredMessage title="Issue not found" />
   }

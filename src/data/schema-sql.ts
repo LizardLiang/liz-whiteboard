@@ -479,7 +479,11 @@ CREATE INDEX IF NOT EXISTS "CanvasBoardShareLink_expiresAt_idx" ON "CanvasBoardS
 
 -- ── Issue tracker ───────────────────────────────────────────────────────────
 -- An issue board is a third board kind beside Whiteboard and CanvasBoard.
--- States, labels, milestones and #N numbers all belong to one board.
+-- States, labels, milestones and issue numbers all belong to one board. The
+-- board's "key" (SIP) plus an issue's number is the code users see (SIP-01);
+-- an issue is identified by its uuid. The unique index on (projectId, key) is
+-- created by ensureIssueBoardKeyColumn in db.ts, after the column exists on
+-- databases that predate it.
 -- "nextNumber" is read and bumped inside the same transaction that inserts an
 -- Issue, so a failed insert does not burn a number; UNIQUE(boardId, number)
 -- rejects any duplicate.
@@ -488,6 +492,7 @@ CREATE TABLE IF NOT EXISTS "IssueBoard" (
     "name"       TEXT NOT NULL,
     "projectId"  TEXT NOT NULL,
     "folderId"   TEXT,
+    "key"        TEXT,
     "nextNumber" INTEGER NOT NULL DEFAULT 1,
     "createdAt"  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt"  DATETIME NOT NULL,

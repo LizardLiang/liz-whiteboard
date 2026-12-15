@@ -8,6 +8,7 @@ import { ArrowDown, ArrowUp, Trash2 } from 'lucide-react'
 import type { IssueLabelRecord, IssueStateRecord } from '@/data/models'
 import type { IssueBoardActions } from '@/hooks/use-issue-board-actions'
 import { ISSUE_COLORS } from '@/data/schema'
+import { isValidIssueKey, normalizeIssueKey } from '@/lib/issue-board/issue-key'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -379,15 +380,67 @@ function AddRow({
   )
 }
 
+/** The board key: uppercase, 2-5 letters or digits, starting with a letter. */
+function KeyField({
+  boardKey,
+  actions,
+}: {
+  boardKey: string
+  actions: IssueBoardActions
+}) {
+  const [text, setText] = useState(boardKey)
+  const key = normalizeIssueKey(text)
+  const valid = isValidIssueKey(key)
+  return (
+    <form
+      className="space-y-2"
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (valid && key !== boardKey) void actions.updateBoardKey(key)
+      }}
+    >
+      <label className="text-sm font-medium" htmlFor="issue-board-key">
+        Key
+      </label>
+      <div className="flex gap-2">
+        <Input
+          id="issue-board-key"
+          value={text}
+          maxLength={5}
+          className="w-32 uppercase"
+          onChange={(e) => setText(e.target.value)}
+          aria-invalid={!valid}
+          aria-describedby="issue-board-key-hint"
+        />
+        <Button type="submit" disabled={!valid || key === boardKey}>
+          Save key
+        </Button>
+      </div>
+      <p
+        id="issue-board-key-hint"
+        className={cn(
+          'text-xs',
+          valid ? 'text-muted-foreground' : 'text-destructive',
+        )}
+      >
+        2-5 letters or digits, starting with a letter. Issues show as {key}-01.
+        Links to issues keep working when the key changes.
+      </p>
+    </form>
+  )
+}
+
 export function IssueManageDialog({
   open,
   onOpenChange,
+  boardKey,
   states,
   labels,
   actions,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  boardKey: string
   states: Array<IssueStateRecord>
   labels: Array<IssueLabelRecord>
   actions: IssueBoardActions
@@ -397,16 +450,17 @@ export function IssueManageDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Manage states and labels</DialogTitle>
+          <DialogTitle>Manage board</DialogTitle>
           <DialogDescription>
-            States are the columns of this board; labels tag issues. Changes
-            apply to this board only.
+            States are the columns of this board; labels tag issues; the key
+            prefixes every issue code. Changes apply to this board only.
           </DialogDescription>
         </DialogHeader>
         <Tabs defaultValue="states">
           <TabsList>
             <TabsTrigger value="states">States</TabsTrigger>
             <TabsTrigger value="labels">Labels</TabsTrigger>
+            <TabsTrigger value="board">Board</TabsTrigger>
           </TabsList>
           <TabsContent value="states" className="space-y-3">
             <ul className="space-y-2">
@@ -446,6 +500,9 @@ export function IssueManageDialog({
               maxLength={40}
               onAdd={(name) => actions.createLabel(name)}
             />
+          </TabsContent>
+          <TabsContent value="board" className="space-y-3">
+            <KeyField boardKey={boardKey} actions={actions} />
           </TabsContent>
         </Tabs>
       </DialogContent>

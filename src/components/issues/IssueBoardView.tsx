@@ -15,6 +15,7 @@ import { IssueQuickMenu } from './IssueQuickMenu'
 import { IssueRowMenu } from './IssueRowMenu'
 import { IssueShortcutsDialog } from './IssueShortcutsDialog'
 import { agentPromptFor, writeClipboard } from './copy'
+import { IssueCodeProvider, useBoardCodeOf } from './issue-code-context'
 import { buildQuickMenuConfig } from './quick-menu-config'
 import type { QuickMenuConfig } from './quick-menu-config'
 import type { QuickMenuKind } from './IssueQuickMenu'
@@ -24,7 +25,6 @@ import type { IssueTab, IssueView } from '@/lib/issue-board/list-model'
 import { useIssueBoardActions } from '@/hooks/use-issue-board-actions'
 import { useIssueUpload } from '@/hooks/use-issue-upload'
 import { hasMinimumRole } from '@/lib/auth/permissions'
-import { formatIssueId } from '@/lib/issue-board/clipboard'
 import {
   ISSUE_TABS,
   filterIssues,
@@ -74,6 +74,7 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
   const actions = useIssueBoardActions(boardId)
   const uploadStaged = useIssueUpload(boardId)
   const navigate = useNavigate()
+  const codeOf = useBoardCodeOf(board)
 
   const [tab, setTab] = useState<IssueTab>('all')
   const [labelId, setLabelId] = useState<string | null>(null)
@@ -182,8 +183,8 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
   const openIssue = useCallback(
     (issue: IssueRecord) =>
       void navigate({
-        to: '/issues/$boardId/$number',
-        params: { boardId, number: String(issue.number) },
+        to: '/issues/$boardId/$issueId',
+        params: { boardId, issueId: issue.id },
       }),
     [navigate, boardId],
   )
@@ -208,19 +209,16 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
 
   const copyId = useCallback(
     (issue: IssueRecord) =>
-      void writeClipboard(
-        formatIssueId(issue.number),
-        formatIssueId(issue.number),
-      ),
-    [],
+      void writeClipboard(codeOf(issue.number), codeOf(issue.number)),
+    [codeOf],
   )
   const copyPrompt = useCallback(
     (issue: IssueRecord) =>
       void writeClipboard(
-        agentPromptFor(issue, issues, boardId),
+        agentPromptFor(issue, issues, boardId, codeOf),
         'agent prompt',
       ),
-    [issues, boardId],
+    [issues, boardId, codeOf],
   )
 
   const askDelete = useCallback(
@@ -412,8 +410,9 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
       states,
       labels,
       actions,
+      codeOf,
     })
-  }, [quickMenu, issues, states, labels, actions])
+  }, [quickMenu, issues, states, labels, actions, codeOf])
 
   const renderMenu = useCallback(
     (issue: IssueRecord) => (
@@ -436,277 +435,298 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
         }
         onSetState={(stateId) => void actions.moveIssues([issue.id], stateId)}
         onDelete={() =>
-          askDelete([issue.id], `#${issue.number} ${issue.title}`)
+          askDelete([issue.id], `${codeOf(issue.number)} ${issue.title}`)
         }
       />
     ),
-    [states, openIssue, rowAnchor, copyId, copyPrompt, actions, askDelete],
+    [
+      states,
+      openIssue,
+      rowAnchor,
+      copyId,
+      copyPrompt,
+      actions,
+      askDelete,
+      codeOf,
+    ],
   )
 
   const selectedIds = [...selected]
   const noMatches = filtered.length === 0
 
   return (
-    <div className="flex h-full flex-col bg-background">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2">
-        <div className="flex items-center gap-3">
-          <h1 className="text-xl font-semibold">{board.name}</h1>
-          {!canEdit && (
-            <span className="rounded-full border px-2 py-0.5 text-xs font-medium text-muted-foreground">
-              Read-only
-            </span>
-          )}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Tabs value={tab} onValueChange={(v) => setTab(v as IssueTab)}>
-            <TabsList aria-label="Issue filter">
-              {ISSUE_TABS.map((t) => (
-                <TabsTrigger key={t.id} value={t.id}>
-                  {t.label}
-                </TabsTrigger>
-              ))}
-            </TabsList>
-          </Tabs>
-          <ToggleGroup
-            type="single"
-            value={view}
-            onValueChange={changeView}
-            aria-label="Issue view"
-          >
-            <ToggleGroupItem value="list" aria-label="List view">
-              <List className="h-4 w-4" />
-              List
-            </ToggleGroupItem>
-            <ToggleGroupItem value="board" aria-label="Board view">
-              <Columns3 className="h-4 w-4" />
-              Board
-            </ToggleGroupItem>
-          </ToggleGroup>
-          <Select
-            value={labelId ?? ANY_LABEL}
-            onValueChange={(v) => setLabelId(v === ANY_LABEL ? null : v)}
-          >
-            <SelectTrigger className="w-40" aria-label="Filter by label">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ANY_LABEL}>Any label</SelectItem>
-              {labels.map((l) => (
-                <SelectItem key={l.id} value={l.id}>
-                  {l.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => setShowingShortcuts(true)}
-            aria-label="Keyboard shortcuts"
-            title="Keyboard shortcuts (?)"
-          >
-            <HelpCircle className="h-4 w-4" />
-          </Button>
-          {canEdit && (
-            <Button variant="outline" onClick={() => setManaging(true)}>
-              Manage
-            </Button>
-          )}
-          {canEdit && doneCount > 0 && (
-            <Button
-              variant="outline"
-              onClick={() =>
-                askDelete(
-                  [],
-                  `${doneCount} completed issue${doneCount === 1 ? '' : 's'}`,
-                  true,
-                )
-              }
+    <IssueCodeProvider codeOf={codeOf}>
+      <div className="flex h-full flex-col bg-background">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2">
+          <div className="flex items-center gap-3">
+            <h1 className="text-xl font-semibold">{board.name}</h1>
+            {!canEdit && (
+              <span className="rounded-full border px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                Read-only
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Tabs value={tab} onValueChange={(v) => setTab(v as IssueTab)}>
+              <TabsList aria-label="Issue filter">
+                {ISSUE_TABS.map((t) => (
+                  <TabsTrigger key={t.id} value={t.id}>
+                    {t.label}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
+            <ToggleGroup
+              type="single"
+              value={view}
+              onValueChange={changeView}
+              aria-label="Issue view"
             >
-              Clear {doneCount} done
-            </Button>
-          )}
-          {canEdit && (
-            <Button onClick={() => setCreating({})}>
-              <Plus className="h-4 w-4" />
-              New issue
-              <kbd className="ml-1 rounded bg-primary-foreground/20 px-1 text-xs">
-                c
-              </kbd>
-            </Button>
-          )}
-        </div>
-      </div>
-
-      <div className="flex-1 overflow-auto p-4 pb-20">
-        {view === 'board' ? (
-          <IssueKanban
-            groups={groups}
-            issues={issues}
-            selected={selected}
-            focusedId={focusedId}
-            canEdit={canEdit}
-            onAdd={(stateId) => setCreating({ stateId })}
-            onOpen={openIssue}
-            onPointAt={setFocusedRaw}
-            onMove={(ids, stateId) => void actions.moveIssues(ids, stateId)}
-            renderMenu={renderMenu}
-          />
-        ) : (
-          <IssueList
-            groups={groups}
-            issues={issues}
-            collapsed={collapsed}
-            selected={selected}
-            focusedId={focusedId}
-            canEdit={canEdit}
-            onToggleCollapsed={toggleCollapsed}
-            onExpand={expandGroup}
-            onAdd={(stateId) => setCreating({ stateId })}
-            onToggleSelect={toggleSelect}
-            onOpen={openIssue}
-            onPointAt={setFocusedRaw}
-            onMove={(ids, stateId) => void actions.moveIssues(ids, stateId)}
-            renderMenu={renderMenu}
-          />
-        )}
-        {issues.length === 0 && (
-          <p className="mt-6 text-sm text-muted-foreground">
-            {canEdit
-              ? 'No issues yet — press c or click New issue'
-              : 'No issues yet'}
-          </p>
-        )}
-        {issues.length > 0 && noMatches && (
-          <p className="mt-6 text-sm text-muted-foreground">
-            No issues match this filter.
-          </p>
-        )}
-      </div>
-
-      {canEdit && selected.size > 0 && (
-        <div
-          className="fixed bottom-4 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-lg border bg-popover px-3 py-2 shadow-lg"
-          role="region"
-          aria-label="Selection actions"
-        >
-          <span className="text-sm">{selected.size} selected</span>
-          <Select
-            value=""
-            onValueChange={(stateId) => {
-              void actions.moveIssues(selectedIds, stateId)
-              setSelectedRaw(new Set())
-            }}
-          >
-            <SelectTrigger className="w-40" aria-label="Move selected to state">
-              <SelectValue placeholder="Move to..." />
-            </SelectTrigger>
-            <SelectContent>
-              {[...states]
-                .sort((a, b) => a.position - b.position)
-                .map((s) => (
-                  <SelectItem key={s.id} value={s.id}>
-                    {s.label}
+              <ToggleGroupItem value="list" aria-label="List view">
+                <List className="h-4 w-4" />
+                List
+              </ToggleGroupItem>
+              <ToggleGroupItem value="board" aria-label="Board view">
+                <Columns3 className="h-4 w-4" />
+                Board
+              </ToggleGroupItem>
+            </ToggleGroup>
+            <Select
+              value={labelId ?? ANY_LABEL}
+              onValueChange={(v) => setLabelId(v === ANY_LABEL ? null : v)}
+            >
+              <SelectTrigger className="w-40" aria-label="Filter by label">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ANY_LABEL}>Any label</SelectItem>
+                {labels.map((l) => (
+                  <SelectItem key={l.id} value={l.id}>
+                    {l.name}
                   </SelectItem>
                 ))}
-            </SelectContent>
-          </Select>
-          <Button
-            variant="destructive"
-            size="sm"
-            onClick={() =>
-              askDelete(
-                selectedIds,
-                `${selectedIds.length} selected issue${selectedIds.length === 1 ? '' : 's'}`,
-              )
-            }
-          >
-            Delete
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setSelectedRaw(new Set())}
-          >
-            Clear
-          </Button>
+              </SelectContent>
+            </Select>
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => setShowingShortcuts(true)}
+              aria-label="Keyboard shortcuts"
+              title="Keyboard shortcuts (?)"
+            >
+              <HelpCircle className="h-4 w-4" />
+            </Button>
+            {canEdit && (
+              <Button variant="outline" onClick={() => setManaging(true)}>
+                Manage
+              </Button>
+            )}
+            {canEdit && doneCount > 0 && (
+              <Button
+                variant="outline"
+                onClick={() =>
+                  askDelete(
+                    [],
+                    `${doneCount} completed issue${doneCount === 1 ? '' : 's'}`,
+                    true,
+                  )
+                }
+              >
+                Clear {doneCount} done
+              </Button>
+            )}
+            {canEdit && (
+              <Button onClick={() => setCreating({})}>
+                <Plus className="h-4 w-4" />
+                New issue
+                <kbd className="ml-1 rounded bg-primary-foreground/20 px-1 text-xs">
+                  c
+                </kbd>
+              </Button>
+            )}
+          </div>
         </div>
-      )}
 
-      {creating !== null && (
-        <IssueCreateDialog
-          key={`new-${creating.stateId ?? 'default'}-${creating.parent?.id ?? 'top'}`}
-          states={[...states].sort((a, b) => a.position - b.position)}
-          labels={labels}
-          milestones={milestones}
-          defaultStateId={creating.stateId}
-          parent={creating.parent}
-          uploadFile={canEdit ? uploadStaged : undefined}
-          onCreate={(values) => actions.createIssue(values)}
-          onClose={() => setCreating(null)}
-        />
-      )}
+        <div className="flex-1 overflow-auto p-4 pb-20">
+          {view === 'board' ? (
+            <IssueKanban
+              groups={groups}
+              issues={issues}
+              selected={selected}
+              focusedId={focusedId}
+              canEdit={canEdit}
+              onAdd={(stateId) => setCreating({ stateId })}
+              onOpen={openIssue}
+              onPointAt={setFocusedRaw}
+              onMove={(ids, stateId) => void actions.moveIssues(ids, stateId)}
+              renderMenu={renderMenu}
+            />
+          ) : (
+            <IssueList
+              groups={groups}
+              issues={issues}
+              collapsed={collapsed}
+              selected={selected}
+              focusedId={focusedId}
+              canEdit={canEdit}
+              onToggleCollapsed={toggleCollapsed}
+              onExpand={expandGroup}
+              onAdd={(stateId) => setCreating({ stateId })}
+              onToggleSelect={toggleSelect}
+              onOpen={openIssue}
+              onPointAt={setFocusedRaw}
+              onMove={(ids, stateId) => void actions.moveIssues(ids, stateId)}
+              renderMenu={renderMenu}
+            />
+          )}
+          {issues.length === 0 && (
+            <p className="mt-6 text-sm text-muted-foreground">
+              {canEdit
+                ? 'No issues yet — press c or click New issue'
+                : 'No issues yet'}
+            </p>
+          )}
+          {issues.length > 0 && noMatches && (
+            <p className="mt-6 text-sm text-muted-foreground">
+              No issues match this filter.
+            </p>
+          )}
+        </div>
 
-      <IssueShortcutsDialog
-        open={showingShortcuts}
-        onOpenChange={setShowingShortcuts}
-      />
-
-      {canEdit && (
-        <IssueManageDialog
-          open={managing}
-          onOpenChange={setManaging}
-          states={states}
-          labels={labels}
-          actions={actions}
-        />
-      )}
-
-      {quickMenu !== null && quickMenuConfig !== null && (
-        <IssueQuickMenu
-          key={`${quickMenu.kind}-${quickMenu.issueId}`}
-          heading={quickMenuConfig.heading}
-          placeholder={quickMenuConfig.placeholder}
-          items={quickMenuConfig.items}
-          anchor={quickMenu.anchor}
-          acceptQuery={quickMenuConfig.acceptQuery}
-          multi={quickMenuConfig.multi}
-          onPick={quickMenuConfig.onPick}
-          onClose={() => setQuickMenu(null)}
-        />
-      )}
-
-      <AlertDialog
-        open={confirmDelete !== null}
-        onOpenChange={(open) => !open && setConfirmDelete(null)}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete issues?</AlertDialogTitle>
-            <AlertDialogDescription>
-              {confirmDelete?.description} will be deleted. Sub-issues of a
-              deleted issue become top-level issues. This cannot be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                const pending = confirmDelete
-                setConfirmDelete(null)
-                if (!pending) return
-                if (pending.clearDone) void actions.clearCompleted()
-                else if (pending.ids.length === 1)
-                  void actions.deleteIssue(pending.ids[0])
-                else void actions.deleteIssues(pending.ids)
+        {canEdit && selected.size > 0 && (
+          <div
+            className="fixed bottom-4 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-lg border bg-popover px-3 py-2 shadow-lg"
+            role="region"
+            aria-label="Selection actions"
+          >
+            <span className="text-sm">{selected.size} selected</span>
+            <Select
+              value=""
+              onValueChange={(stateId) => {
+                void actions.moveIssues(selectedIds, stateId)
                 setSelectedRaw(new Set())
               }}
             >
+              <SelectTrigger
+                className="w-40"
+                aria-label="Move selected to state"
+              >
+                <SelectValue placeholder="Move to..." />
+              </SelectTrigger>
+              <SelectContent>
+                {[...states]
+                  .sort((a, b) => a.position - b.position)
+                  .map((s) => (
+                    <SelectItem key={s.id} value={s.id}>
+                      {s.label}
+                    </SelectItem>
+                  ))}
+              </SelectContent>
+            </Select>
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={() =>
+                askDelete(
+                  selectedIds,
+                  `${selectedIds.length} selected issue${selectedIds.length === 1 ? '' : 's'}`,
+                )
+              }
+            >
               Delete
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </div>
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setSelectedRaw(new Set())}
+            >
+              Clear
+            </Button>
+          </div>
+        )}
+
+        {creating !== null && (
+          <IssueCreateDialog
+            key={`new-${creating.stateId ?? 'default'}-${creating.parent?.id ?? 'top'}`}
+            states={[...states].sort((a, b) => a.position - b.position)}
+            labels={labels}
+            milestones={milestones}
+            defaultStateId={creating.stateId}
+            parent={
+              creating.parent && {
+                id: creating.parent.id,
+                code: codeOf(creating.parent.number),
+                title: creating.parent.title,
+              }
+            }
+            uploadFile={canEdit ? uploadStaged : undefined}
+            onCreate={(values) => actions.createIssue(values)}
+            onClose={() => setCreating(null)}
+          />
+        )}
+
+        <IssueShortcutsDialog
+          open={showingShortcuts}
+          onOpenChange={setShowingShortcuts}
+        />
+
+        {canEdit && (
+          <IssueManageDialog
+            open={managing}
+            onOpenChange={setManaging}
+            boardKey={board.key}
+            states={states}
+            labels={labels}
+            actions={actions}
+          />
+        )}
+
+        {quickMenu !== null && quickMenuConfig !== null && (
+          <IssueQuickMenu
+            key={`${quickMenu.kind}-${quickMenu.issueId}`}
+            heading={quickMenuConfig.heading}
+            placeholder={quickMenuConfig.placeholder}
+            items={quickMenuConfig.items}
+            anchor={quickMenu.anchor}
+            acceptQuery={quickMenuConfig.acceptQuery}
+            multi={quickMenuConfig.multi}
+            onPick={quickMenuConfig.onPick}
+            onClose={() => setQuickMenu(null)}
+          />
+        )}
+
+        <AlertDialog
+          open={confirmDelete !== null}
+          onOpenChange={(open) => !open && setConfirmDelete(null)}
+        >
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Delete issues?</AlertDialogTitle>
+              <AlertDialogDescription>
+                {confirmDelete?.description} will be deleted. Sub-issues of a
+                deleted issue become top-level issues. This cannot be undone.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                onClick={() => {
+                  const pending = confirmDelete
+                  setConfirmDelete(null)
+                  if (!pending) return
+                  if (pending.clearDone) void actions.clearCompleted()
+                  else if (pending.ids.length === 1)
+                    void actions.deleteIssue(pending.ids[0])
+                  else void actions.deleteIssues(pending.ids)
+                  setSelectedRaw(new Set())
+                }}
+              >
+                Delete
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      </div>
+    </IssueCodeProvider>
   )
 }

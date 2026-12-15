@@ -17,6 +17,7 @@ import { claimStagedAttachmentsSync } from './issue-attachment'
 import { createIssueSchema, updateIssueSchema } from './schema'
 import type { CreateIssue, UpdateIssue } from './schema'
 import type { IssueLabelRecord, IssueRecord, IssueSource } from './models'
+import { parseIssueCode } from '@/lib/issue-board/issue-key'
 import {
   db,
   fromDbDate,
@@ -228,7 +229,7 @@ export async function findIssueById(id: string): Promise<IssueRecord | null> {
   return getIssueSync(id)
 }
 
-/** Find an issue by its board-scoped #N. */
+/** Find an issue by its board-scoped number (the number inside its code). */
 export async function findIssueByNumber(
   boardId: string,
   number: number,
@@ -237,6 +238,22 @@ export async function findIssueByNumber(
     .prepare(`${ISSUE_SELECT} WHERE i."boardId" = ? AND i."number" = ?`)
     .get(boardId, number)
   return row ? hydrate([row])[0] : null
+}
+
+/** Find an issue by its code (`SIP-01`, case and padding ignored) within a project. */
+export async function findIssueByCode(
+  projectId: string,
+  code: string,
+): Promise<IssueRecord | null> {
+  const parsed = parseIssueCode(code)
+  if (!parsed) return null
+  const board = db
+    .prepare(
+      'SELECT "id" FROM "IssueBoard" WHERE "projectId" = ? AND "key" = ?',
+    )
+    .get(projectId, parsed.key) as { id: string } | undefined
+  if (!board) return null
+  return findIssueByNumber(board.id, parsed.number)
 }
 
 export async function createIssue(

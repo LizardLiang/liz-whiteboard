@@ -40,7 +40,7 @@ async function addIssue(page: Page, title: string): Promise<void> {
 
 async function openIssue(page: Page, title: string): Promise<void> {
   await page.getByTestId('issue-row').filter({ hasText: title }).click()
-  await expect(page).toHaveURL(/\/issues\/[^/]+\/\d+$/)
+  await expect(page).toHaveURL(/\/issues\/[^/]+\/[0-9a-f-]{36}$/)
   await expect(page.getByRole('textbox', { name: 'Issue title' })).toHaveValue(
     title,
   )
@@ -180,7 +180,7 @@ test.describe('Issue detail page', () => {
     await addIssue(page, 'Loose issue')
     await openIssue(page, 'Parent issue')
 
-    // Inline add creates #3 under this parent.
+    // Inline add creates issue 3 under this parent.
     await page.getByPlaceholder('Add a sub-issue').fill('Inline child')
     await page.getByPlaceholder('Add a sub-issue').press('Enter')
     const children = page.getByTestId('issue-sub-issues')
@@ -205,7 +205,7 @@ test.describe('Issue detail page', () => {
     await children.getByText('Inline child').click()
     await expect(
       page.getByRole('navigation', { name: 'Breadcrumb' }),
-    ).toContainText('#1')
+    ).toContainText(/[A-Z][A-Z0-9]{1,4}-01/)
     await page.getByRole('heading', { name: 'Sub-issues' }).click()
     await page.keyboard.press('Shift+L')
     await page
@@ -214,10 +214,10 @@ test.describe('Issue detail page', () => {
       .click()
     await expect(
       page.getByRole('navigation', { name: 'Breadcrumb' }),
-    ).toContainText('#2')
+    ).toContainText(/[A-Z][A-Z0-9]{1,4}-02/)
 
     // Previous / next walk the board's issues.
     await page.getByRole('button', { name: 'Next issue' }).click()
-    await expect(page).toHaveURL(/\/issues\/[^/]+\/\d+$/)
+    await expect(page).toHaveURL(/\/issues\/[^/]+\/[0-9a-f-]{36}$/)
   })
 })

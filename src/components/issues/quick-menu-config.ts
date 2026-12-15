@@ -31,8 +31,11 @@ function formatDay(iso: string): string {
   })
 }
 
-function issueItem(issue: IssueRecord): QuickMenuItem {
-  return { value: issue.id, label: `#${issue.number} ${issue.title}` }
+function issueItem(
+  issue: IssueRecord,
+  codeOf: (number: number) => string,
+): QuickMenuItem {
+  return { value: issue.id, label: `${codeOf(issue.number)} ${issue.title}` }
 }
 
 export function buildQuickMenuConfig(args: {
@@ -43,8 +46,10 @@ export function buildQuickMenuConfig(args: {
   states: ReadonlyArray<IssueStateRecord>
   labels: ReadonlyArray<IssueLabelRecord>
   actions: IssueBoardActions
+  /** Renders an issue number of this board as its code (SIP-01). */
+  codeOf: (number: number) => string
 }): QuickMenuConfig {
-  const { kind, issue, issues, states, labels, actions } = args
+  const { kind, issue, issues, states, labels, actions, codeOf } = args
 
   if (kind === 'state') {
     return {
@@ -112,9 +117,11 @@ export function buildQuickMenuConfig(args: {
   if (kind === 'link') {
     // Pick an existing issue to file under this one.
     return {
-      heading: `Link a sub-issue to #${issue.number}`,
+      heading: `Link a sub-issue to ${codeOf(issue.number)}`,
       placeholder: 'Find an issue to link...',
-      items: linkableChildren(issues, issue.id).map(issueItem),
+      items: linkableChildren(issues, issue.id).map((i) =>
+        issueItem(i, codeOf),
+      ),
       onPick: (value: string) =>
         void actions.updateIssueFrom(value, () => ({ parentId: issue.id })),
     }
@@ -122,9 +129,9 @@ export function buildQuickMenuConfig(args: {
 
   if (kind === 'parent') {
     return {
-      heading: `Set the parent of #${issue.number}`,
+      heading: `Set the parent of ${codeOf(issue.number)}`,
       placeholder: 'Find the parent issue...',
-      items: linkableParents(issues, issue.id).map(issueItem),
+      items: linkableParents(issues, issue.id).map((i) => issueItem(i, codeOf)),
       onPick: (value: string) =>
         void actions.updateIssueFrom(issue.id, () => ({ parentId: value })),
     }

@@ -7,6 +7,7 @@ import { createIssueBoardSchema, updateIssueBoardSchema } from './schema'
 import { seedDefaultIssueStatesSync } from './issue-state'
 import type { CreateIssueBoard, UpdateIssueBoard } from './schema'
 import type { IssueBoard } from './models'
+import { prefillIssueKey } from '@/lib/issue-board/issue-key'
 import {
   db,
   genId,
@@ -37,13 +38,59 @@ function assertFolderInProject(
   }
 }
 
-/** Create an issue board and its six starting states in one transaction. */
+/** Keys already used by the boards of a project. */
+function keysInProject(projectId: string): Array<string> {
+  return (
+    db
+      .prepare('SELECT "key" FROM "IssueBoard" WHERE "projectId" = ?')
+      .all(projectId) as Array<{ key: string }>
+  ).map((r) => r.key)
+}
+
+/** A key is free unless another board of the same project already uses it. */
+function assertKeyFree(
+  projectId: string,
+  key: string,
+  exceptBoardId: string | null,
+): void {
+  const owner = db
+    .prepare(
+      'SELECT "id", "name" FROM "IssueBoard" WHERE "projectId" = ? AND "key" = ?',
+    )
+    .get(projectId, key) as { id: string; name: string } | undefined
+  if (owner && owner.id !== exceptBoardId) {
+    throw new Error(`Key ${key} is already used by board ${owner.name}`)
+  }
+}
+
+/** Keys in use in a project and the board holding each, for the create dialog. */
+export async function listIssueBoardKeys(
+  projectId: string,
+): Promise<Array<{ key: string; name: string }>> {
+  return db
+    .prepare(
+      'SELECT "key", "name" FROM "IssueBoard" WHERE "projectId" = ? ORDER BY "key"',
+    )
+    .all(projectId) as Array<{ key: string; name: string }>
+}
+
+/**
+ * Create an issue board and its six starting states in one transaction.
+ * Without a `key` it is prefilled from the name; a key another board of the
+ * project holds is refused.
+ */
 export async function createIssueBoard(
   data: CreateIssueBoard,
 ): Promise<IssueBoard> {
   const v = createIssueBoardSchema.parse(data)
   return transaction(() => {
     assertFolderInProject(v.folderId, v.projectId)
+    let key = v.key
+    if (key === undefined) {
+      key = prefillIssueKey(v.name, keysInProject(v.projectId))
+    } else {
+      assertKeyFree(v.projectId, key, null)
+    }
     const id = genId()
     const ts = nowMs()
     insert('IssueBoard', {
@@ -51,6 +98,7 @@ export async function createIssueBoard(
       name: v.name,
       projectId: v.projectId,
       folderId: v.folderId ?? null,
+      key,
       nextNumber: 1,
       createdAt: ts,
       updatedAt: ts,
@@ -90,6 +138,10 @@ export async function updateIssueBoard(
   assertFolderInProject(v.folderId, board.projectId)
   const values: Record<string, unknown> = { updatedAt: nowMs() }
   if (v.name !== undefined) values.name = v.name
+  if (v.key !== undefined && v.key !== board.key) {
+    assertKeyFree(board.projectId, v.key, id)
+    values.key = v.key
+  }
   if (v.folderId !== undefined) values.folderId = v.folderId ?? null
   update('IssueBoard', id, values)
   return getBoardSync(id)!

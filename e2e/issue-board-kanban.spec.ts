@@ -79,7 +79,9 @@ test.describe('Issue board kanban view', () => {
       'Deprecated',
     ])
     await expect(card(page, 'Persist me')).toBeVisible()
-    await expect(column(page, 'Todo').getByText('#1')).toBeVisible()
+    await expect(
+      column(page, 'Todo').getByText(/^[A-Z][A-Z0-9]{1,4}-01$/),
+    ).toBeVisible()
 
     await page.reload()
     await expect(page.getByTestId('issue-kanban-column').first()).toBeVisible()

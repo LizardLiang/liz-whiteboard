@@ -95,7 +95,7 @@ test.describe('Issue attachments', () => {
       .getByTestId('issue-row')
       .filter({ hasText: 'Has a pasted image' })
       .click()
-    await expect(page).toHaveURL(/\/issues\/[^/]+\/\d+$/)
+    await expect(page).toHaveURL(/\/issues\/[^/]+\/[0-9a-f-]{36}$/)
 
     // Claimed on create: the strip on the detail page lists it, and it
     // survives a reload.
@@ -136,7 +136,7 @@ test.describe('Issue attachments', () => {
       .getByTestId('issue-row')
       .filter({ hasText: 'Has a script' })
       .click()
-    await expect(page).toHaveURL(/\/issues\/[^/]+\/\d+$/)
+    await expect(page).toHaveURL(/\/issues\/[^/]+\/[0-9a-f-]{36}$/)
 
     await page.getByTestId('issue-attachment-input').setInputFiles({
       name: 'run.sh',
@@ -172,7 +172,7 @@ test.describe('Issue attachments', () => {
       .getByTestId('issue-row')
       .filter({ hasText: 'No svg here' })
       .click()
-    await expect(page).toHaveURL(/\/issues\/[^/]+\/\d+$/)
+    await expect(page).toHaveURL(/\/issues\/[^/]+\/[0-9a-f-]{36}$/)
 
     await page.getByTestId('issue-attachment-input').setInputFiles({
       name: 'logo.svg',
