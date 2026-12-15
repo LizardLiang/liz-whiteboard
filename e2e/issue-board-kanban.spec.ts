@@ -85,7 +85,7 @@ test.describe('Issue board kanban view', () => {
     await expect(page.getByTestId('issue-kanban-column').first()).toBeVisible()
     await expect(card(page, 'Persist me')).toBeVisible()
 
-    // Another board is unaffected and the toggle goes back to the list.
+    // The toggle goes back to the list and that choice persists too.
     await page.getByRole('radio', { name: 'List view' }).click()
     await expect(page.getByTestId('issue-state-section').first()).toBeVisible()
     await page.reload()

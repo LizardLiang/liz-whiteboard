@@ -230,7 +230,7 @@ describe('view memory', () => {
     localStorage.setItem('issue-board.view.b1', 'kanban?')
     expect(loadView('b1')).toBe('list')
   })
-  it('keeps every state as a column in position order, empty ones included, once filtered', () => {
+  it('groups issues into one column per state, empty ones included', () => {
     const issues = [issue('a', done)]
     const groups = groupIssuesByState(issues, [done, todo])
     expect(groups.map((g) => g.items.length)).toEqual(
