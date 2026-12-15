@@ -300,6 +300,15 @@ export const IDS = {
   issueWideState: 'c1550000-0000-4000-8000-000000000002',
   issueWideFirst: 'c1550000-0000-4000-8000-000000000003',
   issueWideLast: 'c1550000-0000-4000-8000-000000000004',
+
+  // Issue board in a dedicated project that holds a VIEWER member
+  // (issue-tracker.spec.ts, seeded by e2e/seed-issue-viewer.ts). A separate
+  // project for the reason `viewerProject` above gives: a second member on the
+  // shared "E2E Project" changes its Share panel layout.
+  issueViewerProject: 'c1550000-0000-4000-8000-000000000010',
+  issueViewerBoard: 'c1550000-0000-4000-8000-000000000011',
+  issueViewerState: 'c1550000-0000-4000-8000-000000000012',
+  issueViewerIssue: 'c1550000-0000-4000-8000-000000000013',
 }
 
 export const STORAGE_STATE = 'e2e/.auth/state.json'

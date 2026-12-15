@@ -26,7 +26,14 @@ export default defineConfig({
   // config reuses whatever dev server is already running, which would not
   // have it. It runs under playwright.cimd.config.ts
   // (`bun run test:e2e:cimd`) instead.
-  testIgnore: ['**/coedit-table-create.spec.ts', '**/mcp-cimd-open.spec.ts'],
+  // issue-realtime-prod.spec.ts asserts the live Socket.IO push, which only
+  // exists on the production build; it runs under playwright.prod.config.ts
+  // (`bun run test:e2e:prod`).
+  testIgnore: [
+    '**/coedit-table-create.spec.ts',
+    '**/mcp-cimd-open.spec.ts',
+    '**/issue-realtime-prod.spec.ts',
+  ],
   globalSetup: './e2e/global-setup.ts',
   timeout: 60_000,
   expect: { timeout: 10_000 },

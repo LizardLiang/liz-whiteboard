@@ -27,7 +27,11 @@ import { useIssueCode } from './issue-code-context'
 import type { ReactNode } from 'react'
 import type { IssueRecord } from '@/data/models'
 import type { IssueGroup } from '@/lib/issue-board/list-model'
-import { isOverdue, stateDropId } from '@/lib/issue-board/list-model'
+import {
+  isOverdue,
+  isoPlusDays,
+  stateDropId,
+} from '@/lib/issue-board/list-model'
 import { useToday } from '@/hooks/use-today'
 import { Checkbox } from '@/components/ui/checkbox'
 import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
@@ -67,7 +71,7 @@ function IssueRow(props: RowProps) {
     disabled: !canEdit,
   })
   const overdue = isOverdue(issue, today)
-  const dateIso = issue.dueDate ?? issue.createdAt.toISOString().slice(0, 10)
+  const dateIso = issue.dueDate ?? isoPlusDays(0, issue.createdAt)
 
   return (
     <li ref={setNodeRef} data-issue-row={issue.id} data-testid="issue-row">
@@ -86,14 +90,16 @@ function IssueRow(props: RowProps) {
               dragging && 'opacity-40',
             )}
           >
-            <Checkbox
-              checked={selected}
-              onClick={(e) => {
-                e.stopPropagation()
-                onToggleSelect(issue.id, e.shiftKey)
-              }}
-              aria-label={`Select ${issue.title}`}
-            />
+            {canEdit && (
+              <Checkbox
+                checked={selected}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onToggleSelect(issue.id, e.shiftKey)
+                }}
+                aria-label={`Select ${issue.title}`}
+              />
+            )}
             {/* The row body doubles as the drag grip; the checkbox sits outside it. */}
             <button
               type="button"
