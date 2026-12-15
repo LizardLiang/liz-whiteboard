@@ -112,7 +112,16 @@ export async function storeIssueAttachment(input: {
           )
           .get(input.boardId, sha256, input.createdById)
   ) as Row | undefined
-  if (existing) return mapAttachment(existing)
+  if (existing) {
+    // A re-upload restarts the staged expiry clock, so a row the user is still
+    // composing with is not swept.
+    if (input.issueId === null) {
+      db.prepare(
+        'UPDATE "IssueAttachment" SET "createdAt" = ? WHERE "id" = ?',
+      ).run(nowMs(), existing.id as string)
+    }
+    return mapAttachment(existing)
+  }
 
   // Blob first, row second, with no await between: an orphan scan running in
   // this process cannot see the blob without its row.
@@ -162,18 +171,20 @@ export async function deleteIssueAttachment(
 /**
  * Attach the staged uploads of `creatorId` whose URL is still in `notes` to a
  * new issue. Synchronous and transaction-free: createIssue calls it inside its
- * own transaction. Returns the number claimed.
+ * own transaction. A staged row whose bytes an attached row of the issue already
+ * holds is not claimed; its URL in the notes is rewritten to the attached row's,
+ * so no embed points at a row the sweep will delete. Returns the notes to store.
  */
 export function claimStagedAttachmentsSync(
   boardId: string,
   issueId: string,
   notes: string,
   creatorId: string | null,
-): number {
-  if (creatorId === null || notes.length === 0) return 0
+): string {
+  if (creatorId === null || notes.length === 0) return notes
   const ids = new Set<string>()
   for (const match of notes.matchAll(URL_ID)) ids.add(match[1].toLowerCase())
-  let claimed = 0
+  let rewritten = notes
   for (const id of ids) {
     const row = db
       .prepare(
@@ -184,17 +195,19 @@ export function claimStagedAttachmentsSync(
     if (!row) continue
     const dup = db
       .prepare(
-        'SELECT 1 AS x FROM "IssueAttachment" WHERE "issueId" = ? AND "sha256" = ?',
+        'SELECT "id" FROM "IssueAttachment" WHERE "issueId" = ? AND "sha256" = ?',
       )
-      .get(issueId, row.sha256)
-    if (dup) continue
+      .get(issueId, row.sha256) as { id: string } | undefined
+    if (dup) {
+      rewritten = rewritten.split(id).join(dup.id)
+      continue
+    }
     db.prepare('UPDATE "IssueAttachment" SET "issueId" = ? WHERE "id" = ?').run(
       issueId,
       id,
     )
-    claimed++
   }
-  return claimed
+  return rewritten
 }
 
 export interface SweepResult {

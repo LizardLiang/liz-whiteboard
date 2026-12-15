@@ -294,7 +294,14 @@ export async function createIssue(
       revision: 0,
     })
     if (v.labelIds) replaceLabels(id, v.labelIds)
-    claimStagedAttachmentsSync(v.boardId, id, v.notes ?? '', createdById)
+    const notes = v.notes ?? ''
+    const claimedNotes = claimStagedAttachmentsSync(
+      v.boardId,
+      id,
+      notes,
+      createdById,
+    )
+    if (claimedNotes !== notes) update('Issue', id, { notes: claimedNotes })
     return getIssueSync(id)!
   })
 }

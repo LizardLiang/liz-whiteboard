@@ -263,7 +263,7 @@ export async function handleDownloadRequest(
         record.fileName,
       ),
       'Content-Length': String(bytes.byteLength),
-      'Cache-Control': 'private, max-age=300',
+      'Cache-Control': 'private, no-cache',
       Vary: 'Cookie',
     },
   })

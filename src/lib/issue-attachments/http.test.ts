@@ -18,7 +18,7 @@ import { stopAttachmentSweepForTests } from './sweep'
 import { createUserSession } from '@/lib/auth/session'
 import { upsertProjectMember } from '@/data/permission'
 import { createIssueBoard } from '@/data/issue-board'
-import { createIssue } from '@/data/issue'
+import { createIssue, findIssueById } from '@/data/issue'
 import {
   STAGED_TTL_MS,
   claimStagedAttachmentsSync,
@@ -591,9 +591,88 @@ describe('Paste into a new issue', () => {
     )
     expect(
       claimStagedAttachmentsSync(w.board.id, issue.id, staged.url, null),
-    ).toBe(0)
+    ).toBe(staged.url)
     expect(
       claimStagedAttachmentsSync(w.board.id, issue.id, '', w.editor.id),
-    ).toBe(0)
+    ).toBe('')
+  })
+
+  it('rewrites a duplicate embed to the attached row and refreshes a re-staged upload', async () => {
+    const w = await world()
+    const a = await stage(w)
+    // Same bytes under a second staged row (e.g. another user's), same board.
+    const other = makeUser()
+    await upsertProjectMember({
+      projectId: w.project.id,
+      userId: other.id,
+      role: 'EDITOR',
+    })
+    const { token } = await createUserSession(other.id, false)
+    const b = (await (
+      await handleUploadRequest(
+        upload({
+          cookie: `session_token=${token}`,
+          boardId: w.board.id,
+          name: 'pasted.png',
+          type: 'image/png',
+          bytes: PNG,
+        }),
+      )
+    ).json()) as { id: string; url: string }
+    expect(b.id).not.toBe(a.id)
+    db.prepare(
+      'UPDATE "IssueAttachment" SET "createdById" = ? WHERE "id" = ?',
+    ).run(w.editor.id, b.id)
+    const issue = await createIssue(
+      { boardId: w.board.id, title: 'dup', notes: `${a.url}\n${b.url}` },
+      w.editor.id,
+    )
+    const stored = (await findIssueById(issue.id))!
+    expect(stored.notes).toBe(`${a.url}\n${a.url}`)
+    expect(await listIssueAttachments(issue.id)).toHaveLength(1)
+
+    // Re-uploading restarts the expiry clock of a staged row.
+    const c = await stage(w)
+    db.prepare(
+      'UPDATE "IssueAttachment" SET "createdAt" = ? WHERE "id" = ?',
+    ).run(1, b.id)
+    const again = (await (
+      await handleUploadRequest(
+        upload({
+          cookie: `session_token=${token}`,
+          boardId: w.board.id,
+          name: 'pasted.png',
+          type: 'image/png',
+          bytes: Uint8Array.from([...PNG, 1]),
+        }),
+      )
+    ).json()) as { id: string }
+    expect(c.id).toBeTruthy()
+    const restaged = (await (
+      await handleUploadRequest(
+        upload({
+          cookie: `session_token=${token}`,
+          boardId: w.board.id,
+          name: 'pasted.png',
+          type: 'image/png',
+          bytes: Uint8Array.from([...PNG, 1]),
+        }),
+      )
+    ).json()) as { id: string }
+    expect(restaged.id).toBe(again.id)
+    db.prepare(
+      'UPDATE "IssueAttachment" SET "createdAt" = ? WHERE "id" = ?',
+    ).run(1, again.id)
+    await handleUploadRequest(
+      upload({
+        cookie: `session_token=${token}`,
+        boardId: w.board.id,
+        name: 'pasted.png',
+        type: 'image/png',
+        bytes: Uint8Array.from([...PNG, 1]),
+      }),
+    )
+    sweepIssueAttachments()
+    expect(await findIssueAttachmentById(again.id)).not.toBeNull()
   })
 })
