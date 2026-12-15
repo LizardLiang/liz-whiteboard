@@ -1365,6 +1365,140 @@ export const updateCanvasBoardSchema = z.object({
   folderId: z.string().uuid().nullable().optional(),
 })
 
+// ============================================================================
+// Issue tracker
+// ============================================================================
+
+/** The nine swatches a state or label may use (LizMeter's TODO_COLORS). */
+export const ISSUE_COLORS = [
+  '#7aa2f7',
+  '#bb9af7',
+  '#7dcfff',
+  '#9ece6a',
+  '#f7768e',
+  '#ff9e64',
+  '#e0af68',
+  '#c678dd',
+  '#565f89',
+] as const
+
+export const issueColorSchema = z.enum(ISSUE_COLORS)
+
+export const createIssueBoardSchema = z.object({
+  name: z.string().trim().min(1).max(255),
+  projectId: z.string().uuid(),
+  folderId: z.string().uuid().nullable().optional(),
+})
+
+export const updateIssueBoardSchema = z.object({
+  name: z.string().trim().min(1).max(255).optional(),
+  folderId: z.string().uuid().nullable().optional(),
+})
+
+export const issueStateLabelSchema = z.string().trim().min(1).max(32)
+export const issueLabelNameSchema = z.string().trim().min(1).max(40)
+
+export const createIssueStateSchema = z.object({
+  boardId: z.string().uuid(),
+  label: issueStateLabelSchema,
+  color: issueColorSchema.optional(),
+})
+
+export const updateIssueStateSchema = z.object({
+  label: issueStateLabelSchema.optional(),
+  color: issueColorSchema.optional(),
+  isDefault: z.literal(true).optional(),
+  isCompleted: z.literal(true).optional(),
+})
+
+export const createIssueLabelSchema = z.object({
+  boardId: z.string().uuid(),
+  name: issueLabelNameSchema,
+  color: issueColorSchema.optional(),
+})
+
+export const updateIssueLabelSchema = z.object({
+  name: issueLabelNameSchema.optional(),
+  color: issueColorSchema.optional(),
+})
+
+const issueDateSchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD')
+  .refine((s) => {
+    const d = new Date(`${s}T00:00:00Z`)
+    return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(s)
+  }, 'Not a real calendar date')
+
+export const issuePrioritySchema = z.number().int().min(0).max(4)
+
+export const issueSourceSchema = z.enum(['user', 'ai'])
+
+const issueFields = {
+  title: z.string().trim().min(1).max(500),
+  notes: z.string().max(32000),
+  stateId: z.string().uuid(),
+  priority: issuePrioritySchema,
+  milestone: z.string().trim().max(120).nullable(),
+  startDate: issueDateSchema.nullable(),
+  dueDate: issueDateSchema.nullable(),
+  parentId: z.string().uuid().nullable(),
+  labelIds: z.array(z.string().uuid()).max(100),
+}
+
+const dueNotBeforeStart = (v: {
+  startDate?: string | null
+  dueDate?: string | null
+}) => !v.startDate || !v.dueDate || v.dueDate >= v.startDate
+
+export const createIssueSchema = z
+  .object({
+    boardId: z.string().uuid(),
+    title: issueFields.title,
+    notes: issueFields.notes.optional(),
+    stateId: issueFields.stateId.optional(),
+    priority: issueFields.priority.optional(),
+    milestone: issueFields.milestone.optional(),
+    startDate: issueFields.startDate.optional(),
+    dueDate: issueFields.dueDate.optional(),
+    parentId: issueFields.parentId.optional(),
+    labelIds: issueFields.labelIds.optional(),
+    source: issueSourceSchema.optional(),
+    sourceLabel: z.string().trim().max(80).nullable().optional(),
+  })
+  .refine(dueNotBeforeStart, {
+    message: 'Due date cannot be before the start date',
+    path: ['dueDate'],
+  })
+
+export const updateIssueSchema = z
+  .object({
+    title: issueFields.title.optional(),
+    notes: issueFields.notes.optional(),
+    stateId: issueFields.stateId.optional(),
+    priority: issueFields.priority.optional(),
+    milestone: issueFields.milestone.optional(),
+    startDate: issueFields.startDate.optional(),
+    dueDate: issueFields.dueDate.optional(),
+    parentId: issueFields.parentId.optional(),
+    labelIds: issueFields.labelIds.optional(),
+    /** When set, the write is refused unless it still matches the stored revision. */
+    expectedRevision: z.number().int().min(0).optional(),
+  })
+  .refine(dueNotBeforeStart, {
+    message: 'Due date cannot be before the start date',
+    path: ['dueDate'],
+  })
+
+export type CreateIssueBoard = z.input<typeof createIssueBoardSchema>
+export type UpdateIssueBoard = z.infer<typeof updateIssueBoardSchema>
+export type CreateIssueState = z.input<typeof createIssueStateSchema>
+export type UpdateIssueState = z.infer<typeof updateIssueStateSchema>
+export type CreateIssueLabel = z.input<typeof createIssueLabelSchema>
+export type UpdateIssueLabel = z.infer<typeof updateIssueLabelSchema>
+export type CreateIssue = z.input<typeof createIssueSchema>
+export type UpdateIssue = z.infer<typeof updateIssueSchema>
+
 export type CanvasElementKind = z.infer<typeof canvasElementKindSchema>
 export type CanvasElementStyle = z.infer<typeof canvasElementStyleSchema>
 export type CanvasElementProps = z.infer<typeof canvasElementPropsSchema>

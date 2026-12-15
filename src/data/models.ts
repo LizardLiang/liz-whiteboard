@@ -408,6 +408,66 @@ export interface CanvasBoard {
   updatedAt: Date
 }
 
+/** An issue board: the third board kind, beside Whiteboard and CanvasBoard. */
+export interface IssueBoard {
+  id: string
+  name: string
+  projectId: string
+  folderId: string | null
+  nextNumber: number
+  createdAt: Date
+  updatedAt: Date
+}
+
+export interface IssueStateRecord {
+  id: string
+  boardId: string
+  label: string
+  color: string
+  position: number
+  isDefault: boolean
+  isCompleted: boolean
+  createdAt: Date
+}
+
+export interface IssueLabelRecord {
+  id: string
+  boardId: string
+  name: string
+  color: string
+  createdAt: Date
+}
+
+export type IssueSource = 'user' | 'ai'
+
+/** An issue row with its state, labels and sub-issue counts joined in. */
+export interface IssueRecord {
+  id: string
+  boardId: string
+  number: number
+  title: string
+  notes: string
+  state: IssueStateRecord
+  priority: number
+  milestone: string | null
+  startDate: string | null
+  dueDate: string | null
+  source: IssueSource
+  sourceLabel: string | null
+  parentId: string | null
+  parentNumber: number | null
+  parentTitle: string | null
+  childCount: number
+  completedChildCount: number
+  labels: Array<IssueLabelRecord>
+  createdById: string | null
+  createdByName: string | null
+  createdAt: Date
+  updatedAt: Date
+  completedAt: Date | null
+  revision: number
+}
+
 /**
  * A stored canvas element — the ROW, not the engine value.
  *

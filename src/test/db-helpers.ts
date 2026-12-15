@@ -9,6 +9,12 @@
 import { db, genId, nowMs, toDbBool } from '@/db'
 
 const ALL_TABLES = [
+  'IssueAttachment',
+  'IssueLabelLink',
+  'Issue',
+  'IssueLabel',
+  'IssueState',
+  'IssueBoard',
   'CanvasBoardShareLink',
   'CanvasElement',
   'CanvasBoard',

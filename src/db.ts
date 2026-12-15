@@ -26,6 +26,9 @@ import type {
   Connector,
   DiagramTable,
   Folder,
+  IssueBoard,
+  IssueLabelRecord,
+  IssueStateRecord,
   JsonValue,
   PersistedSnapshotPayload,
   Project,
@@ -726,6 +729,46 @@ export function mapCanvasBoard(r: Row): CanvasBoard | null {
     folderId: (r.folderId as string | null) ?? null,
     createdAt: fromDbDate(r.createdAt),
     updatedAt: fromDbDate(r.updatedAt),
+  }
+}
+
+// ── Issue tracker mappers ────────────────────────────────────────────────────
+
+export function mapIssueBoard(r: Row): IssueBoard | null {
+  if (!r) return null
+  return {
+    id: r.id as string,
+    name: r.name as string,
+    projectId: r.projectId as string,
+    folderId: (r.folderId as string | null) ?? null,
+    nextNumber: Number(r.nextNumber),
+    createdAt: fromDbDate(r.createdAt),
+    updatedAt: fromDbDate(r.updatedAt),
+  }
+}
+
+export function mapIssueState(r: Row): IssueStateRecord | null {
+  if (!r) return null
+  return {
+    id: r.id as string,
+    boardId: r.boardId as string,
+    label: r.label as string,
+    color: r.color as string,
+    position: Number(r.position),
+    isDefault: fromDbBool(r.isDefault),
+    isCompleted: fromDbBool(r.isCompleted),
+    createdAt: fromDbDate(r.createdAt),
+  }
+}
+
+export function mapIssueLabel(r: Row): IssueLabelRecord | null {
+  if (!r) return null
+  return {
+    id: r.id as string,
+    boardId: r.boardId as string,
+    name: r.name as string,
+    color: r.color as string,
+    createdAt: fromDbDate(r.createdAt),
   }
 }
 

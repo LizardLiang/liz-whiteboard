@@ -121,3 +121,58 @@ export async function getCanvasBoardProjectId(
     .get(boardId)
   return (row?.projectId as string | undefined) ?? null
 }
+
+/** Resolve projectId for an issue board. Null when the board does not exist. */
+export async function getIssueBoardProjectId(
+  boardId: string,
+): Promise<string | null> {
+  const row = db
+    .prepare('SELECT "projectId" FROM "IssueBoard" WHERE "id" = ?')
+    .get(boardId)
+  return (row?.projectId as string | undefined) ?? null
+}
+
+/** Resolve projectId for an issue (via its board). Null when it does not exist. */
+export async function getIssueProjectId(
+  issueId: string,
+): Promise<string | null> {
+  const row = db
+    .prepare(
+      `SELECT b."projectId" AS "projectId"
+       FROM "Issue" i
+       INNER JOIN "IssueBoard" b ON b."id" = i."boardId"
+       WHERE i."id" = ?`,
+    )
+    .get(issueId)
+  return (row?.projectId as string | undefined) ?? null
+}
+
+/** Resolve projectId for an issue state (via its board). */
+export async function getIssueStateProjectId(
+  stateId: string,
+): Promise<string | null> {
+  const row = db
+    .prepare(
+      `SELECT b."projectId" AS "projectId"
+       FROM "IssueState" s
+       INNER JOIN "IssueBoard" b ON b."id" = s."boardId"
+       WHERE s."id" = ?`,
+    )
+    .get(stateId)
+  return (row?.projectId as string | undefined) ?? null
+}
+
+/** Resolve projectId for an issue label (via its board). */
+export async function getIssueLabelProjectId(
+  labelId: string,
+): Promise<string | null> {
+  const row = db
+    .prepare(
+      `SELECT b."projectId" AS "projectId"
+       FROM "IssueLabel" l
+       INNER JOIN "IssueBoard" b ON b."id" = l."boardId"
+       WHERE l."id" = ?`,
+    )
+    .get(labelId)
+  return (row?.projectId as string | undefined) ?? null
+}

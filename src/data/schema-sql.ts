@@ -476,4 +476,125 @@ CREATE TABLE IF NOT EXISTS "CanvasBoardShareLink" (
 CREATE UNIQUE INDEX IF NOT EXISTS "CanvasBoardShareLink_tokenHash_key" ON "CanvasBoardShareLink"("tokenHash");
 CREATE INDEX IF NOT EXISTS "CanvasBoardShareLink_canvasBoardId_idx" ON "CanvasBoardShareLink"("canvasBoardId");
 CREATE INDEX IF NOT EXISTS "CanvasBoardShareLink_expiresAt_idx" ON "CanvasBoardShareLink"("expiresAt");
+
+-- ── Issue tracker ───────────────────────────────────────────────────────────
+-- An issue board is a third board kind beside Whiteboard and CanvasBoard.
+-- States, labels, milestones and #N numbers all belong to one board.
+-- "nextNumber" is read and bumped inside the same transaction that inserts an
+-- Issue, so two concurrent creates can never be handed the same number.
+CREATE TABLE IF NOT EXISTS "IssueBoard" (
+    "id"         TEXT NOT NULL PRIMARY KEY,
+    "name"       TEXT NOT NULL,
+    "projectId"  TEXT NOT NULL,
+    "folderId"   TEXT,
+    "nextNumber" INTEGER NOT NULL DEFAULT 1,
+    "createdAt"  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt"  DATETIME NOT NULL,
+    CONSTRAINT "IssueBoard_projectId_fkey" FOREIGN KEY ("projectId")
+        REFERENCES "Project" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT "IssueBoard_folderId_fkey" FOREIGN KEY ("folderId")
+        REFERENCES "Folder" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+);
+CREATE INDEX IF NOT EXISTS "IssueBoard_projectId_idx" ON "IssueBoard"("projectId");
+CREATE INDEX IF NOT EXISTS "IssueBoard_folderId_idx"  ON "IssueBoard"("folderId");
+CREATE INDEX IF NOT EXISTS "IssueBoard_updatedAt_idx" ON "IssueBoard"("updatedAt");
+
+CREATE TABLE IF NOT EXISTS "IssueState" (
+    "id"          TEXT NOT NULL PRIMARY KEY,
+    "boardId"     TEXT NOT NULL,
+    "label"       TEXT NOT NULL,
+    "color"       TEXT NOT NULL,
+    "position"    INTEGER NOT NULL DEFAULT 0,
+    "isDefault"   INTEGER NOT NULL DEFAULT 0,
+    "isCompleted" INTEGER NOT NULL DEFAULT 0,
+    "createdAt"   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "IssueState_boardId_fkey" FOREIGN KEY ("boardId")
+        REFERENCES "IssueBoard" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "IssueState_boardId_label_key" ON "IssueState"("boardId", "label" COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS "IssueState_boardId_position_idx" ON "IssueState"("boardId", "position");
+
+CREATE TABLE IF NOT EXISTS "IssueLabel" (
+    "id"        TEXT NOT NULL PRIMARY KEY,
+    "boardId"   TEXT NOT NULL,
+    "name"      TEXT NOT NULL,
+    "color"     TEXT NOT NULL,
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "IssueLabel_boardId_fkey" FOREIGN KEY ("boardId")
+        REFERENCES "IssueBoard" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "IssueLabel_boardId_name_key" ON "IssueLabel"("boardId", "name" COLLATE NOCASE);
+
+-- "stateId" is NO ACTION (checked at statement end, so deleting a whole board
+-- may cascade to states and issues together): a state with issues cannot be
+-- deleted on its own without the data layer reassigning them first. "parentId" is SET NULL: deleting a parent
+-- lifts its sub-issues to the top level. "revision" is a monotonic write
+-- counter used for stale-write detection.
+CREATE TABLE IF NOT EXISTS "Issue" (
+    "id"          TEXT NOT NULL PRIMARY KEY,
+    "boardId"     TEXT NOT NULL,
+    "number"      INTEGER NOT NULL,
+    "title"       TEXT NOT NULL,
+    "notes"       TEXT NOT NULL DEFAULT '',
+    "stateId"     TEXT NOT NULL,
+    "priority"    INTEGER NOT NULL DEFAULT 0,
+    "milestone"   TEXT,
+    "startDate"   TEXT,
+    "dueDate"     TEXT,
+    "source"      TEXT NOT NULL DEFAULT 'user',
+    "sourceLabel" TEXT,
+    "parentId"    TEXT,
+    "createdById" TEXT,
+    "createdAt"   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt"   DATETIME NOT NULL,
+    "completedAt" DATETIME,
+    "revision"    INTEGER NOT NULL DEFAULT 0,
+    CONSTRAINT "Issue_boardId_fkey" FOREIGN KEY ("boardId")
+        REFERENCES "IssueBoard" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT "Issue_stateId_fkey" FOREIGN KEY ("stateId")
+        REFERENCES "IssueState" ("id") ON DELETE NO ACTION ON UPDATE CASCADE,
+    CONSTRAINT "Issue_parentId_fkey" FOREIGN KEY ("parentId")
+        REFERENCES "Issue" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+    CONSTRAINT "Issue_createdById_fkey" FOREIGN KEY ("createdById")
+        REFERENCES "User" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "Issue_boardId_number_key" ON "Issue"("boardId", "number");
+CREATE INDEX IF NOT EXISTS "Issue_boardId_stateId_idx" ON "Issue"("boardId", "stateId");
+CREATE INDEX IF NOT EXISTS "Issue_parentId_idx" ON "Issue"("parentId");
+
+CREATE TABLE IF NOT EXISTS "IssueLabelLink" (
+    "issueId" TEXT NOT NULL,
+    "labelId" TEXT NOT NULL,
+    PRIMARY KEY ("issueId", "labelId"),
+    CONSTRAINT "IssueLabelLink_issueId_fkey" FOREIGN KEY ("issueId")
+        REFERENCES "Issue" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT "IssueLabelLink_labelId_fkey" FOREIGN KEY ("labelId")
+        REFERENCES "IssueLabel" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+);
+CREATE INDEX IF NOT EXISTS "IssueLabelLink_labelId_idx" ON "IssueLabelLink"("labelId");
+
+-- Attachment metadata. The bytes live outside the database as inert files
+-- named by sha256 (see the attachments phase). "issueId" NULL = staged upload
+-- waiting to be claimed by an issue that does not exist yet.
+CREATE TABLE IF NOT EXISTS "IssueAttachment" (
+    "id"          TEXT NOT NULL PRIMARY KEY,
+    "boardId"     TEXT NOT NULL,
+    "issueId"     TEXT,
+    "sha256"      TEXT NOT NULL,
+    "fileName"    TEXT NOT NULL,
+    "mimeType"    TEXT NOT NULL,
+    "sizeBytes"   INTEGER NOT NULL,
+    "kind"        TEXT NOT NULL,
+    "createdById" TEXT,
+    "createdAt"   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "IssueAttachment_boardId_fkey" FOREIGN KEY ("boardId")
+        REFERENCES "IssueBoard" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT "IssueAttachment_issueId_fkey" FOREIGN KEY ("issueId")
+        REFERENCES "Issue" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT "IssueAttachment_createdById_fkey" FOREIGN KEY ("createdById")
+        REFERENCES "User" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "IssueAttachment_issueId_sha256_key" ON "IssueAttachment"("issueId", "sha256");
+CREATE INDEX IF NOT EXISTS "IssueAttachment_boardId_idx" ON "IssueAttachment"("boardId");
+CREATE INDEX IF NOT EXISTS "IssueAttachment_sha256_idx" ON "IssueAttachment"("sha256");
 `
