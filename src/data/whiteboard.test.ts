@@ -75,6 +75,20 @@ describe('whiteboard folder placement', () => {
     expect(folderOf(board.id)).toBeNull()
   })
 
+  it('refuses a project move that would leave the board in its old folder', async () => {
+    const user = makeUser()
+    const mine = makeProject({ ownerId: user.id })
+    const other = makeProject({ ownerId: user.id })
+    const folder = insertFolder(mine.id, 'Mine')
+    const board = makeWhiteboard({ projectId: mine.id })
+    await updateWhiteboard(board.id, { folderId: folder })
+
+    await expect(
+      updateWhiteboard(board.id, { projectId: other.id }),
+    ).rejects.toThrow('Folder not found')
+    expect(folderOf(board.id)).toBe(folder)
+  })
+
   it('moves a whiteboard into a folder of its own project', async () => {
     const user = makeUser()
     const mine = makeProject({ ownerId: user.id })
