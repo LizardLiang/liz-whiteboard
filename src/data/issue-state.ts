@@ -91,12 +91,12 @@ function assertLabelFree(
 /** Reset completedAt on issues whose state's completed flag changed. */
 function resyncCompletedAt(boardId: string, ts: number): void {
   db.prepare(
-    `UPDATE "Issue" SET "completedAt" = ?
+    `UPDATE "Issue" SET "completedAt" = ?, "revision" = "revision" + 1
      WHERE "boardId" = ? AND "completedAt" IS NULL
        AND "stateId" IN (SELECT "id" FROM "IssueState" WHERE "boardId" = ? AND "isCompleted" = 1)`,
   ).run(ts, boardId, boardId)
   db.prepare(
-    `UPDATE "Issue" SET "completedAt" = NULL
+    `UPDATE "Issue" SET "completedAt" = NULL, "revision" = "revision" + 1
      WHERE "boardId" = ? AND "completedAt" IS NOT NULL
        AND "stateId" IN (SELECT "id" FROM "IssueState" WHERE "boardId" = ? AND "isCompleted" = 0)`,
   ).run(boardId, boardId)

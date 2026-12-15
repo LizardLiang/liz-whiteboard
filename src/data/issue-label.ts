@@ -132,6 +132,10 @@ export async function deleteIssueLabel(
          SELECT "issueId", ? FROM "IssueLabelLink" WHERE "labelId" = ?`,
       ).run(reassignTo, id)
     }
+    db.prepare(
+      `UPDATE "Issue" SET "revision" = "revision" + 1, "updatedAt" = ?
+       WHERE "id" IN (SELECT "issueId" FROM "IssueLabelLink" WHERE "labelId" = ?)`,
+    ).run(nowMs(), id)
     db.prepare('DELETE FROM "IssueLabel" WHERE "id" = ?').run(id)
     return { affected }
   })

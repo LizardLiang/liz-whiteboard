@@ -3,8 +3,9 @@
 //
 // Rules kept here so every caller (server functions, the MCP route, tests)
 // gets them for free:
-//   - `number` is allocated from IssueBoard.nextNumber inside the insert
-//     transaction, so concurrent creates never collide;
+//   - `number` is allocated from IssueBoard.nextNumber in the same transaction as
+//     the insert, so a failed insert does not burn a number (the driver is
+//     synchronous, so calls in one process run one after another);
 //   - every id a write names (state, labels, parent) must belong to the
 //     same board as the issue;
 //   - a parent chain can never loop back on itself;

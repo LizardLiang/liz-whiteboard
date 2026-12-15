@@ -481,7 +481,8 @@ CREATE INDEX IF NOT EXISTS "CanvasBoardShareLink_expiresAt_idx" ON "CanvasBoardS
 -- An issue board is a third board kind beside Whiteboard and CanvasBoard.
 -- States, labels, milestones and #N numbers all belong to one board.
 -- "nextNumber" is read and bumped inside the same transaction that inserts an
--- Issue, so two concurrent creates can never be handed the same number.
+-- Issue, so a failed insert does not burn a number; UNIQUE(boardId, number)
+-- rejects any duplicate.
 CREATE TABLE IF NOT EXISTS "IssueBoard" (
     "id"         TEXT NOT NULL PRIMARY KEY,
     "name"       TEXT NOT NULL,

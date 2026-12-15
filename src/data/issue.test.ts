@@ -74,7 +74,7 @@ describe('issue board', () => {
 })
 
 describe('issue numbering', () => {
-  it('hands out distinct sequential numbers under concurrent creates', async () => {
+  it('hands out distinct sequential numbers across 25 back-to-back creates', async () => {
     const { user, board } = await setup()
     const made = await Promise.all(
       Array.from({ length: 25 }, (_, i) =>
