@@ -559,3 +559,102 @@ describe('not found, validation and rate limiting', () => {
     expect(ok.status).toBe(200)
   })
 })
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Folder placement: a folder of another project reads as a missing folder
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('folder placement across projects', () => {
+  async function foreignFolder(ownerId: string): Promise<string> {
+    const other = makeProject({ ownerId })
+    return (await createFolder({ projectId: other.id, name: 'Other' })).id
+  }
+
+  async function call(body: unknown, userId: string) {
+    const res = await handleMcpLifecycleRequest(
+      post(body, await mintCollabToken(userId)),
+    )
+    return { res, json: (await res.json()) as Record<string, unknown> }
+  }
+
+  it('refuses a folder create under a parent of another project with 400', async () => {
+    const { owner, project } = await setup()
+    const parentFolderId = await foreignFolder(owner.id)
+    const { res, json } = await call(
+      {
+        entity: 'folder',
+        op: 'create',
+        projectId: project.id,
+        name: 'Child',
+        parentFolderId,
+      },
+      owner.id,
+    )
+    expect(res.status).toBe(400)
+    expect(json).toMatchObject({
+      error: 'invalid_request',
+      message: 'Folder not found',
+    })
+    expect(countRows('Folder', 'projectId', project.id)).toBe(0)
+  })
+
+  it('refuses a whiteboard create in a folder of another project with 400', async () => {
+    const { owner, project } = await setup()
+    const folderId = await foreignFolder(owner.id)
+    const { res, json } = await call(
+      {
+        entity: 'whiteboard',
+        op: 'create',
+        projectId: project.id,
+        name: 'Schema',
+        folderId,
+      },
+      owner.id,
+    )
+    expect(res.status).toBe(400)
+    expect(json).toMatchObject({
+      error: 'invalid_request',
+      message: 'Folder not found',
+    })
+    expect(countRows('Whiteboard', 'projectId', project.id)).toBe(0)
+  })
+
+  it('refuses a whiteboard move into a folder of another project with 400', async () => {
+    const { owner, project } = await setup()
+    const folderId = await foreignFolder(owner.id)
+    const wb = makeWhiteboard({ projectId: project.id })
+    const { res } = await call(
+      { entity: 'whiteboard', op: 'update', whiteboardId: wb.id, folderId },
+      owner.id,
+    )
+    expect(res.status).toBe(400)
+    expect(countRows('Whiteboard', 'folderId', folderId)).toBe(0)
+  })
+
+  it('files a whiteboard and a child folder under same-project folders', async () => {
+    const { owner, project } = await setup()
+    const parent = await createFolder({ projectId: project.id, name: 'P' })
+    const child = await call(
+      {
+        entity: 'folder',
+        op: 'create',
+        projectId: project.id,
+        name: 'C',
+        parentFolderId: parent.id,
+      },
+      owner.id,
+    )
+    expect(child.res.status).toBe(200)
+    const created = await call(
+      {
+        entity: 'whiteboard',
+        op: 'create',
+        projectId: project.id,
+        name: 'S',
+        folderId: parent.id,
+      },
+      owner.id,
+    )
+    expect(created.res.status).toBe(200)
+  })
+})

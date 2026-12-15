@@ -2,6 +2,7 @@
 // Data access layer for Whiteboard entity
 
 import { createWhiteboardSchema, updateWhiteboardSchema } from './schema'
+import { FolderNotFoundError, assertFolderInProject } from './folder-placement'
 import type { CanvasState, CreateWhiteboard, UpdateWhiteboard } from './schema'
 import type { Column, DiagramTable, Relationship, Whiteboard } from './models'
 import {
@@ -37,6 +38,7 @@ export async function createWhiteboard(
   data: CreateWhiteboard,
 ): Promise<Whiteboard> {
   const validated = createWhiteboardSchema.parse(data)
+  assertFolderInProject(validated.folderId, validated.projectId)
 
   try {
     const id = genId()
@@ -171,6 +173,15 @@ export async function updateWhiteboard(
   const validated = updateWhiteboardSchema.parse(data)
 
   try {
+    const prior = mapWhiteboard(
+      db.prepare('SELECT * FROM "Whiteboard" WHERE "id" = ?').get(id),
+    )
+    if (!prior) throw new Error('Whiteboard not found')
+    assertFolderInProject(
+      validated.folderId,
+      validated.projectId ?? prior.projectId,
+    )
+
     const values: Record<string, unknown> = { updatedAt: nowMs() }
     if (validated.name !== undefined) values.name = validated.name
     if (validated.projectId !== undefined)
@@ -185,6 +196,7 @@ export async function updateWhiteboard(
       db.prepare('SELECT * FROM "Whiteboard" WHERE "id" = ?').get(id),
     )!
   } catch (error) {
+    if (error instanceof FolderNotFoundError) throw error
     throw new Error(
       `Failed to update whiteboard: ${error instanceof Error ? error.message : 'Unknown error'}`,
     )

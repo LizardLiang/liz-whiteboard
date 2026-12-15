@@ -351,6 +351,10 @@ export async function handleMcpLifecycleRequest(
   try {
     return await perform(body, userId)
   } catch (error) {
+    const { FolderNotFoundError } = await import('@/data/folder-placement')
+    if (error instanceof FolderNotFoundError) {
+      return jsonError('invalid_request', error.message, 400)
+    }
     // The data layer wraps driver errors in its own message; log it server-side
     // and return a generic failure so no SQL detail reaches the caller.
     console.error('[mcp-lifecycle] operation failed', error)

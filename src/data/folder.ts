@@ -2,6 +2,7 @@
 // Data access layer for Folder entity
 
 import { createFolderSchema, updateFolderSchema } from './schema'
+import { assertFolderInProject } from './folder-placement'
 import type { CreateFolder, UpdateFolder } from './schema'
 import type { Folder } from './models'
 import { db, genId, insert, mapFolder, nowMs, update } from '@/db'
@@ -15,6 +16,7 @@ import { db, genId, insert, mapFolder, nowMs, update } from '@/db'
 export async function createFolder(data: CreateFolder): Promise<Folder> {
   // Validate input with Zod schema
   const validated = createFolderSchema.parse(data)
+  assertFolderInProject(validated.parentFolderId, validated.projectId)
 
   try {
     const id = genId()
