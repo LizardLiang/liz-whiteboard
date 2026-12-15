@@ -1,0 +1,189 @@
+// e2e/issue-attachments.spec.ts
+// End-to-end coverage for issue attachments: an image pasted into the create
+// dialog before the issue exists is staged, shown inline and attached on create;
+// a file attached from the detail page is stored inert and downloads as an
+// attachment; SVG is refused. Auth comes from global-setup (storageState).
+//
+// Scenarios (spec-delta .claude/feature/2026-12-15-issue-tracking-board/spec-delta/issue-tracker.md):
+//   - "Paste into a new issue", "Uploaded file has no execute permission",
+//     "Active content is refused"
+import { expect, test } from '@playwright/test'
+import type { Page } from '@playwright/test'
+
+test.use({ viewport: { width: 1600, height: 1000 } })
+
+// A real 1x1 PNG.
+const PNG_B64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+
+async function createBoard(page: Page): Promise<void> {
+  await page.goto('/')
+  await page.getByRole('button', { name: /toggle e2e project tree/i }).click()
+  await page.getByRole('button', { name: 'New board' }).first().click({
+    force: true,
+  })
+  await page.getByRole('menuitem', { name: 'New Issue board' }).click()
+  const name = `E2E Attach ${Date.now()}`
+  await page.getByPlaceholder('My Issue Board').fill(name)
+  await page.getByRole('button', { name: 'Create', exact: true }).click()
+  await expect(page).toHaveURL(/\/issues\//)
+  await expect(page.getByRole('heading', { name })).toBeVisible()
+}
+
+/** Dispatches a paste of one file onto the notes editor, as a screenshot paste does. */
+async function pasteFile(
+  page: Page,
+  file: { name: string; type: string; base64: string },
+): Promise<void> {
+  await page.locator('.cm-content').first().click()
+  await page
+    .locator('.cm-content')
+    .first()
+    .evaluate((el, f) => {
+      const bytes = Uint8Array.from(atob(f.base64), (c) => c.charCodeAt(0))
+      const data = new DataTransfer()
+      data.items.add(new File([bytes], f.name, { type: f.type }))
+      el.dispatchEvent(
+        new ClipboardEvent('paste', {
+          clipboardData: data,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+    }, file)
+}
+
+test.describe('Issue attachments', () => {
+  test('Paste into a new issue: staged, shown inline, attached when the issue is created', async ({
+    page,
+  }) => {
+    await createBoard(page)
+    await page.getByRole('button', { name: /^New issue/ }).click()
+    await page.getByLabel('Title').fill('Has a pasted image')
+
+    const uploaded = page.waitForResponse(
+      (r) =>
+        r.request().method() === 'POST' &&
+        r.url().endsWith('/api/issue-attachments'),
+    )
+    await pasteFile(page, {
+      name: 'pasted.png',
+      type: 'image/png',
+      base64: PNG_B64,
+    })
+    const response = await uploaded
+    expect(response.status()).toBe(201)
+    const stored = (await response.json()) as { id: string; url: string }
+
+    // The placeholder is replaced by the embed and the image renders inline.
+    const editor = page.getByRole('dialog').locator('.cm-content')
+    await expect(editor).not.toContainText('uploading')
+    await expect(editor).toContainText('/api/issue-attachments/')
+    // The line under the caret shows raw markdown; move off it to see the image.
+    await page.keyboard.press('Enter')
+    const image = page
+      .getByRole('dialog')
+      .locator('img[src*="/api/issue-attachments/"]')
+    await expect(image).toBeVisible()
+    await expect
+      .poll(() => image.evaluate((el: HTMLImageElement) => el.naturalWidth))
+      .toBeGreaterThan(0)
+
+    await page.keyboard.press('Control+Enter')
+    await expect(page.getByRole('dialog')).toBeHidden()
+    await page
+      .getByTestId('issue-row')
+      .filter({ hasText: 'Has a pasted image' })
+      .click()
+    await expect(page).toHaveURL(/\/issues\/[^/]+\/\d+$/)
+
+    // Claimed on create: the strip on the detail page lists it, and it
+    // survives a reload.
+    const strip = page.getByTestId('issue-attachments')
+    await expect(strip.getByText('pasted.png')).toBeVisible()
+    await page.reload()
+    await expect(
+      page.getByTestId('issue-attachments').getByText('pasted.png'),
+    ).toBeVisible()
+    // The caret starts on the first line, which shows raw markdown; move it to
+    // the last (empty) line and the notes render the image.
+    await page.locator('.cm-content').click()
+    await page.keyboard.press('Control+End')
+    await expect(
+      page.locator('.cm-md-image img[src*="/api/issue-attachments/"]'),
+    ).toBeVisible()
+
+    // Served through the checked route with the hardening headers.
+    const got = await page.request.get(stored.url)
+    expect(got.status()).toBe(200)
+    expect(got.headers()['x-content-type-options']).toBe('nosniff')
+    expect(got.headers()['content-security-policy']).toBe(
+      "sandbox; default-src 'none'",
+    )
+    expect(got.headers()['cross-origin-resource-policy']).toBe('same-origin')
+    expect(got.headers()['content-type']).toBe('image/png')
+  })
+
+  test('Uploaded file has no execute permission: a script attaches and downloads as attachment', async ({
+    page,
+  }) => {
+    await createBoard(page)
+    await page.getByRole('button', { name: /^New issue/ }).click()
+    await page.getByLabel('Title').fill('Has a script')
+    await page.keyboard.press('Control+Enter')
+    await expect(page.getByRole('dialog')).toBeHidden()
+    await page
+      .getByTestId('issue-row')
+      .filter({ hasText: 'Has a script' })
+      .click()
+    await expect(page).toHaveURL(/\/issues\/[^/]+\/\d+$/)
+
+    await page.getByTestId('issue-attachment-input').setInputFiles({
+      name: 'run.sh',
+      mimeType: 'text/x-shellscript',
+      buffer: Buffer.from('#!/bin/sh\necho hi\n'),
+    })
+    const link = page
+      .getByTestId('issue-attachments')
+      .getByRole('link', { name: 'run.sh' })
+    await expect(link).toBeVisible()
+
+    const href = await link.getAttribute('href')
+    const got = await page.request.get(href!)
+    expect(got.status()).toBe(200)
+    expect(got.headers()['content-type']).toBe('application/octet-stream')
+    expect(got.headers()['content-disposition']).toMatch(/^attachment;/)
+    expect(got.headers()['x-content-type-options']).toBe('nosniff')
+
+    // Remove it again.
+    await page.getByRole('button', { name: 'Remove run.sh' }).click()
+    await expect(link).toBeHidden()
+  })
+
+  test('Active content is refused: an SVG is rejected with a message and not listed', async ({
+    page,
+  }) => {
+    await createBoard(page)
+    await page.getByRole('button', { name: /^New issue/ }).click()
+    await page.getByLabel('Title').fill('No svg here')
+    await page.keyboard.press('Control+Enter')
+    await expect(page.getByRole('dialog')).toBeHidden()
+    await page
+      .getByTestId('issue-row')
+      .filter({ hasText: 'No svg here' })
+      .click()
+    await expect(page).toHaveURL(/\/issues\/[^/]+\/\d+$/)
+
+    await page.getByTestId('issue-attachment-input').setInputFiles({
+      name: 'logo.svg',
+      mimeType: 'image/svg+xml',
+      buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'),
+    })
+    await expect(
+      page.getByText(/SVG, HTML and XML files cannot be attached/),
+    ).toBeVisible()
+    await expect(
+      page.getByTestId('issue-attachments').getByText('logo.svg'),
+    ).toHaveCount(0)
+  })
+})

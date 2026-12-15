@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react'
 import { MarkdownEditor } from './editor/MarkdownEditor'
+import { IssueAttachmentStrip } from './IssueAttachmentStrip'
 import { IssueCreateDialog } from './IssueCreateDialog'
 import { IssueQuickMenu } from './IssueQuickMenu'
 import { agentPromptFor, writeClipboard } from './copy'
@@ -27,6 +28,7 @@ import type { IssueRecord } from '@/data/models'
 import { useIssueBoardActions } from '@/hooks/use-issue-board-actions'
 import { useAutosaveField } from '@/hooks/use-autosave-field'
 import { useToday } from '@/hooks/use-today'
+import { useIssueUpload } from '@/hooks/use-issue-upload'
 import { hasMinimumRole } from '@/lib/auth/permissions'
 import { formatIssueId } from '@/lib/issue-board/clipboard'
 import {
@@ -99,6 +101,8 @@ export function IssueDetailView({
   const boardId = board.id
   const canEdit = hasMinimumRole(data.viewerRole, 'EDITOR')
   const actions = useIssueBoardActions(boardId)
+  const uploadToIssue = useIssueUpload(boardId, issue.id)
+  const uploadStaged = useIssueUpload(boardId)
   const navigate = useNavigate()
   const today = useToday()
   const editorRef = useRef<MarkdownEditorHandle>(null)
@@ -412,6 +416,19 @@ export function IssueDetailView({
             disabled={!canEdit}
             ariaLabel="Notes"
             placeholder={canEdit ? 'Add notes in markdown...' : 'No notes'}
+            uploadFile={canEdit ? uploadToIssue : undefined}
+          />
+
+          <IssueAttachmentStrip
+            boardId={boardId}
+            issueId={issue.id}
+            canEdit={canEdit}
+            onInsert={(markdown) => {
+              const base = notesField.value
+              const separator =
+                base.length === 0 || base.endsWith('\n') ? '' : '\n'
+              notesField.change(`${base}${separator}${markdown}`)
+            }}
           />
 
           <section data-testid="issue-sub-issues" className="space-y-2">
@@ -639,6 +656,7 @@ export function IssueDetailView({
           labels={labels}
           milestones={milestones}
           parent={{ id: issue.id, number: issue.number, title: issue.title }}
+          uploadFile={canEdit ? uploadStaged : undefined}
           onCreate={(values) => actions.createIssue(values)}
           onClose={() => setCreatingSub(false)}
         />

@@ -21,6 +21,7 @@ import type { IssueBoardPageData } from '@/lib/issue-board/server-functions'
 import type { IssueRecord } from '@/data/models'
 import type { IssueTab } from '@/lib/issue-board/list-model'
 import { useIssueBoardActions } from '@/hooks/use-issue-board-actions'
+import { useIssueUpload } from '@/hooks/use-issue-upload'
 import { hasMinimumRole } from '@/lib/auth/permissions'
 import { formatIssueId } from '@/lib/issue-board/clipboard'
 import {
@@ -67,6 +68,7 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
   const boardId = board.id
   const canEdit = hasMinimumRole(data.viewerRole, 'EDITOR')
   const actions = useIssueBoardActions(boardId)
+  const uploadStaged = useIssueUpload(boardId)
   const navigate = useNavigate()
 
   const [tab, setTab] = useState<IssueTab>('all')
@@ -592,6 +594,7 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
           milestones={milestones}
           defaultStateId={creating.stateId}
           parent={creating.parent}
+          uploadFile={canEdit ? uploadStaged : undefined}
           onCreate={(values) => actions.createIssue(values)}
           onClose={() => setCreating(null)}
         />

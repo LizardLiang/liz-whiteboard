@@ -1,0 +1,117 @@
+// @vitest-environment node
+// src/lib/issue-attachments/storage.test.ts
+// The user's rule: an uploaded file must never be executable. On POSIX the
+// real file mode is checked. Windows has no execute bit to read back, so there
+// the test asserts the write was asked for mode 0o600 and the blob has no
+// extension.
+
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import * as nodeFs from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, extname, join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  BLOB_DIR_MODE,
+  BLOB_FILE_MODE,
+  attachmentsDir,
+  blobPath,
+  ensureAttachmentsDir,
+  listBlobs,
+  readBlob,
+  removeBlob,
+  sha256Hex,
+  writeBlob,
+} from './storage'
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof nodeFs>()
+  const mocked = {
+    ...actual,
+    writeFileSync: vi.fn(actual.writeFileSync),
+    mkdirSync: vi.fn(actual.mkdirSync),
+  }
+  return { ...mocked, default: mocked }
+})
+
+let root: string
+const originalDir = process.env.ISSUE_ATTACHMENTS_DIR
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'issue-att-'))
+  process.env.ISSUE_ATTACHMENTS_DIR = join(root, 'attachments')
+  vi.mocked(nodeFs.writeFileSync).mockClear()
+  vi.mocked(nodeFs.mkdirSync).mockClear()
+})
+
+afterEach(() => {
+  if (originalDir === undefined) delete process.env.ISSUE_ATTACHMENTS_DIR
+  else process.env.ISSUE_ATTACHMENTS_DIR = originalDir
+  rmSync(root, { recursive: true, force: true })
+})
+
+describe('Uploaded file has no execute permission (storage)', () => {
+  it('writes the blob with mode 0o600 under its bare sha256 name', () => {
+    const bytes = new TextEncoder().encode('#!/bin/sh\nrm -rf /\n')
+    const sha = writeBlob(bytes)
+
+    expect(sha).toBe(sha256Hex(bytes))
+    const path = blobPath(sha)
+    expect(basename(path)).toBe(sha)
+    expect(extname(path)).toBe('')
+
+    const writes = vi.mocked(nodeFs.writeFileSync).mock.calls
+    expect(writes).toHaveLength(1)
+    expect(writes[0][2]).toMatchObject({ mode: 0o600 })
+    expect(BLOB_FILE_MODE).toBe(0o600)
+    expect(BLOB_FILE_MODE & 0o111).toBe(0)
+
+    if (process.platform !== 'win32') {
+      expect(statSync(path).mode & 0o111).toBe(0)
+      expect(statSync(path).mode & 0o077).toBe(0)
+    }
+    expect(readBlob(sha)?.equals(Buffer.from(bytes))).toBe(true)
+  })
+
+  it('creates the directory with mode 0o700, outside the web root', () => {
+    ensureAttachmentsDir()
+    const calls = vi.mocked(nodeFs.mkdirSync).mock.calls
+    expect(calls[0][1]).toMatchObject({ recursive: true, mode: 0o700 })
+    expect(BLOB_DIR_MODE).toBe(0o700)
+    expect(attachmentsDir()).toBe(join(root, 'attachments'))
+    if (process.platform !== 'win32') {
+      expect(statSync(attachmentsDir()).mode & 0o077).toBe(0)
+    }
+  })
+
+  it('derives the directory from the database file, beside it', () => {
+    delete process.env.ISSUE_ATTACHMENTS_DIR
+    const prior = process.env.DATABASE_URL
+    process.env.DATABASE_URL = `file:${join(root, 'data', 'app.db')}`
+    try {
+      expect(attachmentsDir()).toBe(join(root, 'data', 'attachments'))
+    } finally {
+      process.env.DATABASE_URL = prior
+    }
+  })
+
+  it('stores identical bytes once and leaves no temp file behind', () => {
+    const bytes = new Uint8Array([1, 2, 3])
+    expect(writeBlob(bytes)).toBe(writeBlob(bytes))
+    expect(listBlobs()).toHaveLength(1)
+    expect(vi.mocked(nodeFs.writeFileSync).mock.calls).toHaveLength(1)
+  })
+
+  it('refuses a hash that is not 64 hex characters, so no path can be built', () => {
+    expect(() => blobPath('../../etc/passwd')).toThrow()
+    expect(() => blobPath('abc')).toThrow()
+    expect(readBlob('../x')).toBeNull()
+  })
+
+  it('removes a blob and ignores stray non-blob files when listing', () => {
+    const sha = writeBlob(new Uint8Array([9]))
+    writeFileSync(join(attachmentsDir(), 'notes.txt'), 'x')
+    expect(listBlobs().map((b) => b.sha256)).toEqual([sha])
+    removeBlob(sha)
+    expect(listBlobs()).toHaveLength(0)
+  })
+})

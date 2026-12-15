@@ -11,6 +11,7 @@ import { createServerFn } from '@tanstack/react-start'
 import { z } from 'zod'
 import type { EffectiveRole } from '@/data/permission'
 import type {
+  IssueAttachmentRecord,
   IssueBoard,
   IssueLabelRecord,
   IssueRecord,
@@ -20,6 +21,7 @@ import { requireAuth } from '@/lib/auth/middleware'
 import { requireServerFnRole } from '@/lib/auth/require-role'
 import { findEffectiveRole } from '@/data/permission'
 import {
+  getIssueAttachmentProjectId,
   getIssueBoardProjectId,
   getIssueLabelProjectId,
   getIssueProjectId,
@@ -42,6 +44,10 @@ import {
   moveIssuesToState,
   updateIssue,
 } from '@/data/issue'
+import {
+  deleteIssueAttachment,
+  listIssueAttachments,
+} from '@/data/issue-attachment'
 import {
   countIssuesInState,
   createIssueState,
@@ -422,5 +428,35 @@ export const deleteIssueLabelFn = createServerFn({ method: 'POST' })
       const projectId = await getIssueLabelProjectId(params.id)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
       return deleteIssueLabel(params.id, params.reassignTo)
+    }),
+  )
+
+/**
+ * Files attached to an issue (the strip on the detail page).
+ * @requires viewer
+ */
+export const listIssueAttachmentsFn = createServerFn({ method: 'GET' })
+  .inputValidator((issueId: unknown) => idSchema.parse(issueId))
+  .handler(
+    requireAuth(
+      async ({ user }, issueId): Promise<Array<IssueAttachmentRecord>> => {
+        const projectId = await getIssueProjectId(issueId)
+        await requireServerFnRole(user.id, projectId, 'VIEWER')
+        return listIssueAttachments(issueId)
+      },
+    ),
+  )
+
+/**
+ * Remove an attachment; its file goes too when no other row uses it.
+ * @requires editor
+ */
+export const deleteIssueAttachmentFn = createServerFn({ method: 'POST' })
+  .inputValidator((attachmentId: unknown) => idSchema.parse(attachmentId))
+  .handler(
+    requireAuth(async ({ user }, attachmentId) => {
+      const projectId = await getIssueAttachmentProjectId(attachmentId)
+      await requireServerFnRole(user.id, projectId, 'EDITOR')
+      return deleteIssueAttachment(attachmentId)
     }),
   )

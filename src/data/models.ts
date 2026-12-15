@@ -440,6 +440,21 @@ export interface IssueLabelRecord {
 
 export type IssueSource = 'user' | 'ai'
 
+/** Metadata of a stored file. The bytes live in the attachments directory, by sha256. */
+export interface IssueAttachmentRecord {
+  id: string
+  boardId: string
+  /** Null while the upload is staged (pasted before its issue exists). */
+  issueId: string | null
+  sha256: string
+  fileName: string
+  mimeType: string
+  sizeBytes: number
+  kind: 'image' | 'file'
+  createdById: string | null
+  createdAt: Date
+}
+
 /** An issue row with its state, labels and sub-issue counts joined in. */
 export interface IssueRecord {
   id: string

@@ -176,3 +176,18 @@ export async function getIssueLabelProjectId(
     .get(labelId)
   return (row?.projectId as string | undefined) ?? null
 }
+
+/** Resolve projectId for an issue attachment (via its board). */
+export async function getIssueAttachmentProjectId(
+  attachmentId: string,
+): Promise<string | null> {
+  const row = db
+    .prepare(
+      `SELECT b."projectId" AS "projectId"
+       FROM "IssueAttachment" a
+       INNER JOIN "IssueBoard" b ON b."id" = a."boardId"
+       WHERE a."id" = ?`,
+    )
+    .get(attachmentId)
+  return (row?.projectId as string | undefined) ?? null
+}

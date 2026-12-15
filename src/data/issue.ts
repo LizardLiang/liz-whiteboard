@@ -13,6 +13,7 @@
 //   - every update bumps `revision`; an update carrying `expectedRevision`
 //     is refused with IssueConflictError when the stored revision moved on.
 
+import { claimStagedAttachmentsSync } from './issue-attachment'
 import { createIssueSchema, updateIssueSchema } from './schema'
 import type { CreateIssue, UpdateIssue } from './schema'
 import type { IssueLabelRecord, IssueRecord, IssueSource } from './models'
@@ -293,6 +294,7 @@ export async function createIssue(
       revision: 0,
     })
     if (v.labelIds) replaceLabels(id, v.labelIds)
+    claimStagedAttachmentsSync(v.boardId, id, v.notes ?? '', createdById)
     return getIssueSync(id)!
   })
 }
