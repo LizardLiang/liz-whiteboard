@@ -8,9 +8,10 @@
 //     `validateCollabToken`, the verifier the socket handshake uses. The acting
 //     user is the JWT `sub`, never a body field.
 //   - Authorization: `requireServerFnRole(sub, projectId, role)`. Reads need
-//     VIEWER, writes EDITOR. Every op resolves the project it touches from the
-//     stored row, never from the body, and the role check runs before any
-//     lookup that could reveal whether a code or title exists.
+//     VIEWER, writes EDITOR. An op naming a board, issue, state or label takes
+//     its project from the stored row; board_list, board_create and a code
+//     lookup by projectId take it from the body, and the role check runs on
+//     that project before a code or title is looked up.
 //   - Rate limit: 600/60s per IP pre-auth, 120/60s per JWT subject post-auth.
 //   - Issues created here carry `source: 'ai'` and the caller's `sourceLabel`.
 //
@@ -24,7 +25,8 @@
 
 import { createFileRoute } from '@tanstack/react-router'
 import { z } from 'zod'
-import type { IssueBoard, IssueRecord } from '@/data/models'
+import type { IssueBoard, IssueLabelRecord, IssueRecord } from '@/data/models'
+import { emitBoardChanged } from '@/lib/issue-board/emit'
 import { issueCodeFormatter } from '@/lib/issue-board/issue-key'
 import { createFixedWindowRateLimiter, extractClientIp } from '@/lib/rate-limit'
 
@@ -297,8 +299,9 @@ export async function handleIssueBoardRequest(
         currentRevision: error.currentRevision,
       })
     }
-    // The data layer throws plain Errors with caller-safe text ("Key SIP is
-    // already used by board X"). A driver error is not safe to echo.
+    // The data layer throws plain Errors whose text is meant for the caller
+    // ("Key SIP is already used by board X"); any other non-driver Error is echoed
+    // the same way. A driver error is not safe to echo.
     if (error instanceof Error && !isDriverError(error)) {
       return jsonError('invalid_request', error.message, 400)
     }
@@ -500,9 +503,23 @@ async function resolveLabels(
       ids.push(hit.id)
       continue
     }
-    const created = await createIssueLabel({ boardId, name })
+    let created: IssueLabelRecord
+    try {
+      created = await createIssueLabel({ boardId, name })
+    } catch (error) {
+      // A concurrent request may have just made the same label.
+      const raced = (await listIssueLabels(boardId)).find(
+        (l) => l.name.toLowerCase() === name.trim().toLowerCase(),
+      )
+      if (!raced) throw error
+      existing.push(raced)
+      ids.push(raced.id)
+      continue
+    }
     existing.push(created)
     ids.push(created.id)
+    // The label exists even if the write that named it is refused later.
+    emitBoardChanged(boardId)
   }
   return ids
 }
@@ -535,9 +552,7 @@ async function perform(userId: string, body: Body): Promise<unknown> {
   const issues = await import('@/data/issue')
   const states = await import('@/data/issue-state')
   const labels = await import('@/data/issue-label')
-  const { emitBoardChanged, emitIssueChanged } = await import(
-    '@/lib/issue-board/emit'
-  )
+  const { emitIssueChanged } = await import('@/lib/issue-board/emit')
 
   switch (body.op) {
     case 'board_list': {
@@ -575,6 +590,7 @@ async function perform(userId: string, body: Body): Promise<unknown> {
         )
       }
       await boards.deleteIssueBoard(body.boardId)
+      emitBoardChanged(body.boardId)
       return { board: boardShape(board) }
     }
 

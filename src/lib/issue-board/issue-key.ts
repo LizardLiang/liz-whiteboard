@@ -22,7 +22,9 @@ export function isValidIssueKey(key: string): boolean {
 
 /**
  * The key suggested from a board name, ignoring other boards: the name's
- * letters and digits in order, first 3 characters, uppercase.
+ * letters and digits in order, first 3 characters, uppercase. A leading digit
+ * gets an I in front and a single character is padded, so the result is 2-4
+ * characters.
  */
 export function suggestIssueKey(name: string): string {
   let key = name
