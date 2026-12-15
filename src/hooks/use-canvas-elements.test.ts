@@ -179,7 +179,9 @@ describe('createElement', () => {
       byId: new Map(scene.byId).set(drawn.id, drawn),
     }))
 
-    act(() => { h.view.result.current.createElement(drawn) })
+    act(() => {
+      h.view.result.current.createElement(drawn)
+    })
     act(() =>
       h.socket.ackLast({
         ok: true,
@@ -202,7 +204,9 @@ describe('createElement', () => {
     }))
     expect(h.scene.byId.has(TEMP_ID)).toBe(true)
 
-    act(() => { h.view.result.current.createElement(drawn) })
+    act(() => {
+      h.view.result.current.createElement(drawn)
+    })
     act(() =>
       h.socket.ackLast({ ok: false, message: 'Insufficient permission' }),
     )
@@ -220,12 +224,16 @@ describe('updateElements — acked rollback', () => {
     // loaded one instead.
     const h = setup([makeRecord({ positionX: 10, positionY: 20 })])
     const dragged = { ...h.scene.byId.get(EXISTING_ID)!, x: 999, y: 888 }
-    h.applyLocally((scene) => sceneFrom(
-      scene.elements.map((e) => (e.id === EXISTING_ID ? dragged : e)),
-    ))
+    h.applyLocally((scene) =>
+      sceneFrom(
+        scene.elements.map((e) => (e.id === EXISTING_ID ? dragged : e)),
+      ),
+    )
     expect(h.scene.byId.get(EXISTING_ID)?.x).toBe(999)
 
-    act(() => { h.view.result.current.updateElements([dragged]) })
+    act(() => {
+      h.view.result.current.updateElements([dragged])
+    })
     act(() => h.socket.ackLast({ ok: false, message: 'nope' }))
 
     expect(h.scene.byId.get(EXISTING_ID)?.x).toBe(10)
@@ -237,7 +245,9 @@ describe('updateElements — acked rollback', () => {
     const h = setup([makeRecord({ positionX: 10, positionY: 20 })])
     const dragged = { ...h.scene.byId.get(EXISTING_ID)!, x: 55, y: 66 }
 
-    act(() => { h.view.result.current.updateElements([dragged]) })
+    act(() => {
+      h.view.result.current.updateElements([dragged])
+    })
     act(() =>
       h.socket.ackLast({
         ok: true,
@@ -254,7 +264,9 @@ describe('updateElements — acked rollback', () => {
         scene.elements.map((e) => (e.id === EXISTING_ID ? draggedAgain : e)),
       ),
     )
-    act(() => { h.view.result.current.updateElements([draggedAgain]) })
+    act(() => {
+      h.view.result.current.updateElements([draggedAgain])
+    })
     act(() => h.socket.ackLast({ ok: false }))
 
     expect(h.scene.byId.get(EXISTING_ID)?.x).toBe(55)
@@ -290,7 +302,9 @@ describe('updateElements — acked rollback', () => {
     const b = { ...h.scene.byId.get(SERVER_ID)!, x: 222 }
     h.applyLocally(() => sceneFrom([a, b]))
 
-    act(() => { h.view.result.current.updateElements([a, b]) })
+    act(() => {
+      h.view.result.current.updateElements([a, b])
+    })
     act(() => h.socket.sent[0].ack?.({ ok: false }))
     act(() =>
       h.socket.sent[1].ack?.({
@@ -312,7 +326,9 @@ describe('deleteElements — acked rollback', () => {
       sceneFrom(scene.elements.filter((e) => e.id !== EXISTING_ID)),
     )
 
-    act(() => { h.view.result.current.deleteElements([EXISTING_ID]) })
+    act(() => {
+      h.view.result.current.deleteElements([EXISTING_ID])
+    })
     expect(h.scene.byId.has(EXISTING_ID)).toBe(false)
 
     act(() => h.socket.ackLast({ ok: false, message: 'denied' }))
@@ -324,7 +340,9 @@ describe('deleteElements — acked rollback', () => {
 
   it('keeps the element gone when the server accepts', () => {
     const h = setup()
-    act(() => { h.view.result.current.deleteElements([EXISTING_ID]) })
+    act(() => {
+      h.view.result.current.deleteElements([EXISTING_ID])
+    })
     act(() => h.socket.ackLast({ ok: true, entity: {} }))
     expect(h.scene.byId.has(EXISTING_ID)).toBe(false)
   })
@@ -334,7 +352,9 @@ describe('deleteElements — acked rollback', () => {
     // server to delete, and emitting would only produce a NOT_FOUND the user
     // would see as a spurious error toast.
     const h = setup()
-    act(() => { h.view.result.current.deleteElements(['never-seen-at-all']) })
+    act(() => {
+      h.view.result.current.deleteElements(['never-seen-at-all'])
+    })
     expect(h.socket.sent).toHaveLength(0)
   })
 
@@ -349,8 +369,12 @@ describe('deleteElements — acked rollback', () => {
       byId: new Map(scene.byId).set(drawn.id, drawn),
     }))
 
-    act(() => { h.view.result.current.createElement(drawn) })
-    act(() => { h.view.result.current.deleteElements([TEMP_ID]) })
+    act(() => {
+      h.view.result.current.createElement(drawn)
+    })
+    act(() => {
+      h.view.result.current.deleteElements([TEMP_ID])
+    })
     // Nothing to delete yet — the server has not named the row.
     expect(h.socket.sent.map((entry) => entry.event)).toEqual([
       'element:create',
@@ -385,7 +409,9 @@ describe('deleteElements — acked rollback', () => {
       sceneFrom(scene.elements.filter((e) => e.id !== EXISTING_ID)),
     )
 
-    act(() => { h.view.result.current.deleteElements([EXISTING_ID]) })
+    act(() => {
+      h.view.result.current.deleteElements([EXISTING_ID])
+    })
 
     act(() =>
       h.socket.receive('element:updated', {
@@ -402,8 +428,12 @@ describe('deleteElements — acked rollback', () => {
   it('does not emit a deferred delete when the create itself failed', () => {
     const h = setup([])
     const drawn = makeElement()
-    act(() => { h.view.result.current.createElement(drawn) })
-    act(() => { h.view.result.current.deleteElements([TEMP_ID]) })
+    act(() => {
+      h.view.result.current.createElement(drawn)
+    })
+    act(() => {
+      h.view.result.current.deleteElements([TEMP_ID])
+    })
     act(() => h.socket.sent[0].ack?.({ ok: false, message: 'refused' }))
 
     expect(h.socket.sent.map((entry) => entry.event)).toEqual([
@@ -502,7 +532,9 @@ describe('live sync from collaborators', () => {
 
     const dragged = { ...h.scene.byId.get(EXISTING_ID)!, x: 999 }
     h.applyLocally(() => sceneFrom([dragged]))
-    act(() => { h.view.result.current.updateElements([dragged]) })
+    act(() => {
+      h.view.result.current.updateElements([dragged])
+    })
     act(() => h.socket.ackLast({ ok: false }))
 
     expect(h.scene.byId.get(EXISTING_ID)?.x).toBe(400)
@@ -517,7 +549,9 @@ describe('live sync from collaborators', () => {
 
     const dragged = { ...h.scene.byId.get(EXISTING_ID)!, x: 999 }
     h.applyLocally(() => sceneFrom([dragged]))
-    act(() => { h.view.result.current.updateElements([dragged]) })
+    act(() => {
+      h.view.result.current.updateElements([dragged])
+    })
 
     act(() =>
       h.socket.receive('element:updated', {
@@ -560,7 +594,9 @@ describe('ack timeout (W3)', () => {
       const dragged = { ...h.scene.byId.get(EXISTING_ID)!, x: 999 }
       h.applyLocally(() => sceneFrom([dragged]))
 
-      act(() => { h.view.result.current.updateElements([dragged]) })
+      act(() => {
+        h.view.result.current.updateElements([dragged])
+      })
       expect(h.scene.byId.get(EXISTING_ID)?.x).toBe(999)
 
       act(() => {
@@ -583,7 +619,9 @@ describe('ack timeout (W3)', () => {
       const dragged = { ...h.scene.byId.get(EXISTING_ID)!, x: 999 }
       h.applyLocally(() => sceneFrom([dragged]))
 
-      act(() => { h.view.result.current.updateElements([dragged]) })
+      act(() => {
+        h.view.result.current.updateElements([dragged])
+      })
       act(() => {
         vi.advanceTimersByTime(10_000)
       })
@@ -609,7 +647,9 @@ describe('ack timeout (W3)', () => {
       const dragged = { ...h.scene.byId.get(EXISTING_ID)!, x: 999 }
       h.applyLocally(() => sceneFrom([dragged]))
 
-      act(() => { h.view.result.current.updateElements([dragged]) })
+      act(() => {
+        h.view.result.current.updateElements([dragged])
+      })
       act(() =>
         h.socket.ackLast({
           ok: true,
@@ -765,7 +805,10 @@ describe('revision tracking and conditional writes (board-undo tactical plan, Wa
     const h = setup([makeRecord({ revision: 3 })])
     const pending = h.view.result.current.deleteElements([EXISTING_ID])
     act(() => {
-      h.socket.ackLast({ ok: true, entity: { elementId: EXISTING_ID, revision: 3 } })
+      h.socket.ackLast({
+        ok: true,
+        entity: { elementId: EXISTING_ID, revision: 3 },
+      })
     })
     const [result] = await pending
     expect(result).toEqual({ id: EXISTING_ID, ok: true, revision: 3 })

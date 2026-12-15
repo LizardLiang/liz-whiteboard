@@ -107,7 +107,9 @@ function makeMutations() {
     },
   )
   const updateElements = vi.fn((elements: Array<CanvasElement>) =>
-    Promise.resolve(elements.map((e) => ({ id: e.id, ok: true, revision: bump(e.id) }))),
+    Promise.resolve(
+      elements.map((e) => ({ id: e.id, ok: true, revision: bump(e.id) })),
+    ),
   )
   const deleteElements = vi.fn(
     (ids: Array<string>): Promise<Array<CanvasMutationResult>> =>
@@ -178,10 +180,10 @@ describe('recordQuickCreate persists both halves in the right order', () => {
     expect(h.created[0].kind).toBe('rectangle')
     expect(h.created[1].kind).toBe('connector')
     expect(h.created[1].connector).toEqual({
-        source: { kind: 'element', elementId: SOURCE_ID },
-        target: { kind: 'element', elementId: ELEMENT_SERVER_ID },
-        routing: DEFAULT_CONNECTOR_ROUTING,
-      })
+      source: { kind: 'element', elementId: SOURCE_ID },
+      target: { kind: 'element', elementId: ELEMENT_SERVER_ID },
+      routing: DEFAULT_CONNECTOR_ROUTING,
+    })
   })
 
   it('leaves an EXISTING target id untouched', async () => {
@@ -281,10 +283,10 @@ describe('one gesture is one undo entry', () => {
     // The connector's endpoints survive the round trip intact.
     const connector = restored.find((element) => element.kind === 'connector')
     expect(connector?.connector).toEqual({
-        source: { kind: 'element', elementId: SOURCE_ID },
-        target: { kind: 'element', elementId: ELEMENT_SERVER_ID },
-        routing: DEFAULT_CONNECTOR_ROUTING,
-      })
+      source: { kind: 'element', elementId: SOURCE_ID },
+      target: { kind: 'element', elementId: ELEMENT_SERVER_ID },
+      routing: DEFAULT_CONNECTOR_ROUTING,
+    })
   })
 })
 
@@ -425,10 +427,10 @@ describe('the delete cascade is one entry, and one undo restores all of it', () 
       .map((call) => call[0])
       .find((element) => element.kind === 'connector')
     expect(connector?.connector).toEqual({
-        source: { kind: 'element', elementId: SOURCE_ID },
-        target: { kind: 'element', elementId: ELEMENT_SERVER_ID },
-        routing: DEFAULT_CONNECTOR_ROUTING,
-      })
+      source: { kind: 'element', elementId: SOURCE_ID },
+      target: { kind: 'element', elementId: ELEMENT_SERVER_ID },
+      routing: DEFAULT_CONNECTOR_ROUTING,
+    })
   })
 
   it('takes ONE undo, not one per deleted row', async () => {

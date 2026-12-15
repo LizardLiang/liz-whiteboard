@@ -246,15 +246,23 @@ export function IssueDetailView({
       })
     : null
 
-  const saveDate = (field: 'startDate' | 'dueDate', value: string) => {
-    if (value === '') {
-      if (issue[field] !== null)
-        void actions.updateIssueFrom(issue.id, () => ({ [field]: null }))
+  // Saved on blur, not per keystroke: typing a year passes through valid dates
+  // (0002-12-31) that must not be stored. A rejected value snaps back.
+  const saveDate = async (
+    field: 'startDate' | 'dueDate',
+    input: HTMLInputElement,
+  ) => {
+    const value = input.value
+    const stored = issue[field] ?? ''
+    if (value === stored) return
+    if (value !== '' && !isRealIsoDate(value)) {
+      input.value = stored
       return
     }
-    if (value !== issue[field] && isRealIsoDate(value)) {
-      void actions.updateIssueFrom(issue.id, () => ({ [field]: value }))
-    }
+    const saved = await actions.updateIssueFrom(issue.id, () => ({
+      [field]: value === '' ? null : value,
+    }))
+    if (saved === undefined) input.value = stored
   }
 
   const saveMilestone = (value: string) => {
@@ -265,14 +273,20 @@ export function IssueDetailView({
     }))
   }
 
+  const addingSub = useRef(false)
   const addSubIssue = async () => {
     const title = subTitle.trim()
-    if (title.length === 0) return
-    const created = await actions.createIssue({
-      title,
-      parentId: issue.id,
-    })
-    if (created) setSubTitle('')
+    if (title.length === 0 || addingSub.current) return
+    addingSub.current = true
+    try {
+      const created = await actions.createIssue({
+        title,
+        parentId: issue.id,
+      })
+      if (created) setSubTitle('')
+    } finally {
+      addingSub.current = false
+    }
   }
 
   const overdue = isOverdue(issue, today)
@@ -578,8 +592,7 @@ export function IssueDetailView({
               type="date"
               defaultValue={issue.startDate ?? ''}
               disabled={!canEdit}
-              onChange={(e) => saveDate('startDate', e.target.value)}
-              onBlur={(e) => saveDate('startDate', e.target.value)}
+              onBlur={(e) => void saveDate('startDate', e.currentTarget)}
             />
           </RailField>
 
@@ -592,8 +605,7 @@ export function IssueDetailView({
               disabled={!canEdit}
               data-overdue={overdue}
               className={cn(overdue && 'border-destructive text-destructive')}
-              onChange={(e) => saveDate('dueDate', e.target.value)}
-              onBlur={(e) => saveDate('dueDate', e.target.value)}
+              onBlur={(e) => void saveDate('dueDate', e.currentTarget)}
             />
           </RailField>
 
@@ -646,13 +658,9 @@ export function IssueDetailView({
             <AlertDialogAction
               onClick={() => {
                 setConfirmDelete(false)
-                void actions.deleteIssue(issue.id).then((deleted) => {
-                  if (deleted)
-                    void navigate({
-                      to: '/issues/$boardId',
-                      params: { boardId },
-                    })
-                })
+                // Leave first: once the delete lands this issue no longer exists.
+                void navigate({ to: '/issues/$boardId', params: { boardId } })
+                void actions.deleteIssue(issue.id)
               }}
             >
               Delete

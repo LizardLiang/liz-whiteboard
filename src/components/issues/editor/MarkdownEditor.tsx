@@ -70,7 +70,8 @@ const lengthCap = EditorState.changeFilter.of(
 /**
  * CodeMirror binds Mod-Enter to "insert blank line"; the create dialog submits
  * on Mod-Enter. Claiming the key here stops the blank line while the DOM event
- * still bubbles to the dialog.
+ * still bubbles to the dialog. On the detail page nothing handles Mod-Enter, so
+ * there it does nothing.
  */
 const modEnterGuard = Prec.highest(
   keymap.of([{ key: 'Mod-Enter', run: () => true }]),

@@ -151,7 +151,10 @@ test.describe('Issue detail page', () => {
     await saved(page, () => page.getByRole('option', { name: 'High' }).click())
     await page.getByLabel('Milestone').fill('Beta')
     await saved(page, () => page.getByLabel('Milestone').press('Enter'))
-    await saved(page, () => page.getByLabel('Due date').fill('2026-06-01'))
+    await saved(page, async () => {
+      await page.getByLabel('Due date').fill('2026-06-01')
+      await page.getByLabel('Due date').blur()
+    })
     await expect(page.getByLabel('Due date')).toHaveValue('2026-06-01')
 
     await page.reload()

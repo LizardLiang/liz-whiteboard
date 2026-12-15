@@ -81,4 +81,29 @@ describe('useAutosaveField', () => {
     expect(save).toHaveBeenCalledTimes(1)
     await act(async () => release(true))
   })
+
+  it('runs saves in order so an older one cannot land last', async () => {
+    const order: Array<string> = []
+    const releases: Array<() => void> = []
+    const save = vi.fn(
+      (value: string) =>
+        new Promise<boolean>((resolve) => {
+          releases.push(() => {
+            order.push(value)
+            resolve(true)
+          })
+        }),
+    )
+    const { result } = renderHook(() => useAutosaveField({ stored: '', save }))
+    act(() => result.current.change('a'))
+    await act(() => vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY_MS))
+    act(() => result.current.change('ab'))
+    await act(() => vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY_MS))
+    // The second save has not started while the first is in flight.
+    expect(save).toHaveBeenCalledTimes(1)
+    await act(async () => releases[0]())
+    await act(() => vi.advanceTimersByTimeAsync(0))
+    await act(async () => releases[1]())
+    expect(order).toEqual(['a', 'ab'])
+  })
 })

@@ -498,9 +498,9 @@ describe('useTableMutations', () => {
         result.current.updateTable('tbl-001', { description: 'new note' })
       })
 
-      expect(nodes.find((n) => n.id === 'tbl-001')?.data.table.description).toBe(
-        'new note',
-      )
+      expect(
+        nodes.find((n) => n.id === 'tbl-001')?.data.table.description,
+      ).toBe('new note')
 
       act(() => {
         result.current.onTableUpdateError({
@@ -606,9 +606,7 @@ describe('useTableMutations', () => {
         result.current.updateTable('tbl-001', { description: 'new note' })
       })
 
-      expect(result.current.pendingMutations.current.has('tbl-001')).toBe(
-        true,
-      )
+      expect(result.current.pendingMutations.current.has('tbl-001')).toBe(true)
 
       // Simulate the server ack succeeding — emitTableUpdate is called with
       // (tableId, data, ack); invoke the captured ack callback with ok=true.
@@ -619,9 +617,7 @@ describe('useTableMutations', () => {
         ackCallback(true)
       })
 
-      expect(result.current.pendingMutations.current.has('tbl-001')).toBe(
-        false,
-      )
+      expect(result.current.pendingMutations.current.has('tbl-001')).toBe(false)
     })
   })
 })

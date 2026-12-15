@@ -141,7 +141,7 @@ export function IssueCreateDialog({
               value={notes}
               onChange={setNotes}
               ariaLabelledBy="issue-notes-label"
-              placeholder="Add notes in markdown. Paste an image to attach it."
+              placeholder="Add notes in markdown."
               minHeight={120}
               maxHeight={240}
               uploadFile={uploadFile}

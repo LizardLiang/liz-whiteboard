@@ -26,6 +26,8 @@ export function useAutosaveField(options: {
   })
 
   const hasPending = () => latest.current !== null
+  // Saves run one after another, so an older save cannot land after a newer one.
+  const chain = useRef<Promise<unknown>>(Promise.resolve())
 
   const flush = useCallback(async () => {
     clearTimeout(timer.current)
@@ -34,7 +36,9 @@ export function useAutosaveField(options: {
     // Taken off the queue before the save starts, so a blur that lands while
     // this save is still in flight cannot send the same edit a second time.
     latest.current = null
-    const ok = await saveRef.current(sent)
+    const run = chain.current.then(() => saveRef.current(sent))
+    chain.current = run.catch(() => false)
+    const ok = await run
     if (ok) {
       // Only the edit that was sent ends here; a newer keystroke keeps its draft.
       setDraft((current) => (current === sent ? null : current))
