@@ -194,6 +194,29 @@ export function saveCollapsed(boardId: string, ids: ReadonlySet<string>): void {
   }
 }
 
+export type IssueView = 'list' | 'board'
+
+const VIEW_PREFIX = 'issue-board.view.'
+
+/** The remembered view of one board; unreadable or unknown storage reads as the list. */
+export function loadView(boardId: string): IssueView {
+  try {
+    return localStorage.getItem(VIEW_PREFIX + boardId) === 'board'
+      ? 'board'
+      : 'list'
+  } catch {
+    return 'list'
+  }
+}
+
+export function saveView(boardId: string, view: IssueView): void {
+  try {
+    localStorage.setItem(VIEW_PREFIX + boardId, view)
+  } catch {
+    // Storage unavailable only costs the view memory.
+  }
+}
+
 /** YYYY-MM-DD in local time; `toISOString` would shift the day behind UTC. */
 export function isoPlusDays(days: number, from: Date = new Date()): string {
   const d = new Date(from)

@@ -3,18 +3,14 @@
 // checkbox, drag-to-move onto a state section, and a right-click menu per row.
 // The page owns all state; this component renders it and reports intent.
 
-import { useCallback, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   DndContext,
   DragOverlay,
   MeasuringStrategy,
-  PointerSensor,
   pointerWithin,
   useDraggable,
   useDroppable,
-  useSensor,
-  useSensors,
 } from '@dnd-kit/core'
 import { ChevronRight, Plus } from 'lucide-react'
 import {
@@ -24,29 +20,17 @@ import {
   SourceIcon,
   StateDot,
   SubProgressRing,
+  formatDay,
 } from './issue-visuals'
-import type { DragEndEvent, DragOverEvent, DragStartEvent } from '@dnd-kit/core'
+import { useIssueDrag } from './use-issue-drag'
 import type { ReactNode } from 'react'
 import type { IssueRecord } from '@/data/models'
 import type { IssueGroup } from '@/lib/issue-board/list-model'
-import {
-  droppedStateId,
-  isOverdue,
-  issuesToMove,
-  stateDropId,
-} from '@/lib/issue-board/list-model'
+import { isOverdue, stateDropId } from '@/lib/issue-board/list-model'
 import { useToday } from '@/hooks/use-today'
 import { Checkbox } from '@/components/ui/checkbox'
 import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { cn } from '@/lib/utils'
-
-function formatDay(iso: string): string {
-  // UTC noon so a date-only string cannot slip a day in a negative timezone.
-  return new Date(`${iso}T12:00:00Z`).toLocaleDateString(undefined, {
-    month: 'short',
-    day: 'numeric',
-  })
-}
 
 interface RowProps {
   issue: IssueRecord
@@ -304,64 +288,23 @@ export interface IssueListProps {
 
 export function IssueList(props: IssueListProps) {
   const { groups, issues, collapsed, selected, canEdit } = props
-  const [dragging, setDragging] = useState<{
-    issue: IssueRecord
-    ids: Array<string>
-  } | null>(null)
-  const dragEndedAt = useRef(0)
   const today = useToday()
-
-  // 5px of travel before a drag starts, so a plain click still opens the issue.
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
-  )
-
-  // A browser fires `click` on the element a drag began from; ignore that one.
-  const wasJustDragged = useCallback(
-    () => performance.now() - dragEndedAt.current < 250,
-    [],
-  )
-
-  const draggingIds = useMemo(() => new Set(dragging?.ids ?? []), [dragging])
-
-  const handleDragStart = (event: DragStartEvent) => {
-    const id = String(event.active.id)
-    const issue = issues.find((i) => i.id === id)
-    if (!issue) return
-    // Dragging a selected row moves the whole selection, like the bulk bar.
-    setDragging({ issue, ids: selected.has(id) ? [...selected] : [id] })
-  }
-
-  const handleDragOver = (event: DragOverEvent) => {
-    const stateId = droppedStateId(event.over)
-    if (stateId !== null && collapsed.has(stateId)) props.onExpand(stateId)
-  }
-
-  const handleDragEnd = (event: DragEndEvent) => {
-    dragEndedAt.current = performance.now()
-    const inFlight = dragging
-    setDragging(null)
-    const stateId = droppedStateId(event.over)
-    if (stateId === null || inFlight === null) return
-    const moving = issuesToMove(inFlight.ids, issues, stateId)
-    if (moving.length > 0) props.onMove(moving, stateId)
-  }
-
-  const handleDragCancel = () => {
-    dragEndedAt.current = performance.now()
-    setDragging(null)
-  }
-
+  const { sensors, dragging, draggingIds, wasJustDragged, handlers } =
+    useIssueDrag({
+      issues,
+      selected,
+      onMove: props.onMove,
+      onHoverState: (stateId) => {
+        if (collapsed.has(stateId)) props.onExpand(stateId)
+      },
+    })
   return (
     <DndContext
       sensors={sensors}
       collisionDetection={pointerWithin}
       // A hovered section can expand mid-drag, so re-read every rect as it moves.
       measuring={{ droppable: { strategy: MeasuringStrategy.Always } }}
-      onDragStart={handleDragStart}
-      onDragOver={handleDragOver}
-      onDragEnd={handleDragEnd}
-      onDragCancel={handleDragCancel}
+      {...handlers}
     >
       <div className="space-y-2">
         {groups.map((group) => (

@@ -6,9 +6,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
-import { HelpCircle, Plus } from 'lucide-react'
+import { Columns3, HelpCircle, List, Plus } from 'lucide-react'
 import { IssueCreateDialog } from './IssueCreateDialog'
 import { IssueList } from './IssueList'
+import { IssueKanban } from './IssueKanban'
 import { IssueManageDialog } from './IssueManageDialog'
 import { IssueQuickMenu } from './IssueQuickMenu'
 import { IssueRowMenu } from './IssueRowMenu'
@@ -19,7 +20,7 @@ import type { QuickMenuConfig } from './quick-menu-config'
 import type { QuickMenuKind } from './IssueQuickMenu'
 import type { IssueBoardPageData } from '@/lib/issue-board/server-functions'
 import type { IssueRecord } from '@/data/models'
-import type { IssueTab } from '@/lib/issue-board/list-model'
+import type { IssueTab, IssueView } from '@/lib/issue-board/list-model'
 import { useIssueBoardActions } from '@/hooks/use-issue-board-actions'
 import { useIssueUpload } from '@/hooks/use-issue-upload'
 import { hasMinimumRole } from '@/lib/auth/permissions'
@@ -29,10 +30,12 @@ import {
   filterIssues,
   groupIssuesByState,
   loadCollapsed,
+  loadView,
   moveCursor,
   nextSelection,
   pruneSelection,
   saveCollapsed,
+  saveView,
   visibleIssueIds,
 } from '@/lib/issue-board/list-model'
 import {
@@ -54,6 +57,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 
 const ANY_LABEL = '__any__'
 
@@ -73,6 +77,7 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
 
   const [tab, setTab] = useState<IssueTab>('all')
   const [labelId, setLabelId] = useState<string | null>(null)
+  const [view, setView] = useState<IssueView>(() => loadView(boardId))
   const [collapsed, setCollapsed] = useState<Set<string>>(() =>
     loadCollapsed(boardId),
   )
@@ -104,9 +109,10 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
     () => groupIssuesByState(filtered, states),
     [filtered, states],
   )
+  // The board shows every column; only the list has collapsible sections.
   const visibleIds = useMemo(
-    () => visibleIssueIds(groups, collapsed),
-    [groups, collapsed],
+    () => visibleIssueIds(groups, view === 'board' ? new Set() : collapsed),
+    [groups, collapsed, view],
   )
   const selected = useMemo(
     () =>
@@ -135,6 +141,17 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
   const doneCount = useMemo(
     () => issues.filter((i) => i.state.isCompleted).length,
     [issues],
+  )
+
+  const changeView = useCallback(
+    (next: string) => {
+      if (next !== 'list' && next !== 'board') return
+      setView(next)
+      // Cards have no checkbox, so a selection made in the list must not follow.
+      setSelectedRaw(new Set())
+      saveView(boardId, next)
+    },
+    [boardId],
   )
 
   const toggleCollapsed = useCallback(
@@ -450,6 +467,21 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
               ))}
             </TabsList>
           </Tabs>
+          <ToggleGroup
+            type="single"
+            value={view}
+            onValueChange={changeView}
+            aria-label="Issue view"
+          >
+            <ToggleGroupItem value="list" aria-label="List view">
+              <List className="h-4 w-4" />
+              List
+            </ToggleGroupItem>
+            <ToggleGroupItem value="board" aria-label="Board view">
+              <Columns3 className="h-4 w-4" />
+              Board
+            </ToggleGroupItem>
+          </ToggleGroup>
           <Select
             value={labelId ?? ANY_LABEL}
             onValueChange={(v) => setLabelId(v === ANY_LABEL ? null : v)}
@@ -507,22 +539,37 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
       </div>
 
       <div className="flex-1 overflow-auto p-4 pb-20">
-        <IssueList
-          groups={groups}
-          issues={issues}
-          collapsed={collapsed}
-          selected={selected}
-          focusedId={focusedId}
-          canEdit={canEdit}
-          onToggleCollapsed={toggleCollapsed}
-          onExpand={expandGroup}
-          onAdd={(stateId) => setCreating({ stateId })}
-          onToggleSelect={toggleSelect}
-          onOpen={openIssue}
-          onPointAt={setFocusedRaw}
-          onMove={(ids, stateId) => void actions.moveIssues(ids, stateId)}
-          renderMenu={renderMenu}
-        />
+        {view === 'board' ? (
+          <IssueKanban
+            groups={groups}
+            issues={issues}
+            selected={selected}
+            focusedId={focusedId}
+            canEdit={canEdit}
+            onAdd={(stateId) => setCreating({ stateId })}
+            onOpen={openIssue}
+            onPointAt={setFocusedRaw}
+            onMove={(ids, stateId) => void actions.moveIssues(ids, stateId)}
+            renderMenu={renderMenu}
+          />
+        ) : (
+          <IssueList
+            groups={groups}
+            issues={issues}
+            collapsed={collapsed}
+            selected={selected}
+            focusedId={focusedId}
+            canEdit={canEdit}
+            onToggleCollapsed={toggleCollapsed}
+            onExpand={expandGroup}
+            onAdd={(stateId) => setCreating({ stateId })}
+            onToggleSelect={toggleSelect}
+            onOpen={openIssue}
+            onPointAt={setFocusedRaw}
+            onMove={(ids, stateId) => void actions.moveIssues(ids, stateId)}
+            renderMenu={renderMenu}
+          />
+        )}
         {issues.length === 0 && (
           <p className="mt-6 text-sm text-muted-foreground">
             {canEdit

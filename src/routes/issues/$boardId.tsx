@@ -1,8 +1,8 @@
 // src/routes/issues/$boardId.tsx
 // The issue board route: one issue board per URL, like /canvas/$boardId.
 //
-// The route loads the board and owns the access states; the grouped list view
-// lives in IssueBoardView (kanban joins it in a later phase). Authorisation is the existing project-role machinery: the
+// The route loads the board and owns the access states; the grouped list and kanban
+// views live in IssueBoardView. Authorisation is the existing project-role machinery: the
 // server refuses the read below VIEWER (`getIssueBoardPage`), and the role it
 // returns only gates write affordances here — every mutation re-checks the
 // role server side.

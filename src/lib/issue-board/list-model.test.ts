@@ -15,11 +15,13 @@ import {
   linkableChildren,
   linkableParents,
   loadCollapsed,
+  loadView,
   moveCursor,
   msUntilNextLocalMidnight,
   nextSelection,
   pruneSelection,
   saveCollapsed,
+  saveView,
   stateDropId,
   visibleIssueIds,
 } from './list-model'
@@ -204,6 +206,37 @@ describe('collapsed memory', () => {
   it('reads corrupt storage as nothing collapsed', () => {
     localStorage.setItem('issue-board.collapsed.b1', '{oops')
     expect(loadCollapsed('b1').size).toBe(0)
+  })
+})
+
+describe('view memory', () => {
+  beforeEach(() => {
+    const store = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+    })
+  })
+  afterEach(() => vi.unstubAllGlobals())
+  it('Toggle persists: a board switched to kanban opens in kanban, others stay on the list', () => {
+    expect(loadView('b1')).toBe('list')
+    saveView('b1', 'board')
+    expect(loadView('b1')).toBe('board')
+    expect(loadView('b2')).toBe('list')
+    saveView('b1', 'list')
+    expect(loadView('b1')).toBe('list')
+  })
+  it('reads an unknown stored value as the list', () => {
+    localStorage.setItem('issue-board.view.b1', 'kanban?')
+    expect(loadView('b1')).toBe('list')
+  })
+  it('keeps every state as a column in position order, empty ones included, once filtered', () => {
+    const issues = [issue('a', done)]
+    const groups = groupIssuesByState(issues, [done, todo])
+    expect(groups.map((g) => g.items.length)).toEqual(
+      groups.map((g) => (g.state.id === done.id ? 1 : 0)),
+    )
+    expect(groups).toHaveLength(2)
   })
 })
 
