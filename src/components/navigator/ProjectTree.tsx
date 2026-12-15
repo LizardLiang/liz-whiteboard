@@ -373,7 +373,11 @@ export function ProjectTree() {
   const deleteIssueBoardMutation = useMutation({
     mutationFn: (issueBoardId: string) =>
       deleteIssueBoardFn({ data: issueBoardId }),
-    onSuccess: (_, deletedId) => {
+    onSuccess: (result, deletedId) => {
+      if (isUnauthorizedError(result)) {
+        toast.error('Session expired', { description: 'Please log in again.' })
+        return
+      }
       queryClient.invalidateQueries({ queryKey: ['projects'] })
       setDialogState({ type: 'none' })
       toast.success('Issue board deleted', {
@@ -1344,7 +1348,7 @@ export function ProjectTree() {
                   ? dialogState.name
                   : ''}
               </strong>
-              ? This will permanently delete every element on this canvas
+              ? This will permanently delete every issue, state and label on this
               board.
             </DialogDescription>
           </DialogHeader>

@@ -38,7 +38,7 @@ function CenteredMessage({
 
 function IssueDetailPage() {
   const { boardId, number } = Route.useParams()
-  const issueNumber = Number.parseInt(number, 10)
+  const issueNumber = /^[1-9]\d*$/.test(number) ? Number(number) : Number.NaN
 
   const { data, isLoading, isError, error } = useQuery({
     queryKey: ['issue-detail', boardId, issueNumber],

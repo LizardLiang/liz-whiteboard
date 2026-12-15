@@ -114,7 +114,7 @@ describe('merging board kinds in the sidebar', () => {
 })
 
 describe('recent boards list covers issue boards', () => {
-  it('includes an issue board in the combined, access-filtered UNION', async () => {
+  it('the issue-board UNION arm returns only boards in projects the user owns or belongs to', async () => {
     const user = makeUser()
     const other = makeUser()
     const project = makeProject({ ownerId: user.id })

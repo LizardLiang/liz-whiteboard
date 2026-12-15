@@ -45,7 +45,8 @@ export function IssueBoardItem({
   const handleDragStart = (e: React.DragEvent) => {
     setIsDragging(true)
     e.dataTransfer.effectAllowed = 'move'
-    // X `updateWhiteboardFn` (plan step 8's two-key rule).
+    // Distinct key per board kind so a folder drop never routes an issue board
+    // through another kind's update function.
     e.dataTransfer.setData('issueBoardId', id)
     onDragStart?.(e, id)
   }
