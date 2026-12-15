@@ -19,19 +19,20 @@ describe('Issues show a board-key code: key prefill', () => {
     expect(suggestIssueKey('qa')).toBe('QA')
   })
 
-  it('takes the initials of the first five words of a longer name', () => {
-    expect(suggestIssueKey('Sippos ERP')).toBe('SE')
-    expect(suggestIssueKey('my big issue board')).toBe('MBIB')
-    expect(suggestIssueKey('a b c d e f g')).toBe('ABCDE')
+  it('takes the first 3 letters and digits of a multi-word name', () => {
+    expect(suggestIssueKey('Sippos ERP')).toBe('SIP')
+    expect(suggestIssueKey('my big issue board')).toBe('MYB')
+    expect(suggestIssueKey('a b c d e f g')).toBe('ABC')
   })
 
-  it('ignores punctuation inside and between words', () => {
-    expect(suggestIssueKey('  Sippos -- ERP!! ')).toBe('SE')
+  it('drops spaces and symbols before taking the first 3', () => {
+    expect(suggestIssueKey('  Sippos -- ERP!! ')).toBe('SIP')
     expect(suggestIssueKey('R&D')).toBe('RD')
+    expect(suggestIssueKey('R & D tools')).toBe('RDT')
   })
 
   it('prefixes I when the name starts with a digit', () => {
-    expect(suggestIssueKey('2024 plan')).toBe('I2P')
+    expect(suggestIssueKey('2024 plan')).toBe('I202')
     expect(suggestIssueKey('2024')).toBe('I202')
   })
 
@@ -44,12 +45,12 @@ describe('Issues show a board-key code: key prefill', () => {
     expect(suggestIssueKey('  !!! ')).toBe('ISS')
   })
 
-  it('appends 2, 3, ... on a clash and stays within 5 characters', () => {
+  it('appends 2, 3, ... on a clash', () => {
     expect(prefillIssueKey('Sippos', ['SIP'])).toBe('SIP2')
     expect(prefillIssueKey('Sippos', ['SIP', 'SIP2'])).toBe('SIP3')
     expect(prefillIssueKey('Sippos', ['sip'])).toBe('SIP2')
-    expect(prefillIssueKey('a b c d e', ['ABCDE'])).toBe('ABCD2')
-    expect(prefillIssueKey('a b c d e', ['ABCDE', 'ABCD2'])).toBe('ABCD3')
+    expect(prefillIssueKey('a b c d e', ['ABC'])).toBe('ABC2')
+    expect(prefillIssueKey('a b c d e', ['ABC', 'ABC2'])).toBe('ABC3')
   })
 
   it('only ever produces keys the validator accepts', () => {

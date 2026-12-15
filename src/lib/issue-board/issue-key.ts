@@ -21,24 +21,16 @@ export function isValidIssueKey(key: string): boolean {
 }
 
 /**
- * The key suggested from a board name, ignoring other boards.
- * 2+ words: the initials of the first five. 1 word: its first 3 characters.
+ * The key suggested from a board name, ignoring other boards: the name's
+ * letters and digits in order, first 3 characters, uppercase.
  */
 export function suggestIssueKey(name: string): string {
-  const words = name
-    .split(/[^\p{L}\p{N}]+/u)
-    .map((w) => w.replace(/[^A-Za-z0-9]/g, ''))
-    .filter((w) => w.length > 0)
-  if (words.length === 0) return 'ISS'
-  let key =
-    words.length >= 2
-      ? words
-          .slice(0, 5)
-          .map((w) => w[0])
-          .join('')
-      : words[0].slice(0, 3)
-  key = key.toUpperCase()
-  if (!/^[A-Z]/.test(key)) key = `I${key}`.slice(0, ISSUE_KEY_MAX_LENGTH)
+  let key = name
+    .replace(/[^A-Za-z0-9]/g, '')
+    .slice(0, 3)
+    .toUpperCase()
+  if (key.length === 0) return 'ISS'
+  if (!/^[A-Z]/.test(key)) key = `I${key}`
   while (key.length < 2) key += 'X'
   return key
 }

@@ -70,9 +70,7 @@ test.describe('Issue board keys', () => {
   }) => {
     await openCreateDialog(page)
     await page.getByPlaceholder('My Issue Board').fill('Sippos ERP')
-    // A two-word name prefills its initials; the key stays editable.
-    await expect(page.getByLabel('Key', { exact: true })).toHaveValue('SE')
-    await page.getByLabel('Key', { exact: true }).fill('sip')
+    // The key prefills from the first 3 letters of the name; no retyping.
     await expect(page.getByLabel('Key', { exact: true })).toHaveValue('SIP')
     await expect(page.getByText('Issues show as SIP-01, SIP-02')).toBeVisible()
     await page.getByRole('button', { name: 'Create', exact: true }).click()
