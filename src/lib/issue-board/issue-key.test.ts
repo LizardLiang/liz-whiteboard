@@ -85,7 +85,7 @@ describe('Issues show a board-key code: Two-digit codes and Codes widen together
     expect(widthAfter(10000)).toBe(5)
   })
 
-  it('formats SIP-01, SIP-099, SIP-0001 and SIP-00001 for the same board', () => {
+  it('pads a number to the given width and never truncates a longer one', () => {
     expect(formatIssueCode('SIP', 1, 2)).toBe('SIP-01')
     expect(formatIssueCode('SIP', 99, 2)).toBe('SIP-99')
     expect(formatIssueCode('SIP', 1, 3)).toBe('SIP-001')

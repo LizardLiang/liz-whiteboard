@@ -5,7 +5,7 @@
 //
 // The number is zero-padded to the digit count of the highest number the board
 // has ever issued (minimum 2), so every code on a board has the same width and
-// they all widen together: SIP-01..SIP-99, then SIP-001.., then SIP-00001.
+// they all widen together: SIP-01..SIP-99, then SIP-001.., SIP-0001.. and so on.
 
 export const ISSUE_KEY_PATTERN = /^[A-Z][A-Z0-9]{1,4}$/
 export const ISSUE_KEY_MAX_LENGTH = 5
