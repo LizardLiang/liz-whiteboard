@@ -23,12 +23,27 @@ function getBoardSync(id: string): IssueBoard | null {
   )
 }
 
+/** A folder id that is not in the project reads exactly like a missing folder. */
+function assertFolderInProject(
+  folderId: string | null | undefined,
+  projectId: string,
+): void {
+  if (folderId === null || folderId === undefined) return
+  const folder = db
+    .prepare('SELECT "projectId" FROM "Folder" WHERE "id" = ?')
+    .get(folderId) as { projectId: string } | undefined
+  if (!folder || folder.projectId !== projectId) {
+    throw new Error('Folder not found')
+  }
+}
+
 /** Create an issue board and its six starting states in one transaction. */
 export async function createIssueBoard(
   data: CreateIssueBoard,
 ): Promise<IssueBoard> {
   const v = createIssueBoardSchema.parse(data)
   return transaction(() => {
+    assertFolderInProject(v.folderId, v.projectId)
     const id = genId()
     const ts = nowMs()
     insert('IssueBoard', {
@@ -70,7 +85,9 @@ export async function updateIssueBoard(
   data: UpdateIssueBoard,
 ): Promise<IssueBoard> {
   const v = updateIssueBoardSchema.parse(data)
-  if (!getBoardSync(id)) throw new Error('Issue board not found')
+  const board = getBoardSync(id)
+  if (!board) throw new Error('Issue board not found')
+  assertFolderInProject(v.folderId, board.projectId)
   const values: Record<string, unknown> = { updatedAt: nowMs() }
   if (v.name !== undefined) values.name = v.name
   if (v.folderId !== undefined) values.folderId = v.folderId ?? null
