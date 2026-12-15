@@ -92,5 +92,5 @@ function IssueBoardPage() {
     )
   }
 
-  return <IssueBoardView data={data} />
+  return <IssueBoardView key={boardId} data={data} />
 }

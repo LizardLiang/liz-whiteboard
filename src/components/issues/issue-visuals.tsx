@@ -11,7 +11,7 @@ import type {
 import { issuePriorityLabel } from '@/lib/issue-board/list-model'
 import { cn } from '@/lib/utils'
 
-/** Three ascending bars filled up to the level; Urgent is a solid block. */
+/** Three ascending bars filled up to the level; Urgent is an exclamation mark. */
 export function PriorityIcon({ priority }: { priority: number }) {
   const filled = (level: number) =>
     priority > 0 && priority <= level ? 1 : 0.28

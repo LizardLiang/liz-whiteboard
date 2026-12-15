@@ -39,7 +39,7 @@ function hasUnbalancedFence(text: string): boolean {
 }
 
 /**
- * Markdown for "Copy agent prompt": title, notes verbatim (omitted when
+ * Markdown for "Copy agent prompt": title, notes trimmed (omitted when
  * empty), the parent and direct sub-issues (omitted when none), and a hint
  * on how to read the issue again through the issue MCP tools.
  */

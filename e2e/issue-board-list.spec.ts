@@ -102,7 +102,7 @@ test.describe('Issue board list view', () => {
     await expect(page.getByTestId('issue-row')).toHaveCount(1)
     await expect(row(page, 'Beta issue')).toBeVisible()
 
-    // Persisted: a reload shows the same label and priority.
+    // Persisted: a reload shows the same label.
     await page.reload()
     await expect(row(page, 'Beta issue').getByText('urgent-bug')).toBeVisible()
   })
@@ -187,7 +187,7 @@ test.describe('Issue board list view', () => {
       .click()
     await expect(row(page, 'Delete me')).toBeHidden()
 
-    // Manage: rename a state, then delete the one holding an issue with a reassign.
+    // Manage: rename a state, then delete an empty one.
     await page.getByRole('button', { name: 'Manage' }).click()
     const dialog = page.getByRole('dialog')
     const testingName = dialog.getByLabel('Name of state Testing')

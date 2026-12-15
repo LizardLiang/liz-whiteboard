@@ -67,8 +67,8 @@ export function IssueShortcutsDialog({
         <DialogHeader>
           <DialogTitle>Keyboard shortcuts</DialogTitle>
           <DialogDescription>
-            Shortcuts other than C need a cursor. Press the down arrow to place
-            one, or right-click a row to reach the same actions.
+            Shortcuts that act on an issue need a cursor. Press the down arrow
+            to place one, or right-click a row to reach the same actions.
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-4 sm:grid-cols-2">

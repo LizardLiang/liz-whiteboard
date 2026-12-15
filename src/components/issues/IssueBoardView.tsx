@@ -133,8 +133,12 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
     [groups, collapsed],
   )
   const selected = useMemo(
-    () => pruneSelection(selectedRaw, issues),
-    [selectedRaw, issues],
+    () =>
+      pruneSelection(
+        selectedRaw,
+        issues.filter((i) => visibleIds.includes(i.id)),
+      ),
+    [selectedRaw, issues, visibleIds],
   )
   // A collapse, filter or delete can take the cursor's row away.
   const focusedId =
@@ -330,6 +334,16 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
           (el) => el.getAttribute('data-issue-row') ?? '',
         )
         setFocusedRaw((current) => moveCursor(ids, current, delta))
+        return
+      }
+
+      // Enter and letters belong to a focused button, tab or select, not the list.
+      if (
+        event.key !== 'Escape' &&
+        target?.closest(
+          'button, a, [role=tab], [role=combobox], [role=checkbox], [role=menuitem]',
+        )
+      ) {
         return
       }
 
