@@ -40,6 +40,13 @@ vi.mock('@/lib/canvas-board/server-functions', () => ({
   getCanvasBoardPage: vi.fn(),
 }))
 
+vi.mock('@/lib/issue-board/server-functions', () => ({
+  deleteIssueBoardFn: vi.fn(),
+  updateIssueBoardFn: vi.fn(),
+  createIssueBoardFn: vi.fn(),
+  getIssueBoardPage: vi.fn(),
+}))
+
 vi.mock('sonner', () => ({
   toast: {
     success: vi.fn(),
@@ -85,6 +92,7 @@ const mockProjects = [
     folders: [],
     whiteboards: [],
     canvasBoards: [],
+    issueBoards: [],
   },
 ]
 
@@ -269,6 +277,14 @@ describe('ProjectTree canvas board rows', () => {
         kind: 'canvas' as const,
       },
     ],
+    issueBoards: [
+      {
+        id: 'issues-newest',
+        name: 'Newest Issue Board',
+        updatedAt: new Date('2026-03-01T00:00:00Z'),
+        kind: 'issues' as const,
+      },
+    ],
   }
 
   async function renderExpanded() {
@@ -293,6 +309,28 @@ describe('ProjectTree canvas board rows', () => {
     expect(anchor).toBeTruthy()
     expect(anchor!.getAttribute('href')).toContain('canvas-new')
     expect(anchor!.getAttribute('href')).toContain('/canvas/')
+  })
+
+  it('renders an issue board row linking to /issues/$boardId', async () => {
+    await renderExpanded()
+
+    const boardLink = await screen.findByText('Newest Issue Board')
+    const anchor = boardLink.closest('a')
+    expect(anchor).toBeTruthy()
+    expect(anchor!.getAttribute('href')).toContain('issues-newest')
+    expect(anchor!.getAttribute('href')).toContain('/issues/')
+  })
+
+  it('orders the issue board first when it is the most recently updated of all three kinds', async () => {
+    await renderExpanded()
+
+    await screen.findByText('Newest Issue Board')
+    const texts = Array.from(document.querySelectorAll('a')).map(
+      (a) => a.textContent,
+    )
+    expect(texts.indexOf('Newest Issue Board')).toBeLessThan(
+      texts.indexOf('New Canvas Board'),
+    )
   })
 
   it('still renders the whiteboard row linking to /whiteboard/$whiteboardId', async () => {

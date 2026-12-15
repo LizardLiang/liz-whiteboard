@@ -13,6 +13,7 @@ import {
 import { useState } from 'react'
 import { WhiteboardItem } from './WhiteboardItem'
 import { CanvasBoardItem } from './CanvasBoardItem'
+import { IssueBoardItem } from './IssueBoardItem'
 import { CreateBoardMenu } from './CreateBoardMenu'
 import { mergeBoardsByUpdatedAt } from './merge-boards'
 import type { TreeBoardRow } from '@/data/project'
@@ -36,6 +37,7 @@ export type FolderWithChildren = FolderType & {
   childFolders?: Array<FolderWithChildren>
   whiteboards?: Array<Whiteboard>
   canvasBoards?: Array<TreeBoardRow>
+  issueBoards?: Array<TreeBoardRow>
 }
 
 /**
@@ -50,12 +52,16 @@ export interface FolderItemProps {
   activeWhiteboardId?: string
   /** ID of currently active canvas board */
   activeCanvasBoardId?: string
+  /** ID of currently active issue board */
+  activeIssueBoardId?: string
   /** Callback for creating a new subfolder */
   onCreateFolder?: (parentFolderId: string) => void
   /** Callback for creating a new whiteboard */
   onCreateWhiteboard?: (folderId: string) => void
   /** Callback for creating a new canvas board */
   onCreateCanvasBoard?: (folderId: string) => void
+  /** Callback for creating a new issue board */
+  onCreateIssueBoard?: (folderId: string) => void
   /** Callback for renaming folder */
   onRenameFolder?: (id: string, currentName: string) => void
   /** Callback for deleting folder */
@@ -68,12 +74,18 @@ export interface FolderItemProps {
   onRenameCanvasBoard?: (id: string, currentName: string) => void
   /** Callback for deleting canvas board */
   onDeleteCanvasBoard?: (id: string, name: string) => void
+  /** Callback for renaming issue board */
+  onRenameIssueBoard?: (id: string, currentName: string) => void
+  /** Callback for deleting issue board */
+  onDeleteIssueBoard?: (id: string, name: string) => void
   /** Callback when whiteboard drag starts */
   onWhiteboardDragStart?: (e: React.DragEvent, whiteboardId: string) => void
   /** Callback when whiteboard is dropped on this folder */
   onWhiteboardDrop?: (whiteboardId: string, targetFolderId: string) => void
   /** Callback when canvas board is dropped on this folder */
   onCanvasBoardDrop?: (canvasBoardId: string, targetFolderId: string) => void
+  /** Callback when issue board is dropped on this folder */
+  onIssueBoardDrop?: (issueBoardId: string, targetFolderId: string) => void
 }
 
 /**
@@ -86,18 +98,23 @@ export function FolderItem({
   depth = 0,
   activeWhiteboardId,
   activeCanvasBoardId,
+  activeIssueBoardId,
   onCreateFolder,
   onCreateWhiteboard,
   onCreateCanvasBoard,
+  onCreateIssueBoard,
   onRenameFolder,
   onDeleteFolder,
   onRenameWhiteboard,
   onDeleteWhiteboard,
   onRenameCanvasBoard,
   onDeleteCanvasBoard,
+  onRenameIssueBoard,
+  onDeleteIssueBoard,
   onWhiteboardDragStart,
   onWhiteboardDrop,
   onCanvasBoardDrop,
+  onIssueBoardDrop,
 }: FolderItemProps) {
   const [isOpen, setIsOpen] = useState(false)
   const [isDragOver, setIsDragOver] = useState(false)
@@ -105,7 +122,8 @@ export function FolderItem({
   const hasChildren =
     (folder.childFolders && folder.childFolders.length > 0) ||
     (folder.whiteboards && folder.whiteboards.length > 0) ||
-    (folder.canvasBoards && folder.canvasBoards.length > 0)
+    (folder.canvasBoards && folder.canvasBoards.length > 0) ||
+    (folder.issueBoards && folder.issueBoards.length > 0)
 
   const canNestDeeper = depth < MAX_FOLDER_DEPTH
 
@@ -120,6 +138,7 @@ export function FolderItem({
       kind: 'whiteboard' as const,
     })),
     folder.canvasBoards ?? [],
+    folder.issueBoards ?? [],
   )
 
   const handleDragOver = (e: React.DragEvent) => {
@@ -151,6 +170,11 @@ export function FolderItem({
     const canvasBoardId = e.dataTransfer.getData('canvasBoardId')
     if (canvasBoardId && onCanvasBoardDrop) {
       onCanvasBoardDrop(canvasBoardId, folder.id)
+      return
+    }
+    const issueBoardId = e.dataTransfer.getData('issueBoardId')
+    if (issueBoardId && onIssueBoardDrop) {
+      onIssueBoardDrop(issueBoardId, folder.id)
     }
   }
 
@@ -198,6 +222,9 @@ export function FolderItem({
             <CreateBoardMenu
               onCreateWhiteboard={() => onCreateWhiteboard(folder.id)}
               onCreateCanvasBoard={() => onCreateCanvasBoard(folder.id)}
+              onCreateIssueBoard={
+                onCreateIssueBoard ? () => onCreateIssueBoard(folder.id) : undefined
+              }
             >
               <Button
                 variant="ghost"
@@ -271,25 +298,39 @@ export function FolderItem({
                 depth={depth + 1}
                 activeWhiteboardId={activeWhiteboardId}
                 activeCanvasBoardId={activeCanvasBoardId}
+                activeIssueBoardId={activeIssueBoardId}
                 onCreateFolder={onCreateFolder}
                 onCreateWhiteboard={onCreateWhiteboard}
                 onCreateCanvasBoard={onCreateCanvasBoard}
+                onCreateIssueBoard={onCreateIssueBoard}
                 onRenameFolder={onRenameFolder}
                 onDeleteFolder={onDeleteFolder}
                 onRenameWhiteboard={onRenameWhiteboard}
                 onDeleteWhiteboard={onDeleteWhiteboard}
                 onRenameCanvasBoard={onRenameCanvasBoard}
                 onDeleteCanvasBoard={onDeleteCanvasBoard}
+                onRenameIssueBoard={onRenameIssueBoard}
+                onDeleteIssueBoard={onDeleteIssueBoard}
                 onWhiteboardDragStart={onWhiteboardDragStart}
                 onWhiteboardDrop={onWhiteboardDrop}
                 onCanvasBoardDrop={onCanvasBoardDrop}
+                onIssueBoardDrop={onIssueBoardDrop}
               />
             ))}
 
           {/* Render boards: whiteboards and canvas boards interleaved by
               updatedAt */}
           {boards.map((board) =>
-            board.kind === 'canvas' ? (
+            board.kind === 'issues' ? (
+              <IssueBoardItem
+                key={board.id}
+                id={board.id}
+                name={board.name}
+                isActive={board.id === activeIssueBoardId}
+                onRename={onRenameIssueBoard}
+                onDelete={onDeleteIssueBoard}
+              />
+            ) : board.kind === 'canvas' ? (
               <CanvasBoardItem
                 key={board.id}
                 id={board.id}

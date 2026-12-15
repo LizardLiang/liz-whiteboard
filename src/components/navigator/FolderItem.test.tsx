@@ -25,6 +25,7 @@ function makeFolder(
     childFolders: [],
     whiteboards: [],
     canvasBoards: [],
+    issueBoards: [],
     ...overrides,
   }
 }

@@ -21,6 +21,8 @@ import { toast } from 'sonner'
 import { FolderItem } from './FolderItem'
 import { WhiteboardItem } from './WhiteboardItem'
 import { CanvasBoardItem } from './CanvasBoardItem'
+import { IssueBoardItem } from './IssueBoardItem'
+import { CreateIssueBoardDialog } from './CreateIssueBoardDialog'
 import { CreateWhiteboardDialog } from './CreateWhiteboardDialog'
 import { CreateCanvasBoardDialog } from './CreateCanvasBoardDialog'
 import { CreateFolderDialog } from './CreateFolderDialog'
@@ -31,6 +33,7 @@ import type {
   CreateProject,
   UpdateCanvasBoard,
   UpdateFolder,
+  UpdateIssueBoard,
   UpdateProject,
   UpdateWhiteboard,
 } from '@/data/schema'
@@ -63,6 +66,10 @@ import {
   updateWhiteboardFn,
 } from '@/routes/api/whiteboards'
 import {
+  deleteIssueBoardFn,
+  updateIssueBoardFn,
+} from '@/lib/issue-board/server-functions'
+import {
   deleteCanvasBoardFn,
   updateCanvasBoardFn,
 } from '@/lib/canvas-board/server-functions'
@@ -82,6 +89,8 @@ type DialogState =
   | { type: 'deleteWhiteboard'; id: string; name: string }
   | { type: 'editCanvasBoard'; id: string; name: string }
   | { type: 'deleteCanvasBoard'; id: string; name: string }
+  | { type: 'editIssueBoard'; id: string; name: string }
+  | { type: 'deleteIssueBoard'; id: string; name: string }
 
 /**
  * State for the extracted create dialogs
@@ -103,6 +112,8 @@ type CreateCanvasBoardDialogState = {
   projectId: string
   folderId?: string
 }
+
+type CreateIssueBoardDialogState = CreateCanvasBoardDialogState
 
 /**
  * ProjectTree component
@@ -128,6 +139,12 @@ export function ProjectTree() {
       projectId: '',
       folderId: undefined,
     })
+  const [createIssueBoardDialog, setCreateIssueBoardDialog] =
+    useState<CreateIssueBoardDialogState>({
+      open: false,
+      projectId: '',
+      folderId: undefined,
+    })
   const [createFolderDialog, setCreateFolderDialog] =
     useState<CreateFolderDialogState>({
       open: false,
@@ -143,6 +160,9 @@ export function ProjectTree() {
   const activeWhiteboardId =
     'whiteboardId' in params ? params.whiteboardId : undefined
   const activeCanvasBoardId = 'boardId' in params ? params.boardId : undefined
+  // /canvas/$boardId and /issues/$boardId both expose $boardId; ids are UUIDs,
+  // so a canvas row never matches an issue board's id and vice versa.
+  const activeIssueBoardId = activeCanvasBoardId
 
   // Get current pathname for route-based project highlighting
   const currentPathname = useRouterState({
@@ -328,6 +348,49 @@ export function ProjectTree() {
     },
   })
 
+  const updateIssueBoardMutation = useMutation({
+    mutationFn: (data: { id: string; data: UpdateIssueBoard }) =>
+      updateIssueBoardFn({ data }),
+    onSuccess: (data) => {
+      if (isUnauthorizedError(data)) {
+        toast.error('Session expired', { description: 'Please log in again.' })
+        return
+      }
+      queryClient.invalidateQueries({ queryKey: ['projects'] })
+      setDialogState({ type: 'none' })
+      resetForm()
+      toast.success('Issue board updated!', {
+        description: `${data.name} has been updated successfully.`,
+      })
+    },
+    onError: (error: Error) => {
+      toast.error('Failed to update issue board', {
+        description: error.message || 'An unexpected error occurred.',
+      })
+    },
+  })
+
+  const deleteIssueBoardMutation = useMutation({
+    mutationFn: (issueBoardId: string) =>
+      deleteIssueBoardFn({ data: issueBoardId }),
+    onSuccess: (_, deletedId) => {
+      queryClient.invalidateQueries({ queryKey: ['projects'] })
+      setDialogState({ type: 'none' })
+      toast.success('Issue board deleted', {
+        description: 'The issue board has been deleted successfully.',
+      })
+      // Navigate home if we deleted the active issue board
+      if (deletedId === activeIssueBoardId) {
+        navigate({ to: '/' })
+      }
+    },
+    onError: (error: Error) => {
+      toast.error('Failed to delete issue board', {
+        description: error.message || 'An unexpected error occurred.',
+      })
+    },
+  })
+
   const deleteCanvasBoardMutation = useMutation({
     mutationFn: (canvasBoardId: string) =>
       deleteCanvasBoardFn({ data: canvasBoardId }),
@@ -423,6 +486,19 @@ export function ProjectTree() {
     setDialogState({ type: 'deleteCanvasBoard', id, name })
   }
 
+  const handleCreateIssueBoard = (projectId: string, folderId?: string) => {
+    setCreateIssueBoardDialog({ open: true, projectId, folderId })
+  }
+
+  const handleEditIssueBoard = (id: string, name: string) => {
+    setFormName(name)
+    setDialogState({ type: 'editIssueBoard', id, name })
+  }
+
+  const handleDeleteIssueBoard = (id: string, name: string) => {
+    setDialogState({ type: 'deleteIssueBoard', id, name })
+  }
+
   // Drag and drop handlers
   const handleWhiteboardDrop = async (
     whiteboardId: string,
@@ -440,6 +516,16 @@ export function ProjectTree() {
   ) => {
     await updateCanvasBoardMutation.mutateAsync({
       id: canvasBoardId,
+      data: { folderId: targetFolderId },
+    })
+  }
+
+  const handleIssueBoardDrop = async (
+    issueBoardId: string,
+    targetFolderId: string,
+  ) => {
+    await updateIssueBoardMutation.mutateAsync({
+      id: issueBoardId,
       data: { folderId: targetFolderId },
     })
   }
@@ -509,6 +595,20 @@ export function ProjectTree() {
     }
   }
 
+  const handleSubmitIssueBoard = async (e: React.FormEvent) => {
+    e.preventDefault()
+    try {
+      if (dialogState.type === 'editIssueBoard') {
+        await updateIssueBoardMutation.mutateAsync({
+          id: dialogState.id,
+          data: { name: formName },
+        })
+      }
+    } catch (error) {
+      console.error('Issue board submission error:', error)
+    }
+  }
+
   // Build folder tree structure
   const buildFolderTree = (
     folders: Array<{
@@ -518,6 +618,7 @@ export function ProjectTree() {
       childFolders?: Array<any>
       whiteboards?: Array<any>
       canvasBoards?: Array<any>
+      issueBoards?: Array<any>
     }>,
     parentId: string | null = null,
   ): Array<FolderWithChildren> => {
@@ -571,6 +672,7 @@ export function ProjectTree() {
             const rootBoards = mergeBoardsByUpdatedAt(
               project.whiteboards,
               project.canvasBoards,
+              project.issueBoards,
             )
             // Active when URL is /project/:id or /project/:id/folder/:folderId
             const isActiveProject = currentPathname.startsWith(
@@ -618,6 +720,7 @@ export function ProjectTree() {
                     <CreateBoardMenu
                       onCreateWhiteboard={() => handleCreateWhiteboard(project.id)}
                       onCreateCanvasBoard={() => handleCreateCanvasBoard(project.id)}
+                      onCreateIssueBoard={() => handleCreateIssueBoard(project.id)}
                     >
                       <Button
                         variant="ghost"
@@ -687,6 +790,7 @@ export function ProjectTree() {
                         depth={0}
                         activeWhiteboardId={activeWhiteboardId}
                         activeCanvasBoardId={activeCanvasBoardId}
+                        activeIssueBoardId={activeIssueBoardId}
                         onCreateFolder={(parentId) =>
                           handleCreateFolder(project.id, parentId)
                         }
@@ -696,6 +800,9 @@ export function ProjectTree() {
                         onCreateCanvasBoard={(folderId) =>
                           handleCreateCanvasBoard(project.id, folderId)
                         }
+                        onCreateIssueBoard={(folderId) =>
+                          handleCreateIssueBoard(project.id, folderId)
+                        }
                         onRenameFolder={handleEditFolder}
                         onDeleteFolder={handleDeleteFolder}
                         onRenameWhiteboard={handleEditWhiteboard}
@@ -704,13 +811,25 @@ export function ProjectTree() {
                         onRenameCanvasBoard={handleEditCanvasBoard}
                         onDeleteCanvasBoard={handleDeleteCanvasBoard}
                         onCanvasBoardDrop={handleCanvasBoardDrop}
+                        onRenameIssueBoard={handleEditIssueBoard}
+                        onDeleteIssueBoard={handleDeleteIssueBoard}
+                        onIssueBoardDrop={handleIssueBoardDrop}
                       />
                     ))}
 
                     {/* Root boards (not in any folder), whiteboards and
                         canvas boards interleaved by updatedAt */}
                     {rootBoards.map((board) =>
-                      board.kind === 'canvas' ? (
+                      board.kind === 'issues' ? (
+                        <IssueBoardItem
+                          key={board.id}
+                          id={board.id}
+                          name={board.name}
+                          isActive={board.id === activeIssueBoardId}
+                          onRename={handleEditIssueBoard}
+                          onDelete={handleDeleteIssueBoard}
+                        />
+                      ) : board.kind === 'canvas' ? (
                         <CanvasBoardItem
                           key={board.id}
                           id={board.id}
@@ -1140,6 +1259,107 @@ export function ProjectTree() {
               onClick={() => {
                 if (dialogState.type === 'deleteCanvasBoard') {
                   deleteCanvasBoardMutation.mutate(dialogState.id)
+                }
+              }}
+            >
+              Delete
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Create Issue Board Dialog (extracted component) */}
+      <CreateIssueBoardDialog
+        open={createIssueBoardDialog.open}
+        onOpenChange={(open) =>
+          setCreateIssueBoardDialog((prev) => ({ ...prev, open }))
+        }
+        projectId={createIssueBoardDialog.projectId}
+        folderId={createIssueBoardDialog.folderId}
+      />
+
+      {/* Issue Board Edit Dialog */}
+      <Dialog
+        open={dialogState.type === 'editIssueBoard'}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDialogState({ type: 'none' })
+            resetForm()
+          }
+        }}
+      >
+        <DialogContent>
+          <form onSubmit={handleSubmitIssueBoard}>
+            <DialogHeader>
+              <DialogTitle>Rename Issue Board</DialogTitle>
+              <DialogDescription>
+                Update the issue board name.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-4 py-4">
+              <div className="space-y-2">
+                <Label htmlFor="issue-board-rename">Name</Label>
+                <Input
+                  id="issue-board-rename"
+                  value={formName}
+                  onChange={(e) => setFormName(e.target.value)}
+                  placeholder="My Issue Board"
+                  required
+                />
+              </div>
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setDialogState({ type: 'none' })
+                  resetForm()
+                }}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={!formName.trim()}>
+                Save
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Issue Board Delete Dialog */}
+      <Dialog
+        open={dialogState.type === 'deleteIssueBoard'}
+        onOpenChange={(open) => {
+          if (!open) setDialogState({ type: 'none' })
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete Issue Board</DialogTitle>
+            <DialogDescription>
+              Are you sure you want to delete{' '}
+              <strong>
+                {dialogState.type === 'deleteIssueBoard'
+                  ? dialogState.name
+                  : ''}
+              </strong>
+              ? This will permanently delete every element on this canvas
+              board.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setDialogState({ type: 'none' })}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                if (dialogState.type === 'deleteIssueBoard') {
+                  deleteIssueBoardMutation.mutate(dialogState.id)
                 }
               }}
             >

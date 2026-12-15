@@ -102,6 +102,7 @@ describe('getProjectPageContent data layer delegation', () => {
       folders: [],
       whiteboards: [],
       canvasBoards: [],
+      issueBoards: [],
       breadcrumb: [],
     }
     vi.mocked(findProjectPageContent).mockResolvedValue(mockContent)
@@ -126,6 +127,7 @@ describe('getProjectPageContent data layer delegation', () => {
       folders: [],
       whiteboards: [],
       canvasBoards: [],
+      issueBoards: [],
       breadcrumb: [
         { id: 'proj-001', name: 'Test Project', type: 'project' as const },
       ],

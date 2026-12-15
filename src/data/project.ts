@@ -76,7 +76,7 @@ export interface TreeBoardRow {
   id: string
   name: string
   updatedAt: Date
-  kind: 'whiteboard' | 'canvas'
+  kind: 'whiteboard' | 'canvas' | 'issues'
 }
 
 /**
@@ -105,9 +105,11 @@ export async function findAllProjectsWithTreeForUser(userId: string): Promise<
         childFolders: Array<{ id: string; name: string }>
         whiteboards: Array<TreeBoardRow>
         canvasBoards: Array<TreeBoardRow>
+        issueBoards: Array<TreeBoardRow>
       }>
       whiteboards: Array<TreeBoardRow>
       canvasBoards: Array<TreeBoardRow>
+      issueBoards: Array<TreeBoardRow>
     }
   >
 > {
@@ -153,6 +155,12 @@ export async function findAllProjectsWithTreeForUser(userId: string): Promise<
             )
             .all(folderId)
             .map((c) => mapBoardRow(c, 'canvas'))
+          const issueBoards = db
+            .prepare(
+              'SELECT "id", "name", "updatedAt" FROM "IssueBoard" WHERE "folderId" = ?',
+            )
+            .all(folderId)
+            .map((c) => mapBoardRow(c, 'issues'))
           return {
             id: folderId,
             name: r.name as string,
@@ -160,6 +168,7 @@ export async function findAllProjectsWithTreeForUser(userId: string): Promise<
             childFolders,
             whiteboards,
             canvasBoards,
+            issueBoards,
           }
         })
 
@@ -177,7 +186,14 @@ export async function findAllProjectsWithTreeForUser(userId: string): Promise<
         .all(project.id)
         .map((c) => mapBoardRow(c, 'canvas'))
 
-      return { ...project, folders, whiteboards, canvasBoards }
+      const issueBoards = db
+        .prepare(
+          'SELECT "id", "name", "updatedAt" FROM "IssueBoard" WHERE "projectId" = ? AND "folderId" IS NULL',
+        )
+        .all(project.id)
+        .map((c) => mapBoardRow(c, 'issues'))
+
+      return { ...project, folders, whiteboards, canvasBoards, issueBoards }
     })
   } catch (error) {
     throw new Error(
@@ -262,6 +278,13 @@ export interface ProjectPageContent {
     name: string
     updatedAt: Date
     _count: { elements: number }
+  }>
+  /** Issue boards at this level, rendered after the canvas board cards. */
+  issueBoards: Array<{
+    id: string
+    name: string
+    updatedAt: Date
+    _count: { issues: number }
   }>
   breadcrumb: Array<{
     id: string
@@ -353,6 +376,25 @@ export async function findProjectPageContent(
     })
   }
 
+  const mapIssueBoardRows = (
+    rows: Array<Record<string, unknown>>,
+  ): ProjectPageContent['issueBoards'] => {
+    const counts = batchCounts(
+      'Issue',
+      'boardId',
+      rows.map((r) => r.id as string),
+    )
+    return rows.map((r) => {
+      const boardId = r.id as string
+      return {
+        id: boardId,
+        name: r.name as string,
+        updatedAt: new Date(Number(r.updatedAt)),
+        _count: { issues: counts.get(boardId) ?? 0 },
+      }
+    })
+  }
+
   try {
     const projectRow = db
       .prepare('SELECT "id", "name" FROM "Project" WHERE "id" = ?')
@@ -386,11 +428,19 @@ export async function findProjectPageContent(
           )
           .all(projectId),
       )
+      const issueBoards = mapIssueBoardRows(
+        db
+          .prepare(
+            'SELECT "id", "name", "updatedAt" FROM "IssueBoard" WHERE "projectId" = ? AND "folderId" IS NULL ORDER BY "updatedAt" DESC',
+          )
+          .all(projectId),
+      )
       return {
         project,
         folders,
         whiteboards,
         canvasBoards,
+        issueBoards,
         breadcrumb: [],
       }
     }
@@ -428,6 +478,13 @@ export async function findProjectPageContent(
       db
         .prepare(
           'SELECT "id", "name", "updatedAt" FROM "CanvasBoard" WHERE "projectId" = ? AND "folderId" = ? ORDER BY "updatedAt" DESC',
+        )
+        .all(projectId, folderId),
+    )
+    const issueBoards = mapIssueBoardRows(
+      db
+        .prepare(
+          'SELECT "id", "name", "updatedAt" FROM "IssueBoard" WHERE "projectId" = ? AND "folderId" = ? ORDER BY "updatedAt" DESC',
         )
         .all(projectId, folderId),
     )
@@ -472,6 +529,7 @@ export async function findProjectPageContent(
       folders,
       whiteboards,
       canvasBoards,
+      issueBoards,
       breadcrumb,
       currentFolder: { id: targetFolder.id, name: targetFolder.name },
     }

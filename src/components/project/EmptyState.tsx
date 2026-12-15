@@ -13,6 +13,7 @@ interface EmptyStateProps {
    * using this component unchanged.
    */
   onCreateCanvasBoard?: () => void
+  onCreateIssueBoard?: () => void
   /**
    * 'first-user' — the user has no projects at all (first time)
    * 'no-permissions' — the user exists but has no project access
@@ -24,6 +25,7 @@ interface EmptyStateProps {
 export function EmptyState({
   onCreateWhiteboard,
   onCreateCanvasBoard,
+  onCreateIssueBoard,
   variant = 'empty-project',
 }: EmptyStateProps) {
   const message =
@@ -48,6 +50,7 @@ export function EmptyState({
           <CreateBoardMenu
             onCreateWhiteboard={onCreateWhiteboard}
             onCreateCanvasBoard={onCreateCanvasBoard}
+            onCreateIssueBoard={onCreateIssueBoard}
           >
             <Button size="lg">Create your first board</Button>
           </CreateBoardMenu>

@@ -21,6 +21,7 @@ import { Route as SettingsConnectionsRouteImport } from './routes/settings/conne
 import { Route as ProjectProjectIdRouteImport } from './routes/project.$projectId'
 import { Route as OauthRegisterRouteImport } from './routes/oauth/register'
 import { Route as OauthConsentRouteImport } from './routes/oauth/consent'
+import { Route as IssuesBoardIdRouteImport } from './routes/issues/$boardId'
 import { Route as InviteTokenRouteImport } from './routes/invite.$token'
 import { Route as DemoTanstackQueryRouteImport } from './routes/demo/tanstack-query'
 import { Route as CanvasBoardIdRouteImport } from './routes/canvas/$boardId'
@@ -30,6 +31,7 @@ import { Route as ApiMcpLifecycleRouteImport } from './routes/api/mcp-lifecycle'
 import { Route as ApiCollabTokenRouteImport } from './routes/api/collab-token'
 import { Route as ApiCanvasBoardsRouteImport } from './routes/api/canvas-boards'
 import { Route as ProjectProjectIdIndexRouteImport } from './routes/project.$projectId.index'
+import { Route as IssuesBoardIdNumberRouteImport } from './routes/issues/$boardId_.$number'
 import { Route as DemoStartServerFuncsRouteImport } from './routes/demo/start.server-funcs'
 import { Route as DemoStartApiRequestRouteImport } from './routes/demo/start.api-request'
 import { Route as DemoFormSimpleRouteImport } from './routes/demo/form.simple'
@@ -102,6 +104,11 @@ const OauthConsentRoute = OauthConsentRouteImport.update({
   path: '/oauth/consent',
   getParentRoute: () => rootRouteImport,
 } as any)
+const IssuesBoardIdRoute = IssuesBoardIdRouteImport.update({
+  id: '/issues/$boardId',
+  path: '/issues/$boardId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const InviteTokenRoute = InviteTokenRouteImport.update({
   id: '/invite/$token',
   path: '/invite/$token',
@@ -146,6 +153,11 @@ const ProjectProjectIdIndexRoute = ProjectProjectIdIndexRouteImport.update({
   id: '/',
   path: '/',
   getParentRoute: () => ProjectProjectIdRoute,
+} as any)
+const IssuesBoardIdNumberRoute = IssuesBoardIdNumberRouteImport.update({
+  id: '/issues/$boardId_/$number',
+  path: '/issues/$boardId/$number',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const DemoStartServerFuncsRoute = DemoStartServerFuncsRouteImport.update({
   id: '/demo/start/server-funcs',
@@ -219,6 +231,7 @@ export interface FileRoutesByFullPath {
   '/canvas/$boardId': typeof CanvasBoardIdRoute
   '/demo/tanstack-query': typeof DemoTanstackQueryRoute
   '/invite/$token': typeof InviteTokenRoute
+  '/issues/$boardId': typeof IssuesBoardIdRoute
   '/oauth/consent': typeof OauthConsentRoute
   '/oauth/register': typeof OauthRegisterRoute
   '/project/$projectId': typeof ProjectProjectIdRouteWithChildren
@@ -231,6 +244,7 @@ export interface FileRoutesByFullPath {
   '/demo/form/simple': typeof DemoFormSimpleRoute
   '/demo/start/api-request': typeof DemoStartApiRequestRoute
   '/demo/start/server-funcs': typeof DemoStartServerFuncsRoute
+  '/issues/$boardId/$number': typeof IssuesBoardIdNumberRoute
   '/project/$projectId/': typeof ProjectProjectIdIndexRoute
   '/demo/start/ssr/data-only': typeof DemoStartSsrDataOnlyRoute
   '/demo/start/ssr/full-ssr': typeof DemoStartSsrFullSsrRoute
@@ -253,6 +267,7 @@ export interface FileRoutesByTo {
   '/canvas/$boardId': typeof CanvasBoardIdRoute
   '/demo/tanstack-query': typeof DemoTanstackQueryRoute
   '/invite/$token': typeof InviteTokenRoute
+  '/issues/$boardId': typeof IssuesBoardIdRoute
   '/oauth/consent': typeof OauthConsentRoute
   '/oauth/register': typeof OauthRegisterRoute
   '/settings/connections': typeof SettingsConnectionsRoute
@@ -264,6 +279,7 @@ export interface FileRoutesByTo {
   '/demo/form/simple': typeof DemoFormSimpleRoute
   '/demo/start/api-request': typeof DemoStartApiRequestRoute
   '/demo/start/server-funcs': typeof DemoStartServerFuncsRoute
+  '/issues/$boardId/$number': typeof IssuesBoardIdNumberRoute
   '/project/$projectId': typeof ProjectProjectIdIndexRoute
   '/demo/start/ssr/data-only': typeof DemoStartSsrDataOnlyRoute
   '/demo/start/ssr/full-ssr': typeof DemoStartSsrFullSsrRoute
@@ -287,6 +303,7 @@ export interface FileRoutesById {
   '/canvas/$boardId': typeof CanvasBoardIdRoute
   '/demo/tanstack-query': typeof DemoTanstackQueryRoute
   '/invite/$token': typeof InviteTokenRoute
+  '/issues/$boardId': typeof IssuesBoardIdRoute
   '/oauth/consent': typeof OauthConsentRoute
   '/oauth/register': typeof OauthRegisterRoute
   '/project/$projectId': typeof ProjectProjectIdRouteWithChildren
@@ -299,6 +316,7 @@ export interface FileRoutesById {
   '/demo/form/simple': typeof DemoFormSimpleRoute
   '/demo/start/api-request': typeof DemoStartApiRequestRoute
   '/demo/start/server-funcs': typeof DemoStartServerFuncsRoute
+  '/issues/$boardId_/$number': typeof IssuesBoardIdNumberRoute
   '/project/$projectId/': typeof ProjectProjectIdIndexRoute
   '/demo/start/ssr/data-only': typeof DemoStartSsrDataOnlyRoute
   '/demo/start/ssr/full-ssr': typeof DemoStartSsrFullSsrRoute
@@ -323,6 +341,7 @@ export interface FileRouteTypes {
     | '/canvas/$boardId'
     | '/demo/tanstack-query'
     | '/invite/$token'
+    | '/issues/$boardId'
     | '/oauth/consent'
     | '/oauth/register'
     | '/project/$projectId'
@@ -335,6 +354,7 @@ export interface FileRouteTypes {
     | '/demo/form/simple'
     | '/demo/start/api-request'
     | '/demo/start/server-funcs'
+    | '/issues/$boardId/$number'
     | '/project/$projectId/'
     | '/demo/start/ssr/data-only'
     | '/demo/start/ssr/full-ssr'
@@ -357,6 +377,7 @@ export interface FileRouteTypes {
     | '/canvas/$boardId'
     | '/demo/tanstack-query'
     | '/invite/$token'
+    | '/issues/$boardId'
     | '/oauth/consent'
     | '/oauth/register'
     | '/settings/connections'
@@ -368,6 +389,7 @@ export interface FileRouteTypes {
     | '/demo/form/simple'
     | '/demo/start/api-request'
     | '/demo/start/server-funcs'
+    | '/issues/$boardId/$number'
     | '/project/$projectId'
     | '/demo/start/ssr/data-only'
     | '/demo/start/ssr/full-ssr'
@@ -390,6 +412,7 @@ export interface FileRouteTypes {
     | '/canvas/$boardId'
     | '/demo/tanstack-query'
     | '/invite/$token'
+    | '/issues/$boardId'
     | '/oauth/consent'
     | '/oauth/register'
     | '/project/$projectId'
@@ -402,6 +425,7 @@ export interface FileRouteTypes {
     | '/demo/form/simple'
     | '/demo/start/api-request'
     | '/demo/start/server-funcs'
+    | '/issues/$boardId_/$number'
     | '/project/$projectId/'
     | '/demo/start/ssr/data-only'
     | '/demo/start/ssr/full-ssr'
@@ -425,6 +449,7 @@ export interface RootRouteChildren {
   CanvasBoardIdRoute: typeof CanvasBoardIdRoute
   DemoTanstackQueryRoute: typeof DemoTanstackQueryRoute
   InviteTokenRoute: typeof InviteTokenRoute
+  IssuesBoardIdRoute: typeof IssuesBoardIdRoute
   OauthConsentRoute: typeof OauthConsentRoute
   OauthRegisterRoute: typeof OauthRegisterRoute
   ProjectProjectIdRoute: typeof ProjectProjectIdRouteWithChildren
@@ -437,6 +462,7 @@ export interface RootRouteChildren {
   DemoFormSimpleRoute: typeof DemoFormSimpleRoute
   DemoStartApiRequestRoute: typeof DemoStartApiRequestRoute
   DemoStartServerFuncsRoute: typeof DemoStartServerFuncsRoute
+  IssuesBoardIdNumberRoute: typeof IssuesBoardIdNumberRoute
   DemoStartSsrDataOnlyRoute: typeof DemoStartSsrDataOnlyRoute
   DemoStartSsrFullSsrRoute: typeof DemoStartSsrFullSsrRoute
   DemoStartSsrSpaModeRoute: typeof DemoStartSsrSpaModeRoute
@@ -529,6 +555,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OauthConsentRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/issues/$boardId': {
+      id: '/issues/$boardId'
+      path: '/issues/$boardId'
+      fullPath: '/issues/$boardId'
+      preLoaderRoute: typeof IssuesBoardIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/invite/$token': {
       id: '/invite/$token'
       path: '/invite/$token'
@@ -591,6 +624,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/project/$projectId/'
       preLoaderRoute: typeof ProjectProjectIdIndexRouteImport
       parentRoute: typeof ProjectProjectIdRoute
+    }
+    '/issues/$boardId_/$number': {
+      id: '/issues/$boardId_/$number'
+      path: '/issues/$boardId/$number'
+      fullPath: '/issues/$boardId/$number'
+      preLoaderRoute: typeof IssuesBoardIdNumberRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/demo/start/server-funcs': {
       id: '/demo/start/server-funcs'
@@ -700,6 +740,7 @@ const rootRouteChildren: RootRouteChildren = {
   CanvasBoardIdRoute: CanvasBoardIdRoute,
   DemoTanstackQueryRoute: DemoTanstackQueryRoute,
   InviteTokenRoute: InviteTokenRoute,
+  IssuesBoardIdRoute: IssuesBoardIdRoute,
   OauthConsentRoute: OauthConsentRoute,
   OauthRegisterRoute: OauthRegisterRoute,
   ProjectProjectIdRoute: ProjectProjectIdRouteWithChildren,
@@ -712,6 +753,7 @@ const rootRouteChildren: RootRouteChildren = {
   DemoFormSimpleRoute: DemoFormSimpleRoute,
   DemoStartApiRequestRoute: DemoStartApiRequestRoute,
   DemoStartServerFuncsRoute: DemoStartServerFuncsRoute,
+  IssuesBoardIdNumberRoute: IssuesBoardIdNumberRoute,
   DemoStartSsrDataOnlyRoute: DemoStartSsrDataOnlyRoute,
   DemoStartSsrFullSsrRoute: DemoStartSsrFullSsrRoute,
   DemoStartSsrSpaModeRoute: DemoStartSsrSpaModeRoute,

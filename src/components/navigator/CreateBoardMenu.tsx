@@ -11,7 +11,7 @@
 // three-item dropdown would be pure duplication across files whose class
 // strings the repo has already had to correct multiple times.
 
-import { FileText, Shapes } from 'lucide-react'
+import { FileText, ListChecks, Shapes } from 'lucide-react'
 import type { ReactNode } from 'react'
 import {
   DropdownMenu,
@@ -23,6 +23,8 @@ import {
 interface CreateBoardMenuProps {
   onCreateWhiteboard: () => void
   onCreateCanvasBoard: () => void
+  /** Optional so call sites that cannot create issue boards omit the item. */
+  onCreateIssueBoard?: () => void
   /** The trigger element (typically a Button), wrapped in DropdownMenuTrigger asChild. */
   children: ReactNode
   align?: 'start' | 'center' | 'end'
@@ -31,6 +33,7 @@ interface CreateBoardMenuProps {
 export function CreateBoardMenu({
   onCreateWhiteboard,
   onCreateCanvasBoard,
+  onCreateIssueBoard,
   children,
   align = 'start',
 }: CreateBoardMenuProps) {
@@ -46,6 +49,12 @@ export function CreateBoardMenu({
           <Shapes className="h-4 w-4" />
           New Canvas board
         </DropdownMenuItem>
+        {onCreateIssueBoard && (
+          <DropdownMenuItem onSelect={onCreateIssueBoard}>
+            <ListChecks className="h-4 w-4" />
+            New Issue board
+          </DropdownMenuItem>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   )

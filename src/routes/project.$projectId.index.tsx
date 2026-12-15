@@ -15,6 +15,7 @@ import { ProjectAccessDenied } from '@/components/project/ProjectAccessDenied'
 import { EmptyState } from '@/components/project/EmptyState'
 import { CreateWhiteboardDialog } from '@/components/navigator/CreateWhiteboardDialog'
 import { CreateCanvasBoardDialog } from '@/components/navigator/CreateCanvasBoardDialog'
+import { CreateIssueBoardDialog } from '@/components/navigator/CreateIssueBoardDialog'
 import { CreateFolderDialog } from '@/components/navigator/CreateFolderDialog'
 import { CreateBoardMenu } from '@/components/navigator/CreateBoardMenu'
 import { ProjectSharePanel } from '@/components/project/ProjectSharePanel'
@@ -30,6 +31,7 @@ export function ProjectPage() {
   const { projectId } = Route.useParams()
   const [whiteboardDialogOpen, setWhiteboardDialogOpen] = useState(false)
   const [canvasBoardDialogOpen, setCanvasBoardDialogOpen] = useState(false)
+  const [issueBoardDialogOpen, setIssueBoardDialogOpen] = useState(false)
   const [folderDialogOpen, setFolderDialogOpen] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
 
@@ -90,7 +92,8 @@ export function ProjectPage() {
   const isEmpty =
     content.folders.length === 0 &&
     content.whiteboards.length === 0 &&
-    content.canvasBoards.length === 0
+    content.canvasBoards.length === 0 &&
+    content.issueBoards.length === 0
 
   return (
     <div className="min-h-screen bg-background">
@@ -116,6 +119,7 @@ export function ProjectPage() {
               <CreateBoardMenu
                 onCreateWhiteboard={() => setWhiteboardDialogOpen(true)}
                 onCreateCanvasBoard={() => setCanvasBoardDialogOpen(true)}
+                onCreateIssueBoard={() => setIssueBoardDialogOpen(true)}
               >
                 <Button>
                   <Plus className="mr-2 h-4 w-4" />
@@ -133,6 +137,7 @@ export function ProjectPage() {
           <EmptyState
             onCreateWhiteboard={() => setWhiteboardDialogOpen(true)}
             onCreateCanvasBoard={() => setCanvasBoardDialogOpen(true)}
+            onCreateIssueBoard={() => setIssueBoardDialogOpen(true)}
           />
         ) : (
           <ProjectContentGrid
@@ -140,6 +145,7 @@ export function ProjectPage() {
             folders={content.folders}
             whiteboards={content.whiteboards}
             canvasBoards={content.canvasBoards}
+            issueBoards={content.issueBoards}
           />
         )}
       </div>
@@ -154,6 +160,12 @@ export function ProjectPage() {
       <CreateCanvasBoardDialog
         open={canvasBoardDialogOpen}
         onOpenChange={setCanvasBoardDialogOpen}
+        projectId={projectId}
+        folderId={undefined}
+      />
+      <CreateIssueBoardDialog
+        open={issueBoardDialogOpen}
+        onOpenChange={setIssueBoardDialogOpen}
         projectId={projectId}
         folderId={undefined}
       />

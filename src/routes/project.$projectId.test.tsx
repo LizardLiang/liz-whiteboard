@@ -71,6 +71,7 @@ const mockContent = {
   folders: [],
   whiteboards: [],
   canvasBoards: [],
+  issueBoards: [],
   breadcrumb: [],
   viewerRole: null as string | null,
 }

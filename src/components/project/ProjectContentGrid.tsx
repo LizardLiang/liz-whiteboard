@@ -3,7 +3,7 @@
 // Used by both ProjectPage (root view) and FolderPage (folder view).
 
 import { Link } from '@tanstack/react-router'
-import { FileText, Folder, Shapes } from 'lucide-react'
+import { FileText, Folder, ListChecks, Shapes } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 
 interface ProjectContentGridProps {
@@ -28,6 +28,13 @@ interface ProjectContentGridProps {
     updatedAt: Date
     _count: { elements: number }
   }>
+  /** Issue board cards, rendered after the canvas board cards. */
+  issueBoards?: Array<{
+    id: string
+    name: string
+    updatedAt: Date
+    _count: { issues: number }
+  }>
 }
 
 export function ProjectContentGrid({
@@ -35,6 +42,7 @@ export function ProjectContentGrid({
   folders,
   whiteboards,
   canvasBoards = [],
+  issueBoards = [],
 }: ProjectContentGridProps) {
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
@@ -109,6 +117,35 @@ export function ProjectContentGrid({
                 <div>
                   {board._count.elements} element
                   {board._count.elements !== 1 ? 's' : ''}
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        </Link>
+      ))}
+
+      {/* Issue board cards after canvas board cards */}
+      {issueBoards.map((board) => (
+        <Link
+          key={board.id}
+          to="/issues/$boardId"
+          params={{ boardId: board.id }}
+        >
+          <Card className="hover:border-primary transition-colors cursor-pointer h-full">
+            <CardHeader>
+              <div className="flex items-center gap-3">
+                <ListChecks className="h-8 w-8 text-primary flex-shrink-0" />
+                <CardTitle className="text-base truncate">
+                  {board.name}
+                </CardTitle>
+              </div>
+            </CardHeader>
+            <CardContent>
+              <div className="text-sm text-muted-foreground space-y-1">
+                <div>{new Date(board.updatedAt).toLocaleDateString()}</div>
+                <div>
+                  {board._count.issues} issue
+                  {board._count.issues !== 1 ? 's' : ''}
                 </div>
               </div>
             </CardContent>

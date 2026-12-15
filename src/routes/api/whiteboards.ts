@@ -329,7 +329,7 @@ export interface RecentBoardRow {
   id: string
   name: string
   updatedAt: Date
-  kind: 'whiteboard' | 'canvas'
+  kind: 'whiteboard' | 'canvas' | 'issues'
 }
 
 /**
@@ -367,15 +367,24 @@ export const getRecentWhiteboards = createServerFn({ method: 'GET' })
                   SELECT 1 FROM "ProjectMember" m
                   WHERE m."projectId" = p."id" AND m."userId" = ?
                 )
+             UNION ALL
+             SELECT i."id" AS "id", i."name" AS "name", i."updatedAt" AS "updatedAt", 'issues' AS "kind"
+             FROM "IssueBoard" i
+             JOIN "Project" p ON p."id" = i."projectId"
+             WHERE p."ownerId" = ?
+                OR EXISTS (
+                  SELECT 1 FROM "ProjectMember" m
+                  WHERE m."projectId" = p."id" AND m."userId" = ?
+                )
              ORDER BY "updatedAt" DESC
              LIMIT ?`,
           )
-          .all(user.id, user.id, user.id, user.id, limit)
+          .all(user.id, user.id, user.id, user.id, user.id, user.id, limit)
         const boards: Array<RecentBoardRow> = rows.map((r) => ({
           id: r.id as string,
           name: r.name as string,
           updatedAt: new Date(Number(r.updatedAt)),
-          kind: r.kind as 'whiteboard' | 'canvas',
+          kind: r.kind as RecentBoardRow['kind'],
         }))
         return boards
       } catch (error) {
