@@ -8,6 +8,7 @@
 // nothing else — no DiagramTable, no Shape, no Connector, no snapshot.
 
 import { createCanvasBoardSchema, updateCanvasBoardSchema } from './schema'
+import { FolderNotFoundError, assertFolderInProject } from './folder-placement'
 import type { CreateCanvasBoard, UpdateCanvasBoard } from './schema'
 import type { CanvasBoard } from './models'
 import { db, genId, insert, mapCanvasBoard, nowMs, update } from '@/db'
@@ -23,6 +24,7 @@ export async function createCanvasBoard(
   data: CreateCanvasBoard,
 ): Promise<CanvasBoard> {
   const validated = createCanvasBoardSchema.parse(data)
+  assertFolderInProject(validated.folderId, validated.projectId)
 
   try {
     const id = genId()
@@ -90,6 +92,7 @@ export async function updateCanvasBoard(
       db.prepare('SELECT * FROM "CanvasBoard" WHERE "id" = ?').get(id),
     )
     if (!prior) throw new Error('Canvas board not found')
+    assertFolderInProject(validated.folderId, prior.projectId)
 
     const values: Record<string, unknown> = { updatedAt: nowMs() }
     if (validated.name !== undefined) values.name = validated.name
@@ -104,6 +107,7 @@ export async function updateCanvasBoard(
       db.prepare('SELECT * FROM "CanvasBoard" WHERE "id" = ?').get(id),
     )!
   } catch (error) {
+    if (error instanceof FolderNotFoundError) throw error
     throw new Error(
       `Failed to update canvas board: ${error instanceof Error ? error.message : 'Unknown error'}`,
     )

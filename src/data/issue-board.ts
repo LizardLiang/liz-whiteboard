@@ -5,6 +5,7 @@
 
 import { createIssueBoardSchema, updateIssueBoardSchema } from './schema'
 import { seedDefaultIssueStatesSync } from './issue-state'
+import { assertFolderInProject } from './folder-placement'
 import type { CreateIssueBoard, UpdateIssueBoard } from './schema'
 import type { IssueBoard } from './models'
 import { prefillIssueKey } from '@/lib/issue-board/issue-key'
@@ -22,20 +23,6 @@ function getBoardSync(id: string): IssueBoard | null {
   return mapIssueBoard(
     db.prepare('SELECT * FROM "IssueBoard" WHERE "id" = ?').get(id),
   )
-}
-
-/** A folder id that is not in the project reads exactly like a missing folder. */
-function assertFolderInProject(
-  folderId: string | null | undefined,
-  projectId: string,
-): void {
-  if (folderId === null || folderId === undefined) return
-  const folder = db
-    .prepare('SELECT "projectId" FROM "Folder" WHERE "id" = ?')
-    .get(folderId) as { projectId: string } | undefined
-  if (!folder || folder.projectId !== projectId) {
-    throw new Error('Folder not found')
-  }
 }
 
 /** Keys already used by the boards of a project. */
