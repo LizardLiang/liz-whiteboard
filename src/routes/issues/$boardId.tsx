@@ -10,6 +10,7 @@
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { getIssueBoardPage } from '@/lib/issue-board/server-functions'
+import { useIssueBoardSync } from '@/hooks/use-issue-board-sync'
 import { IssueBoardView } from '@/components/issues/IssueBoardView'
 import { classifyQueryFailure, isUnauthorizedError } from '@/lib/auth/errors'
 
@@ -49,6 +50,7 @@ function IssueBoardPage() {
     queryKey: ['issue-board', boardId],
     queryFn: () => getIssueBoardPage({ data: boardId }),
   })
+  useIssueBoardSync(boardId)
 
   if (isLoading) {
     return <CenteredMessage title="Loading board..." />

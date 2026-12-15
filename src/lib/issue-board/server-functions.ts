@@ -19,6 +19,7 @@ import type {
 } from '@/data/models'
 import { requireAuth } from '@/lib/auth/middleware'
 import { requireServerFnRole } from '@/lib/auth/require-role'
+import { emitBoardChanged, emitIssueChanged } from '@/lib/issue-board/emit'
 import { findEffectiveRole } from '@/data/permission'
 import {
   getIssueAttachmentProjectId,
@@ -52,6 +53,7 @@ import {
   countIssuesInState,
   createIssueState,
   deleteIssueState,
+  findIssueStateById,
   listIssueStates,
   moveIssueState,
   updateIssueState,
@@ -60,6 +62,7 @@ import {
   countIssuesWithLabel,
   createIssueLabel,
   deleteIssueLabel,
+  findIssueLabelById,
   listIssueLabels,
   updateIssueLabel,
 } from '@/data/issue-label'
@@ -159,7 +162,9 @@ export const updateIssueBoardFn = createServerFn({ method: 'POST' })
     requireAuth(async ({ user }, params) => {
       const projectId = await getIssueBoardProjectId(params.id)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
-      return updateIssueBoard(params.id, params.data)
+      const board = await updateIssueBoard(params.id, params.data)
+      emitBoardChanged(params.id)
+      return board
     }),
   )
 
@@ -173,7 +178,9 @@ export const deleteIssueBoardFn = createServerFn({ method: 'POST' })
     requireAuth(async ({ user }, boardId) => {
       const projectId = await getIssueBoardProjectId(boardId)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
-      return deleteIssueBoard(boardId)
+      const board = await deleteIssueBoard(boardId)
+      emitBoardChanged(boardId)
+      return board
     }),
   )
 
@@ -187,10 +194,12 @@ export const createIssueFn = createServerFn({ method: 'POST' })
     requireAuth(async ({ user }, data) => {
       const projectId = await getIssueBoardProjectId(data.boardId)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
-      return createIssue(
+      const issue = await createIssue(
         { ...data, source: 'user', sourceLabel: null },
         user.id,
       )
+      emitIssueChanged(issue.boardId, [issue.id])
+      return issue
     }),
   )
 
@@ -206,7 +215,9 @@ export const updateIssueFn = createServerFn({ method: 'POST' })
     requireAuth(async ({ user }, params) => {
       const projectId = await getIssueProjectId(params.id)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
-      return updateIssue(params.id, params.data)
+      const issue = await updateIssue(params.id, params.data)
+      emitIssueChanged(issue.boardId, [issue.id])
+      return issue
     }),
   )
 
@@ -228,7 +239,13 @@ export const moveIssuesFn = createServerFn({ method: 'POST' })
     requireAuth(async ({ user }, params) => {
       const projectId = await getIssueBoardProjectId(params.boardId)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
-      return moveIssuesToState(params.boardId, params.issueIds, params.stateId)
+      const moved = await moveIssuesToState(
+        params.boardId,
+        params.issueIds,
+        params.stateId,
+      )
+      emitIssueChanged(params.boardId, params.issueIds)
+      return moved
     }),
   )
 
@@ -242,7 +259,9 @@ export const deleteIssueFn = createServerFn({ method: 'POST' })
     requireAuth(async ({ user }, issueId) => {
       const projectId = await getIssueProjectId(issueId)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
-      return deleteIssue(issueId)
+      const issue = await deleteIssue(issueId)
+      emitIssueChanged(issue.boardId, [issue.id])
+      return issue
     }),
   )
 
@@ -263,7 +282,9 @@ export const deleteIssuesFn = createServerFn({ method: 'POST' })
     requireAuth(async ({ user }, params) => {
       const projectId = await getIssueBoardProjectId(params.boardId)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
-      return { deleted: await deleteIssues(params.boardId, params.issueIds) }
+      const deleted = await deleteIssues(params.boardId, params.issueIds)
+      emitIssueChanged(params.boardId, params.issueIds)
+      return { deleted }
     }),
   )
 
@@ -277,7 +298,9 @@ export const clearCompletedIssuesFn = createServerFn({ method: 'POST' })
     requireAuth(async ({ user }, boardId) => {
       const projectId = await getIssueBoardProjectId(boardId)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
-      return { deleted: await clearCompletedIssues(boardId) }
+      const deleted = await clearCompletedIssues(boardId)
+      emitBoardChanged(boardId)
+      return { deleted }
     }),
   )
 
@@ -305,7 +328,9 @@ export const createIssueStateFn = createServerFn({ method: 'POST' })
     requireAuth(async ({ user }, data) => {
       const projectId = await getIssueBoardProjectId(data.boardId)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
-      return createIssueState(data)
+      const state = await createIssueState(data)
+      emitBoardChanged(state.boardId)
+      return state
     }),
   )
 
@@ -321,7 +346,9 @@ export const updateIssueStateFn = createServerFn({ method: 'POST' })
     requireAuth(async ({ user }, params) => {
       const projectId = await getIssueStateProjectId(params.id)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
-      return updateIssueState(params.id, params.data)
+      const state = await updateIssueState(params.id, params.data)
+      emitBoardChanged(state.boardId)
+      return state
     }),
   )
 
@@ -337,7 +364,10 @@ export const moveIssueStateFn = createServerFn({ method: 'POST' })
     requireAuth(async ({ user }, params) => {
       const projectId = await getIssueStateProjectId(params.id)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
-      return moveIssueState(params.id, params.direction)
+      const boardId = (await findIssueStateById(params.id))?.boardId
+      const states = await moveIssueState(params.id, params.direction)
+      if (boardId) emitBoardChanged(boardId)
+      return states
     }),
   )
 
@@ -367,7 +397,10 @@ export const deleteIssueStateFn = createServerFn({ method: 'POST' })
     requireAuth(async ({ user }, params) => {
       const projectId = await getIssueStateProjectId(params.id)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
-      return deleteIssueState(params.id, params.reassignTo)
+      const boardId = (await findIssueStateById(params.id))?.boardId
+      const result = await deleteIssueState(params.id, params.reassignTo)
+      if (boardId) emitBoardChanged(boardId)
+      return result
     }),
   )
 
@@ -381,7 +414,9 @@ export const createIssueLabelFn = createServerFn({ method: 'POST' })
     requireAuth(async ({ user }, data) => {
       const projectId = await getIssueBoardProjectId(data.boardId)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
-      return createIssueLabel(data)
+      const label = await createIssueLabel(data)
+      emitBoardChanged(label.boardId)
+      return label
     }),
   )
 
@@ -397,7 +432,9 @@ export const updateIssueLabelFn = createServerFn({ method: 'POST' })
     requireAuth(async ({ user }, params) => {
       const projectId = await getIssueLabelProjectId(params.id)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
-      return updateIssueLabel(params.id, params.data)
+      const label = await updateIssueLabel(params.id, params.data)
+      emitBoardChanged(label.boardId)
+      return label
     }),
   )
 
@@ -427,7 +464,10 @@ export const deleteIssueLabelFn = createServerFn({ method: 'POST' })
     requireAuth(async ({ user }, params) => {
       const projectId = await getIssueLabelProjectId(params.id)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
-      return deleteIssueLabel(params.id, params.reassignTo)
+      const boardId = (await findIssueLabelById(params.id))?.boardId
+      const result = await deleteIssueLabel(params.id, params.reassignTo)
+      if (boardId) emitBoardChanged(boardId)
+      return result
     }),
   )
 
@@ -457,6 +497,8 @@ export const deleteIssueAttachmentFn = createServerFn({ method: 'POST' })
     requireAuth(async ({ user }, attachmentId) => {
       const projectId = await getIssueAttachmentProjectId(attachmentId)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
-      return deleteIssueAttachment(attachmentId)
+      const record = await deleteIssueAttachment(attachmentId)
+      if (record.issueId) emitIssueChanged(record.boardId, [record.issueId])
+      return record
     }),
   )

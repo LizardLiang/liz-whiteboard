@@ -10,6 +10,7 @@
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { getIssueBoardPage } from '@/lib/issue-board/server-functions'
+import { useIssueBoardSync } from '@/hooks/use-issue-board-sync'
 import { IssueDetailView } from '@/components/issues/IssueDetailView'
 import { classifyQueryFailure, isUnauthorizedError } from '@/lib/auth/errors'
 
@@ -47,6 +48,7 @@ function IssueDetailPage() {
     queryFn: () => getIssueBoardPage({ data: boardId }),
     enabled: Number.isInteger(issueNumber) && issueNumber >= 1,
   })
+  useIssueBoardSync(boardId)
 
   if (!Number.isInteger(issueNumber) || issueNumber < 1) {
     return <CenteredMessage title="Issue not found" />

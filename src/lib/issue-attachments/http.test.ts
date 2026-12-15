@@ -676,3 +676,56 @@ describe('Paste into a new issue', () => {
     expect(await findIssueAttachmentById(again.id)).not.toBeNull()
   })
 })
+
+describe('Attachment uploads push to the board', () => {
+  it('announces an upload to an existing issue, and stays quiet for a staged one', async () => {
+    const w = await world()
+    const issue = await createIssue(
+      { boardId: w.board.id, title: 't' },
+      w.owner.id,
+    )
+    const pushed: Array<{ ns: string; event: string; payload: unknown }> = []
+    ;(globalThis as { __lizSocketIO?: unknown }).__lizSocketIO = {
+      of: (ns: string) => ({
+        to: (room: string) => ({
+          emit: (event: string, payload: unknown) =>
+            pushed.push({ ns: `${ns}#${room}`, event, payload }),
+        }),
+      }),
+    }
+    try {
+      const staged = await handleUploadRequest(
+        upload({
+          cookie: w.cookies.editor,
+          boardId: w.board.id,
+          name: 'a.png',
+          type: 'image/png',
+          bytes: PNG,
+        }),
+      )
+      expect(staged.status).toBe(201)
+      expect(pushed).toEqual([])
+
+      const attached = await handleUploadRequest(
+        upload({
+          cookie: w.cookies.editor,
+          boardId: w.board.id,
+          issueId: issue.id,
+          name: 'b.bin',
+          type: '',
+          bytes: new TextEncoder().encode('data'),
+        }),
+      )
+      expect(attached.status).toBe(201)
+      expect(pushed).toEqual([
+        {
+          ns: `/issues/${w.board.id}#viewers`,
+          event: 'issue:changed',
+          payload: { boardId: w.board.id, issueIds: [issue.id] },
+        },
+      ])
+    } finally {
+      delete (globalThis as { __lizSocketIO?: unknown }).__lizSocketIO
+    }
+  })
+})

@@ -8,6 +8,7 @@ import { hasMinimumRole } from '@/lib/auth/permissions'
 import { logSampledError } from '@/lib/auth/log-sample'
 import {
   getCanvasBoardProjectId,
+  getIssueBoardProjectId,
   getWhiteboardProjectId,
 } from '@/data/resolve-project'
 
@@ -185,7 +186,30 @@ export async function requireCanvasBoardRole(
 }
 
 /**
- * The single RBAC decision both guards above share.
+ * The issue-board counterpart of `requireRole`: resolves the project through
+ * `getIssueBoardProjectId`, then applies the identical checks.
+ */
+export async function requireIssueBoardRole(
+  socket: {
+    data: { userId: string }
+    emit: (e: string, p: WSAuthErrorPayload) => void
+  },
+  boardId: string,
+  eventName: string,
+  minRole: EffectiveRole = 'EDITOR',
+): Promise<boolean> {
+  return denyUnlessRole(
+    socket,
+    () => getIssueBoardProjectId(boardId),
+    'issueBoard',
+    boardId,
+    eventName,
+    minRole,
+  )
+}
+
+/**
+ * The single RBAC decision the guards above share.
  *
  * Extracted rather than copied: two implementations of "deny unless the user
  * has this role" is exactly how one path ends up missing a check the other
@@ -199,7 +223,7 @@ async function denyUnlessRole(
     emit: (e: string, p: WSAuthErrorPayload) => void
   },
   resolveProjectId: () => Promise<string | null>,
-  resourceLabel: 'whiteboard' | 'canvasBoard',
+  resourceLabel: 'whiteboard' | 'canvasBoard' | 'issueBoard',
   resourceId: string,
   eventName: string,
   minRole: EffectiveRole,

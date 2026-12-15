@@ -91,6 +91,7 @@ import { findEffectiveRole } from '@/data/permission'
 import { hasMinimumRole } from '@/lib/auth/permissions'
 import { getWhiteboardProjectId } from '@/data/resolve-project'
 import { setupCanvasNamespace } from '@/lib/canvas-board/handlers'
+import { setupIssueNamespace } from '@/lib/issue-board/handlers'
 import { startAttachmentSweep } from '@/lib/issue-attachments/sweep'
 import { db } from '@/db'
 
@@ -203,6 +204,9 @@ export function initializeSocketIO(httpServer: HTTPServer): SocketIOServer {
   // and would deny every canvas event as not-found. Registered here so both
   // server.dev.ts and server.prod.ts pick it up from one call site.
   setupCanvasNamespace(io)
+
+  // Issue boards: receive-only push namespace, see src/lib/issue-board/emit.ts.
+  setupIssueNamespace(io)
 
   // Attachment storage directory + the 24 h staged-upload sweep.
   startAttachmentSweep()

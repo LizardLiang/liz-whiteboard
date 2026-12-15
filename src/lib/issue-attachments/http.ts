@@ -27,6 +27,7 @@ import { startAttachmentSweep } from './sweep'
 import { createFixedWindowRateLimiter, extractClientIp } from '@/lib/rate-limit'
 import { getSessionFromCookie } from '@/lib/auth/cookies'
 import { requireServerFnRole } from '@/lib/auth/require-role'
+import { emitIssueChanged } from '@/lib/issue-board/emit'
 import { findIssueById } from '@/data/issue'
 import {
   attachmentUrl,
@@ -197,6 +198,7 @@ export async function handleUploadRequest(request: Request): Promise<Response> {
       claimedMime: file.type,
       bytes,
     })
+    if (record.issueId) emitIssueChanged(record.boardId, [record.issueId])
     return json(
       {
         id: record.id,

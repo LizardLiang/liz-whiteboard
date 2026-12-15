@@ -29,7 +29,7 @@ import {
   updateIssueStateFn,
 } from '@/lib/issue-board/server-functions'
 import { isUnauthorizedError } from '@/lib/auth/errors'
-import { updateWithRevision } from '@/lib/issue-board/mutate'
+import { isConflictMessage, updateWithRevision } from '@/lib/issue-board/mutate'
 
 type IssuePatch = UpdateIssue
 type NewIssue = Omit<CreateIssue, 'boardId'>
@@ -55,7 +55,13 @@ export function useIssueBoardActions(boardId: string) {
         await refetch()
         return result as Exclude<T, AuthErrorResponse>
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : 'Update failed')
+        toast.error(
+          isConflictMessage(error)
+            ? 'Someone else changed this issue. It has been refreshed; try again.'
+            : error instanceof Error
+              ? error.message
+              : 'Update failed',
+        )
         await refetch()
         return undefined
       }
