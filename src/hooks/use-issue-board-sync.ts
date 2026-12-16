@@ -8,8 +8,8 @@
 import { useEffect } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { io } from 'socket.io-client'
-import type { QueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
+import type { QueryClient } from '@tanstack/react-query'
 import { issueAttachmentsKey } from '@/hooks/use-issue-upload'
 import {
   SERVER_ERROR_EVENT,
