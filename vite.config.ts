@@ -5,6 +5,7 @@ import viteReact from '@vitejs/plugin-react'
 import viteTsConfigPaths from 'vite-tsconfig-paths'
 import tailwindcss from '@tailwindcss/vite'
 import { version } from './package.json'
+import { APP_IMG_CSP } from './src/lib/csp'
 import type { Plugin } from 'vite'
 
 /**
@@ -84,7 +85,6 @@ function tanstackStartClientVirtualModules(): Plugin {
 
 const SOCKET_IO_DEV_PORT = 3010
 
-const APP_IMG_CSP = "img-src 'self' data: blob:"
 const ATTACHMENT_CSP = "sandbox; default-src 'none'"
 
 const config = defineConfig({

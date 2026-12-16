@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   DOWNLOAD_SECURITY_HEADERS,
+  MAX_UPLOADS_IN_FLIGHT_PER_USER,
   _resetAttachmentRateLimitsForTests,
   handleDownloadRequest,
   handleUploadRequest,
@@ -968,5 +969,100 @@ describe('Storage failures and sweeps', () => {
     expect(
       sweepIssueAttachments(Date.now() + 2 * 60 * 60 * 1000).blobsRemoved,
     ).toBe(1)
+  })
+})
+
+/** An upload whose body stalls after the first bytes until `finish` is called. */
+function stalledUpload(cookie: string, boardId: string) {
+  let controller!: ReadableStreamDefaultController<Uint8Array>
+  const boundary = 'xBOUNDARYx'
+  const body = new ReadableStream<Uint8Array>({
+    start(c) {
+      controller = c
+      c.enqueue(
+        new TextEncoder().encode(
+          `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="s.bin"\r\nContent-Type: application/octet-stream\r\n\r\n`,
+        ),
+      )
+    },
+  })
+  const request = new Request(
+    `http://localhost/api/issue-attachments?boardId=${boardId}`,
+    {
+      method: 'POST',
+      body,
+      headers: {
+        cookie,
+        'content-type': `multipart/form-data; boundary=${boundary}`,
+      },
+      duplex: 'half',
+    } as RequestInit,
+  )
+  return {
+    request,
+    abort: () => controller.error(new Error('client went away')),
+  }
+}
+
+describe('Uploads in flight per user (N6)', () => {
+  it('answers 429 beyond the slot limit and frees a slot when an upload ends', async () => {
+    const w = await world()
+    const stalled = Array.from({ length: MAX_UPLOADS_IN_FLIGHT_PER_USER }, () =>
+      stalledUpload(w.cookies.editor, w.board.id),
+    )
+    const running = stalled.map((s) => handleUploadRequest(s.request))
+    // Let both reach the body read.
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
+    const extra = await handleUploadRequest(
+      upload({
+        cookie: w.cookies.editor,
+        boardId: w.board.id,
+        name: 'a.bin',
+        type: '',
+        bytes: new Uint8Array([1]),
+      }),
+    )
+    expect(extra.status).toBe(429)
+    expect(attachmentRows()).toBe(0)
+
+    // Another user is not affected.
+    const other = await handleUploadRequest(
+      upload({
+        cookie: w.cookies.owner,
+        boardId: w.board.id,
+        name: 'b.bin',
+        type: '',
+        bytes: new Uint8Array([2]),
+      }),
+    )
+    expect(other.status).toBe(201)
+
+    stalled[0].abort()
+    expect((await running[0]).status).toBe(400)
+    const again = await handleUploadRequest(
+      upload({
+        cookie: w.cookies.editor,
+        boardId: w.board.id,
+        name: 'c.bin',
+        type: '',
+        bytes: new Uint8Array([3]),
+      }),
+    )
+    expect(again.status).toBe(201)
+
+    stalled[1].abort()
+    await running[1]
+  })
+})
+
+describe('A client that drops the connection mid-body (S-8)', () => {
+  it('gets 400, not a server error', async () => {
+    const w = await world()
+    const s = stalledUpload(w.cookies.editor, w.board.id)
+    const pending = handleUploadRequest(s.request)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    s.abort()
+    expect((await pending).status).toBe(400)
   })
 })

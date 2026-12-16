@@ -18,6 +18,7 @@ import type { IncomingMessage } from 'node:http'
 import { db } from '@/db'
 import { findEffectiveRole } from '@/data/permission'
 import { hasMinimumRole } from '@/lib/auth/permissions'
+import { isSocketSessionExpired } from '@/lib/auth/socket-handshake'
 
 // ─── Namespace names ────────────────────────────────────────────────────────
 
@@ -208,50 +209,145 @@ export function disconnectSession(sessionId: string): number {
   return count
 }
 
-function sessionIsLive(sessionId: string): boolean {
-  const row = db
-    .prepare('SELECT "expiresAt" FROM "Session" WHERE "id" = ?')
-    .get(sessionId) as { expiresAt: number } | undefined
-  return row !== undefined && Number(row.expiresAt) > Date.now()
+/** Session ids still stored and unexpired, looked up in batches. */
+function liveSessionIds(sessionIds: Array<string>): Set<string> {
+  const live = new Set<string>()
+  const now = Date.now()
+  const BATCH = 500
+  for (let i = 0; i < sessionIds.length; i += BATCH) {
+    const chunk = sessionIds.slice(i, i + BATCH)
+    const rows = db
+      .prepare(
+        `SELECT "id", "expiresAt" FROM "Session" WHERE "id" IN (${chunk.map(() => '?').join(',')})`,
+      )
+      .all(...chunk) as Array<{ id: string; expiresAt: number }>
+    for (const row of rows) {
+      if (Number(row.expiresAt) > now) live.add(row.id)
+    }
+  }
+  return live
+}
+
+/** Run a lookup; on a throw try once more, then let the caller fail closed. */
+async function withOneRetry<T>(lookup: () => Promise<T> | T): Promise<T> {
+  try {
+    return await lookup()
+  } catch {
+    return await lookup()
+  }
+}
+
+let recheckInFlight = false
+
+/**
+ * Re-check every tracked socket. A socket is cut when:
+ *   - its expiry has passed (every socket has one: a cookie session's expiry,
+ *     or the 120 s collab-JWT `exp`; an OAuth grant that was revoked stops
+ *     minting tokens, so its sockets end at the next expiry);
+ *   - its browser session row is gone or expired;
+ *   - the user no longer holds VIEWER on the socket's project;
+ *   - a lookup it depends on failed twice in a row (fail closed: a revoked
+ *     socket must not outlive a database fault).
+ * Queries are batched: one Session query for the tick, one role lookup per
+ * (user, project) pair. A tick that starts while the previous one still runs
+ * does nothing.
+ */
+export async function recheckTrackedSockets(): Promise<number> {
+  if (recheckInFlight) return 0
+  recheckInFlight = true
+  try {
+    let cutCount = 0
+    let remaining: Array<GuardedSocket> = []
+    for (const socket of [...registry()]) {
+      if (isSocketSessionExpired(socket)) {
+        cut(socket, true)
+        cutCount += 1
+      } else {
+        remaining.push(socket)
+      }
+    }
+
+    const sessionIds = [
+      ...new Set(
+        remaining
+          .map((s) => s.data.sessionId)
+          .filter((id): id is string => typeof id === 'string' && id !== ''),
+      ),
+    ]
+    if (sessionIds.length > 0) {
+      let live: Set<string> | null = null
+      try {
+        live = await withOneRetry(() => liveSessionIds(sessionIds))
+      } catch (error) {
+        console.error('[socket-guard] session recheck failed twice', error)
+      }
+      const stillOpen: Array<GuardedSocket> = []
+      for (const socket of remaining) {
+        const sid = socket.data.sessionId
+        const hasSession = typeof sid === 'string' && sid !== ''
+        if (hasSession && (live === null || !live.has(sid))) {
+          cut(socket, true)
+          cutCount += 1
+        } else {
+          stillOpen.push(socket)
+        }
+      }
+      remaining = stillOpen
+    }
+
+    const roleOk = new Map<string, Promise<boolean>>()
+    const checkRole = (userId: string, projectId: string): Promise<boolean> => {
+      const key = `${userId}:${projectId}`
+      let pending = roleOk.get(key)
+      if (!pending) {
+        pending = withOneRetry(() => findEffectiveRole(userId, projectId))
+          .then((role) => hasMinimumRole(role, 'VIEWER'))
+          .catch((error) => {
+            console.error('[socket-guard] role recheck failed twice', error)
+            return false
+          })
+        roleOk.set(key, pending)
+      }
+      return pending
+    }
+    for (const socket of remaining) {
+      const projectId = socket.data.projectId
+      if (typeof projectId !== 'string') continue
+      if (!(await checkRole(socket.data.userId as string, projectId))) {
+        cut(socket, false)
+        cutCount += 1
+      }
+    }
+    return cutCount
+  } finally {
+    recheckInFlight = false
+  }
 }
 
 /**
- * Re-check every tracked socket: a browser session that is gone or expired, or
- * a user who no longer holds VIEWER on the socket's project, loses the socket.
- * A collab-JWT socket (empty sessionId, the MCP server) has no session row and
- * a 120 s token; only its role is re-checked, as before. A failed lookup keeps
- * the socket for this round and is tried again on the next one.
+ * Admit a freshly connected socket to a board namespace: refuse one whose
+ * expiry has already passed, run the namespace's authorisation (which resolves
+ * the project id once), bind the project and start tracking. Returns the
+ * project id, or null when the socket was disconnected. Every namespace calls
+ * this, so the expiry rule and the tracking live in one place.
  */
-export async function recheckTrackedSockets(): Promise<number> {
-  let cutCount = 0
-  for (const socket of [...registry()]) {
-    try {
-      const sessionId = socket.data.sessionId
-      if (typeof sessionId === 'string' && sessionId !== '') {
-        if (!sessionIsLive(sessionId)) {
-          cut(socket, true)
-          cutCount += 1
-          continue
-        }
-      }
-      const projectId = socket.data.projectId
-      if (typeof projectId === 'string') {
-        const role = await findEffectiveRole(
-          socket.data.userId as string,
-          projectId,
-        )
-        if (!hasMinimumRole(role, 'VIEWER')) {
-          cut(socket, false)
-          cutCount += 1
-        }
-      }
-    } catch (error) {
-      console.error('[socket-guard] recheck failed for a socket', error)
-    }
+export async function admitSocket(
+  socket: GuardedSocket & { data: Record<string, unknown> },
+  authorize: () => Promise<string | null>,
+): Promise<string | null> {
+  if (isSocketSessionExpired(socket)) {
+    cut(socket, true)
+    return null
   }
-  return cutCount
+  const projectId = await authorize()
+  if (!projectId) {
+    socket.disconnect(true)
+    return null
+  }
+  bindSocketProject(socket, projectId)
+  trackSocket(socket)
+  return projectId
 }
-
 export const SOCKET_RECHECK_INTERVAL_MS = 60_000
 
 /** Start the periodic re-check. The timer never keeps the process alive. */

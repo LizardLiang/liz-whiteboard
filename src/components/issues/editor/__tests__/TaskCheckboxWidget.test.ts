@@ -59,7 +59,10 @@ describe('TaskCheckboxWidget.ignoreEvent', () => {
 })
 
 describe('TaskCheckboxWidget click', () => {
-  function clickIn(editable: boolean): { dispatch: ReturnType<typeof vi.fn> } {
+  function clickIn(editable: boolean): {
+    dispatch: ReturnType<typeof vi.fn>
+    input: HTMLInputElement
+  } {
     const dispatch = vi.fn()
     const view = {
       state: EditorState.create({
@@ -71,7 +74,7 @@ describe('TaskCheckboxWidget click', () => {
     } as unknown as EditorView
     const input = new TaskCheckboxWidget(false).toDOM(view) as HTMLInputElement
     input.click()
-    return { dispatch }
+    return { dispatch, input }
   }
 
   it('toggles the marker in an editable editor', () => {
@@ -82,5 +85,9 @@ describe('TaskCheckboxWidget click', () => {
 
   it('leaves the document alone in a read-only editor', () => {
     expect(clickIn(false).dispatch).not.toHaveBeenCalled()
+  })
+
+  it('shows no tick after a read-only click', () => {
+    expect(clickIn(false).input.checked).toBe(false)
   })
 })

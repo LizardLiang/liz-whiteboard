@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   MAX_JSON_BODY_BYTES,
+  RequestBodyAbortedError,
   forbiddenResponse,
   readBodyWithLimit,
   readJsonBody,
@@ -102,5 +103,31 @@ describe('forbiddenResponse', () => {
     const res = forbiddenResponse()
     expect(res.status).toBe(403)
     expect(((await res.json()) as { error: string }).error).toBe('FORBIDDEN')
+  })
+})
+
+describe('a client that drops the connection mid-body (S-8)', () => {
+  const dropped = () =>
+    new Request('http://localhost/x', {
+      method: 'POST',
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"a":'))
+          controller.error(new Error('aborted'))
+        },
+      }),
+      headers: { 'content-type': 'application/json' },
+      duplex: 'half',
+    } as RequestInit)
+
+  it('readJsonBody answers 400, not a thrown error', async () => {
+    const result = await readJsonBody(dropped())
+    expect('response' in result && result.response.status).toBe(400)
+  })
+
+  it('readBodyWithLimit throws RequestBodyAbortedError', async () => {
+    await expect(readBodyWithLimit(dropped(), 1000)).rejects.toBeInstanceOf(
+      RequestBodyAbortedError,
+    )
   })
 })

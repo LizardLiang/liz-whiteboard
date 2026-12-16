@@ -39,13 +39,11 @@ import {
   authenticateSocketHandshake,
   isSocketSessionExpired,
 } from '@/lib/auth/socket-handshake'
-import { requireCanvasBoardRole } from '@/lib/auth/require-role'
-import { getCanvasBoardProjectId } from '@/data/resolve-project'
 import {
-  bindSocketProject,
-  boardNamespaceRegex,
-  trackSocket,
-} from '@/lib/auth/socket-guard'
+  canvasBoardProjectIfRole,
+  requireCanvasBoardRole,
+} from '@/lib/auth/require-role'
+import { admitSocket, boardNamespaceRegex } from '@/lib/auth/socket-guard'
 
 /**
  * Ack payload for canvas mutations. Structurally the same union
@@ -419,18 +417,10 @@ export function setupCanvasNamespace(ioServer: SocketIOServer): void {
 
     // Authentication is not authorisation: the handshake middleware proved
     // who this is, not that they may see this board.
-    if (await requireCanvasBoardRole(socket, boardId, 'connection', 'VIEWER')) {
-      socket.disconnect(true)
-      return
-    }
-
-    const projectId = await getCanvasBoardProjectId(boardId)
-    if (!projectId) {
-      socket.disconnect(true)
-      return
-    }
-    bindSocketProject(socket, projectId)
-    trackSocket(socket)
+    const admitted = await admitSocket(socket, () =>
+      canvasBoardProjectIfRole(socket, boardId, 'connection', 'VIEWER'),
+    )
+    if (!admitted) return
 
     // No CollaborationSession row and no active-user list: that table
     // foreign-keys Whiteboard, and presence is out of scope (plan E2). The

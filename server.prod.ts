@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url'
 // @ts-expect-error — Nitro build output has no type declarations
 import { middleware } from './.output/server/index.mjs'
 import { initializeSocketIO } from './src/routes/api/collaboration'
+import { ensureDefaultCsp } from './src/lib/csp'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 const port = Number(process.env.PORT) || 3000
@@ -87,6 +88,8 @@ const server = createServer(async (req, res) => {
   // Try serving static files first (bypasses SSR auth)
   const served = await serveStatic(req, res)
   if (!served) {
+    // routeRules never reach a redirect or an error page; see src/lib/csp.ts.
+    ensureDefaultCsp(res)
     middleware(req, res)
   }
 })

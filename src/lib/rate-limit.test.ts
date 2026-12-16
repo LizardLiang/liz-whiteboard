@@ -5,7 +5,11 @@
 // src/routes/api/collab-token.ts.
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createFixedWindowRateLimiter, extractClientIp } from './rate-limit'
+import {
+  createFixedWindowRateLimiter,
+  extractClientIp,
+  parseTrustedHops,
+} from './rate-limit'
 
 describe('createFixedWindowRateLimiter', () => {
   it('allows requests under the limit', () => {
@@ -83,11 +87,11 @@ describe('extractClientIp: trusted-proxy last-hop extraction (W2 fix)', () => {
     expect(extractClientIp(request)).toBe('203.0.113.9')
   })
 
-  it('falls back to x-real-ip when X-Forwarded-For is absent', () => {
+  it('does not believe x-real-ip, which a client can set', () => {
     const request = new Request('http://localhost/', {
       headers: { 'x-real-ip': '198.51.100.7' },
     })
-    expect(extractClientIp(request)).toBe('198.51.100.7')
+    expect(extractClientIp(request)).toBe('unknown')
   })
 
   it('falls back to "unknown" when neither header is present', () => {
@@ -107,16 +111,78 @@ describe('extractClientIp: TRUST_PROXY gate (S15)', () => {
     expect(extractClientIp(forged())).toBe('unknown')
   })
 
-  it.each(['', '0', 'false', 'FALSE'])(
-    'ignores the headers when TRUST_PROXY is %j',
-    (value) => {
-      process.env.TRUST_PROXY = value
-      expect(extractClientIp(forged())).toBe('unknown')
-    },
-  )
+  it.each([
+    '',
+    '0',
+    'false',
+    'FALSE',
+    'off',
+    'no',
+    'disabled',
+    'yes',
+    '-1',
+    '1.5',
+    'abc',
+  ])('ignores the headers when TRUST_PROXY is %j', (value) => {
+    process.env.TRUST_PROXY = value
+    expect(extractClientIp(forged())).toBe('unknown')
+  })
 
   it('honours the last hop when TRUST_PROXY is set', () => {
     process.env.TRUST_PROXY = '1'
     expect(extractClientIp(forged())).toBe('forged-1')
+  })
+})
+
+describe('TRUST_PROXY hop count (N7, S-1)', () => {
+  it.each([
+    ['1', 1],
+    ['true', 1],
+    ['TRUE', 1],
+    ['2', 2],
+    [' 3 ', 3],
+    ['0', 0],
+    ['off', 0],
+    ['no', 0],
+    ['disabled', 0],
+    ['-2', 0],
+    ['2x', 0],
+    [undefined, 0],
+  ])('parses %j as %i hops', (value, hops) => {
+    expect(parseTrustedHops(value)).toBe(hops)
+  })
+
+  const request = (xff: string) =>
+    new Request('http://localhost/', { headers: { 'x-forwarded-for': xff } })
+
+  it('picks the Nth entry from the right for N hops', () => {
+    process.env.TRUST_PROXY = '2'
+    expect(extractClientIp(request('forged, 203.0.113.9, 10.0.0.2'))).toBe(
+      '203.0.113.9',
+    )
+  })
+
+  it('two clients behind a proxy chain get distinct buckets with the right hop count', () => {
+    process.env.TRUST_PROXY = '2'
+    const a = extractClientIp(request('203.0.113.1, 172.18.0.1'))
+    const b = extractClientIp(request('203.0.113.2, 172.18.0.1'))
+    expect(a).not.toBe(b)
+  })
+
+  it('with one hop configured but two proxies, every client shares the gateway bucket', () => {
+    process.env.TRUST_PROXY = '1'
+    const a = extractClientIp(request('203.0.113.1, 172.18.0.1'))
+    const b = extractClientIp(request('203.0.113.2, 172.18.0.1'))
+    expect(a).toBe(b)
+  })
+
+  it('is unknown when the chain is shorter than the trusted hops', () => {
+    process.env.TRUST_PROXY = '3'
+    expect(extractClientIp(request('203.0.113.9'))).toBe('unknown')
+  })
+
+  it('is unknown with no X-Forwarded-For at all', () => {
+    process.env.TRUST_PROXY = '1'
+    expect(extractClientIp(new Request('http://localhost/'))).toBe('unknown')
   })
 })

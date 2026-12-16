@@ -3,6 +3,7 @@
 
 import { createServerFn } from '@tanstack/react-start'
 import { requireAuth } from '@/lib/auth/middleware'
+import { grantPermissionAs } from '@/lib/auth/grant-permission'
 import { hasMinimumRole } from '@/lib/auth/permissions'
 import {
   deleteProjectMember,
@@ -11,7 +12,7 @@ import {
   upsertProjectMember,
 } from '@/data/permission'
 import { disconnectUserFromProject } from '@/lib/auth/socket-guard'
-import { findUserByEmail, findUserById } from '@/data/user'
+import { findUserById } from '@/data/user'
 import { findProjectById } from '@/data/project'
 import {
   grantPermissionSchema,
@@ -86,39 +87,9 @@ export const grantPermission = createServerFn({ method: 'POST' })
           message: 'Only ADMIN or OWNER can grant permissions',
         }
       }
-
-      // Find target user by email
-      const targetUser = await findUserByEmail(data.email)
-      if (!targetUser) {
-        return {
-          error: 'USER_NOT_FOUND' as const,
-          status: 404,
-          message: 'No user found with that email address',
-        }
-      }
-
-      // Prevent modifying the owner
-      const project = await findProjectById(data.projectId)
-      if (project?.ownerId === targetUser.id) {
-        return {
-          error: 'FORBIDDEN' as const,
-          status: 403,
-          message: "Cannot modify the project owner's access",
-        }
-      }
-
-      // Upsert the permission (create or update)
-      const member = await upsertProjectMember({
-        projectId: data.projectId,
-        userId: targetUser.id,
-        role: data.role,
-      })
-      disconnectUserFromProject(targetUser.id, data.projectId)
-
-      return { success: true, member }
+      return grantPermissionAs(effectiveRole, data)
     }),
   )
-
 /**
  * Update a user's role on a project.
  * Requires ADMIN or OWNER. Only OWNER can change an ADMIN's role.

@@ -144,6 +144,27 @@ export async function requireRole(
   eventName: string,
   minRole: EffectiveRole = 'EDITOR',
 ): Promise<boolean> {
+  return (
+    (await whiteboardProjectIfRole(
+      socket,
+      whiteboardId,
+      eventName,
+      minRole,
+    )) === null
+  )
+}
+
+/** Like 
+equireRole, but returns the project id when allowed, else null. */
+export function whiteboardProjectIfRole(
+  socket: {
+    data: { userId: string }
+    emit: (e: string, p: WSAuthErrorPayload) => void
+  },
+  whiteboardId: string,
+  eventName: string,
+  minRole: EffectiveRole = 'EDITOR',
+): Promise<string | null> {
   return denyUnlessRole(
     socket,
     () => getWhiteboardProjectId(whiteboardId),
@@ -175,6 +196,23 @@ export async function requireCanvasBoardRole(
   eventName: string,
   minRole: EffectiveRole = 'EDITOR',
 ): Promise<boolean> {
+  return (
+    (await canvasBoardProjectIfRole(socket, boardId, eventName, minRole)) ===
+    null
+  )
+}
+
+/** Like 
+equireCanvasBoardRole, but returns the project id when allowed. */
+export function canvasBoardProjectIfRole(
+  socket: {
+    data: { userId: string }
+    emit: (e: string, p: WSAuthErrorPayload) => void
+  },
+  boardId: string,
+  eventName: string,
+  minRole: EffectiveRole = 'EDITOR',
+): Promise<string | null> {
   return denyUnlessRole(
     socket,
     () => getCanvasBoardProjectId(boardId),
@@ -198,6 +236,23 @@ export async function requireIssueBoardRole(
   eventName: string,
   minRole: EffectiveRole = 'EDITOR',
 ): Promise<boolean> {
+  return (
+    (await issueBoardProjectIfRole(socket, boardId, eventName, minRole)) ===
+    null
+  )
+}
+
+/** Like 
+equireIssueBoardRole, but returns the project id when allowed. */
+export function issueBoardProjectIfRole(
+  socket: {
+    data: { userId: string }
+    emit: (e: string, p: WSAuthErrorPayload) => void
+  },
+  boardId: string,
+  eventName: string,
+  minRole: EffectiveRole = 'EDITOR',
+): Promise<string | null> {
   return denyUnlessRole(
     socket,
     () => getIssueBoardProjectId(boardId),
@@ -227,16 +282,17 @@ async function denyUnlessRole(
   resourceId: string,
   eventName: string,
   minRole: EffectiveRole,
-): Promise<boolean> {
+): Promise<string | null> {
   const userId = socket.data.userId
   let role: EffectiveRole | null = null
+  let projectId: string | null
   try {
-    const projectId = await resolveProjectId()
+    projectId = await resolveProjectId()
     if (!projectId) {
       // SEC-ERR-03: not-found is indistinguishable from unauthorized
       emitAuthDenied(socket, eventName, 'FORBIDDEN')
       incrementDenialCounter(userId, eventName)
-      return true
+      return null
     }
     role = await findEffectiveRole(userId, projectId)
   } catch (error) {
@@ -249,7 +305,7 @@ async function denyUnlessRole(
     })
     emitAuthDenied(socket, eventName, 'FORBIDDEN')
     incrementDenialCounter(userId, eventName)
-    return true
+    return null
   }
   if (!hasMinimumRole(role, minRole)) {
     emitAuthDenied(socket, eventName, 'FORBIDDEN')
@@ -257,9 +313,9 @@ async function denyUnlessRole(
     console.warn(
       `[auth] RBAC denied: user=${userId} event=${eventName} ${resourceLabel}=${resourceId} role=${role ?? 'none'} required=${minRole}`,
     )
-    return true
+    return null
   }
-  return false
+  return projectId
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -89,7 +89,9 @@ function assertStorageAvailable(
     )
   }
   const free = freeDiskBytes()
-  if (free !== null && free - incoming < limits.minFreeDiskBytes) {
+  // An unreadable free-space figure refuses the upload: a floor that cannot be
+  // measured is not a floor that holds.
+  if (free === null || free - incoming < limits.minFreeDiskBytes) {
     throw new AttachmentRejectedError(
       'The server is low on disk space, so files cannot be attached right now.',
       507,

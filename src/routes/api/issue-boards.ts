@@ -30,6 +30,7 @@ import type { IssueBoard, IssueLabelRecord, IssueRecord } from '@/data/models'
 import { emitBoardChanged } from '@/lib/issue-board/emit'
 import { issueCodeFormatter } from '@/lib/issue-board/issue-key'
 import {
+  FORBIDDEN_MESSAGE,
   authenticateCollabRequest,
   createRouteRateLimits,
   formatZodIssue,
@@ -200,12 +201,7 @@ class RouteError extends Error {
 const notFound = (what: string) =>
   new RouteError(404, 'NOT_FOUND', `${what} not found.`)
 /** The one answer for a missing row and a row the caller may not touch. */
-const forbidden = () =>
-  new RouteError(
-    403,
-    'FORBIDDEN',
-    'You do not have access to perform this action, or it does not exist.',
-  )
+const forbidden = () => new RouteError(403, 'FORBIDDEN', FORBIDDEN_MESSAGE)
 const badRequest = (message: string) =>
   new RouteError(400, 'invalid_request', message)
 

@@ -1,60 +1,48 @@
 // src/lib/rate-limit.ts
 // Shared per-IP fixed-window rate limiter + trusted-proxy client-IP
-// extraction. Used by src/routes/oauth/register.ts and
-// src/routes/api/collab-token.ts (previously duplicated independently in
-// each file — W5 fix).
+// extraction. Used by every route with a per-IP limit (oauth register,
+// collab-token, the JWT API routes, attachment upload).
 //
-// TRUST BOUNDARY (W2 fix): this app is deployed behind a single reverse
-// proxy hop (see the Docker Compose / prod topology — a proxy terminates
-// TLS in front of the app; the app process is never reached directly from
-// the public internet). A well-behaved single-hop proxy APPENDS the real
-// connecting peer's IP as the LAST entry of X-Forwarded-For (e.g. nginx's
-// `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for` appends to,
-// rather than replaces, whatever XFF the client sent) — an attacker can
-// prepend arbitrary spoofed values, but the last hop is always the value
-// the trusted proxy itself observed and wrote.
+// A well-behaved proxy APPENDS the peer it saw to X-Forwarded-For (nginx's
+// `$proxy_add_x_forwarded_for`), so the left side of the header is whatever the
+// client sent and only the entries the trusted proxies wrote, counted from the
+// right, can be believed. Trusting the FIRST entry would let any caller rotate
+// the header and get a fresh rate-limit bucket on every request.
 //
-// The previous implementation trusted the FIRST (left-most) XFF value, which
-// is exactly the attacker-controlled part of the header — any caller could
-// set `X-Forwarded-For: <random-value>` on every request and get a fresh
-// rate-limit bucket each time, defeating the limiter entirely.
+// TRUST_PROXY is the number of trusted proxy hops in front of the app. "1" or
+// "true" means one hop, a positive integer means that many, and anything else
+// (unset, "", "0", "false", "off", "no", "disabled", garbage) means none: the
+// headers are ignored and every caller shares the key "unknown". Without that
+// a client that reaches the app directly (`docker run -p 3000:3000`) could
+// forge the header to get a fresh bucket per request, and routes with only a
+// per-IP limit (collab-token, oauth register) would allow that many requests
+// per window for ALL clients together. Set it whenever a proxy fronts the app.
 //
-// If the deployment topology changes (additional proxy hops, a CDN in
-// front, etc.), this single-hop assumption must be revisited — e.g. by
-// trusting the Nth-from-last hop, or switching to a platform-provided
-// "real IP" header that the edge guarantees clients cannot set.
+// With N hops, each trusted proxy appended the peer it saw, so the client is
+// the Nth entry from the right; everything left of it is client-supplied.
 //
-// TRUST_PROXY: those headers are only believed when the TRUST_PROXY
-// environment variable is set (to anything but "", "0" or "false"), i.e. when
-// an operator states the app sits behind that proxy. Without it a client that
-// reaches the app directly (`docker run -p 3000:3000`) could forge the header
-// to get a fresh bucket per request, so the headers are ignored and every
-// caller shares the key "unknown". Per-IP limits then become one global limit:
-// routes that have only a per-IP limit (collab-token, oauth register) allow
-// that many requests per window for ALL clients together. Set TRUST_PROXY
-// whenever a proxy fronts the app, so each client gets its own bucket.
-export function isProxyTrusted(): boolean {
-  const flag = (process.env.TRUST_PROXY ?? '').trim().toLowerCase()
-  return flag !== '' && flag !== '0' && flag !== 'false'
+// This is the only place a client IP is derived.
+
+/** Trusted proxy hop count from a TRUST_PROXY value; 0 means untrusted. */
+export function parseTrustedHops(value: string | undefined): number {
+  const flag = (value ?? '').trim().toLowerCase()
+  if (flag === '1' || flag === 'true') return 1
+  if (/^[1-9]\d{0,2}$/.test(flag)) return Number(flag)
+  return 0
 }
 
 export function extractClientIp(request: Request): string {
-  if (!isProxyTrusted()) return 'unknown'
-  const xff = request.headers.get('x-forwarded-for')
-  if (xff) {
-    const hops = xff
-      .split(',')
-      .map((hop) => hop.trim())
-      .filter(Boolean)
-    if (hops.length > 0) {
-      // Last hop = appended by our single trusted proxy; not spoofable by
-      // the client without also controlling the proxy.
-      return hops[hops.length - 1]
-    }
-  }
-  return request.headers.get('x-real-ip') ?? 'unknown'
+  const hopCount = parseTrustedHops(process.env.TRUST_PROXY)
+  if (hopCount === 0) return 'unknown'
+  const hops = (request.headers.get('x-forwarded-for') ?? '')
+    .split(',')
+    .map((hop) => hop.trim())
+    .filter(Boolean)
+  // Fewer entries than trusted hops: the request skipped a proxy, so no entry
+  // is known to be proxy-written.
+  if (hops.length < hopCount) return 'unknown'
+  return hops[hops.length - hopCount]
 }
-
 interface RateLimitEntry {
   count: number
   windowStart: number

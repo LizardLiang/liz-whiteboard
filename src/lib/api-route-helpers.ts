@@ -48,12 +48,11 @@ export function jsonError(
  * The answer for a row that does not exist and for a row the caller may not touch. One
  * response for both, so a holder of a valid token cannot probe which ids exist (SEC-ERR-03).
  */
+export const FORBIDDEN_MESSAGE =
+  'You do not have access to perform this action, or it does not exist.'
+
 export function forbiddenResponse(): Response {
-  return jsonError(
-    'FORBIDDEN',
-    'You do not have access to perform this action, or it does not exist.',
-    403,
-  )
+  return jsonError('FORBIDDEN', FORBIDDEN_MESSAGE, 403)
 }
 
 /** First Zod issue, rendered as "<path>: <message>" without echoing the value. */
@@ -69,9 +68,12 @@ export function formatZodIssue(error: z.ZodError): string {
 }
 
 /** The two in-process rate-limit buckets of one route. */
-export function createRouteRateLimits() {
+export function createRouteRateLimits(opts: { userMax?: number } = {}) {
   const ip = createFixedWindowRateLimiter({ max: 600, windowMs: 60_000 })
-  const user = createFixedWindowRateLimiter({ max: 120, windowMs: 60_000 })
+  const user = createFixedWindowRateLimiter({
+    max: opts.userMax ?? 120,
+    windowMs: 60_000,
+  })
   return {
     checkIp: (key: string) => ip.check(key),
     checkUser: (key: string) => user.check(key),
@@ -144,10 +146,19 @@ export async function authenticateCollabRequest(
   return { userId }
 }
 
+/** The client closed the connection before the whole body arrived. */
+export class RequestBodyAbortedError extends Error {
+  constructor() {
+    super('The request body was not fully received')
+    this.name = 'RequestBodyAbortedError'
+  }
+}
+
 /**
  * Reads the body, giving up the moment it passes `limit`. The count is of the bytes actually
  * received, so a chunked body or one with a false Content-Length is stopped too. Returns null
- * when the limit was passed; the rest of the stream is cancelled unread.
+ * when the limit was passed; the rest of the stream is cancelled unread. Throws
+ * RequestBodyAbortedError when the client drops the connection mid-body.
  */
 export async function readBodyWithLimit(
   request: Request,
@@ -158,7 +169,13 @@ export async function readBodyWithLimit(
   const chunks: Array<Uint8Array> = []
   let total = 0
   for (;;) {
-    const { done, value } = await reader.read()
+    let chunk: ReadableStreamReadResult<Uint8Array>
+    try {
+      chunk = await reader.read()
+    } catch {
+      throw new RequestBodyAbortedError()
+    }
+    const { done, value } = chunk
     if (done) break
     total += value.byteLength
     if (total > limit) {
@@ -201,7 +218,19 @@ export async function readJsonBody(
   if (Number.isFinite(declared) && declared > MAX_JSON_BODY_BYTES) {
     return tooLarge
   }
-  const bytes = await readBodyWithLimit(request, MAX_JSON_BODY_BYTES)
+  let bytes: Uint8Array | null
+  try {
+    bytes = await readBodyWithLimit(request, MAX_JSON_BODY_BYTES)
+  } catch (error) {
+    if (!(error instanceof RequestBodyAbortedError)) throw error
+    return {
+      response: jsonError(
+        'invalid_request',
+        'Could not read the request body',
+        400,
+      ),
+    }
+  }
   if (bytes === null) return tooLarge
   try {
     return { body: JSON.parse(new TextDecoder().decode(bytes)) as unknown }

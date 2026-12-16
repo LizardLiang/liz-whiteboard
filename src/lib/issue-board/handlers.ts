@@ -8,13 +8,8 @@
 import type { Server as SocketIOServer } from 'socket.io'
 import { authenticateSocketHandshake } from '@/lib/auth/socket-handshake'
 import { ISSUE_VIEWERS_ROOM } from '@/lib/issue-board/emit'
-import { requireIssueBoardRole } from '@/lib/auth/require-role'
-import { getIssueBoardProjectId } from '@/data/resolve-project'
-import {
-  bindSocketProject,
-  boardNamespaceRegex,
-  trackSocket,
-} from '@/lib/auth/socket-guard'
+import { issueBoardProjectIfRole } from '@/lib/auth/require-role'
+import { admitSocket, boardNamespaceRegex } from '@/lib/auth/socket-guard'
 
 export function setupIssueNamespace(ioServer: SocketIOServer): void {
   const issueNsp = ioServer.of(boardNamespaceRegex('issues'))
@@ -31,18 +26,10 @@ export function setupIssueNamespace(ioServer: SocketIOServer): void {
     }
 
     // The handshake proved who this is, not that they may see this board.
-    if (await requireIssueBoardRole(socket, boardId, 'connection', 'VIEWER')) {
-      socket.disconnect(true)
-      return
-    }
-
-    const projectId = await getIssueBoardProjectId(boardId)
-    if (!projectId) {
-      socket.disconnect(true)
-      return
-    }
-    bindSocketProject(socket, projectId)
-    trackSocket(socket)
+    const admitted = await admitSocket(socket, () =>
+      issueBoardProjectIfRole(socket, boardId, 'connection', 'VIEWER'),
+    )
+    if (!admitted) return
 
     await socket.join(ISSUE_VIEWERS_ROOM)
     socket.emit('connected', { boardId })

@@ -15,17 +15,21 @@
 import { createHash, randomBytes } from 'node:crypto'
 import {
   chmodSync,
+  closeSync,
+  constants,
   existsSync,
+  fstatSync,
+  futimesSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   readdirSync,
   renameSync,
   rmSync,
   statSync,
   statfsSync,
-  utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -84,14 +88,21 @@ export function writeBlob(bytes: Uint8Array): string {
   const sha = sha256Hex(bytes)
   const dir = ensureAttachmentsDir()
   const finalPath = join(dir, sha)
-  if (existsSync(finalPath)) {
-    if (!isRegularFile(finalPath))
-      throw new Error('Attachment blob is not a regular file')
+  const existing = openRegularFile(finalPath, constants.O_RDWR)
+  if (existing !== null) {
     // Refresh the age so an orphan scan running in another process leaves it
-    // alone while its new row is being inserted.
-    const now = new Date()
-    utimesSync(finalPath, now, now)
+    // alone while its new row is being inserted. Done on the descriptor that
+    // was just checked, so the path cannot be swapped in between.
+    try {
+      const now = new Date()
+      futimesSync(existing, now, now)
+    } finally {
+      closeSync(existing)
+    }
     return sha
+  }
+  if (lstatOrNull(finalPath) !== null) {
+    throw new Error('Attachment blob is not a regular file')
   }
   const tempPath = join(dir, `.${sha}.${randomBytes(6).toString('hex')}.tmp`)
   try {
@@ -106,23 +117,54 @@ export function writeBlob(bytes: Uint8Array): string {
   return sha
 }
 
-/** True for a plain file; a symlink, directory or device is not. */
-function isRegularFile(path: string): boolean {
+/**
+ * Open a path for reading without following a symlink and keep the handle
+ * only when it is a regular file, judged by `fstat` on that handle. Returns
+ * null when the path is missing, a link, or not a plain file. ccess is the
+ * O_RDONLY/O_RDWR part of the open flags (a timestamp update needs write access
+ * on some platforms). (Where the
+ * platform has no O_NOFOLLOW, an lstat check stands in.)
+ */
+function openRegularFile(
+  path: string,
+  access: number = constants.O_RDONLY,
+): number | null {
+  // Undefined on Windows, which has no O_NOFOLLOW.
+  const noFollow = (constants as Partial<typeof constants>).O_NOFOLLOW ?? 0
+  if (noFollow === 0 && lstatOrNull(path)?.isFile() !== true) return null
+  let fd: number
   try {
-    return lstatSync(path).isFile()
+    fd = openSync(path, access | noFollow)
   } catch {
-    return false
+    return null
+  }
+  try {
+    if (fstatSync(fd).isFile()) return fd
+  } catch {
+    // fall through and close
+  }
+  closeSync(fd)
+  return null
+}
+
+function lstatOrNull(path: string): ReturnType<typeof lstatSync> | null {
+  try {
+    return lstatSync(path)
+  } catch {
+    return null
   }
 }
 
 /** The stored bytes, or null when the blob is missing or is not a regular file. */
 export function readBlob(sha256: string): Buffer | null {
+  let fd: number | null = null
   try {
-    const path = blobPath(sha256)
-    if (!isRegularFile(path)) return null
-    return readFileSync(path)
+    fd = openRegularFile(blobPath(sha256))
+    return fd === null ? null : readFileSync(fd)
   } catch {
     return null
+  } finally {
+    if (fd !== null) closeSync(fd)
   }
 }
 

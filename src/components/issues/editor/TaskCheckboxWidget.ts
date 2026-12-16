@@ -79,10 +79,14 @@ function wireToggle(input: HTMLInputElement, view: EditorView): void {
     event.preventDefault()
   })
 
-  input.addEventListener('click', () => {
+  input.addEventListener('click', (event) => {
     // A read-only editor (a VIEWER) must not change the document: the edit would autosave
-    // and the server would refuse it.
-    if (!view.state.facet(EditorView.editable)) return
+    // and the server would refuse it. Cancelling the click also stops the box showing a tick
+    // that was never saved.
+    if (!view.state.facet(EditorView.editable)) {
+      event.preventDefault()
+      return
+    }
     const pos = view.posAtDOM(input)
     if (
       !Number.isInteger(pos) ||

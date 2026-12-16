@@ -123,6 +123,25 @@ export async function findAllProjectsWithTreeForUser(userId: string): Promise<
     kind,
   })
 
+  // One query per board kind. The table name comes from this fixed map, never
+  // from input.
+  const BOARD_TABLES = {
+    whiteboard: 'Whiteboard',
+    canvas: 'CanvasBoard',
+    issues: 'IssueBoard',
+  } as const
+  const boardsIn = (
+    kind: keyof typeof BOARD_TABLES,
+    projectId: string,
+    folderId: string | null,
+  ) =>
+    db
+      .prepare(
+        `SELECT "id", "name", "updatedAt" FROM "${BOARD_TABLES[kind]}" WHERE "projectId" = ? AND "folderId" ${folderId === null ? 'IS NULL' : '= ?'}`,
+      )
+      .all(...(folderId === null ? [projectId] : [projectId, folderId]))
+      .map((row) => mapBoardRow(row, kind))
+
   try {
     const projects = db
       .prepare(
@@ -143,24 +162,9 @@ export async function findAllProjectsWithTreeForUser(userId: string): Promise<
             )
             .all(folderId, project.id)
             .map((c) => ({ id: c.id as string, name: c.name as string }))
-          const whiteboards = db
-            .prepare(
-              'SELECT "id", "name", "updatedAt" FROM "Whiteboard" WHERE "folderId" = ? AND "projectId" = ?',
-            )
-            .all(folderId, project.id)
-            .map((w) => mapBoardRow(w, 'whiteboard'))
-          const canvasBoards = db
-            .prepare(
-              'SELECT "id", "name", "updatedAt" FROM "CanvasBoard" WHERE "folderId" = ? AND "projectId" = ?',
-            )
-            .all(folderId, project.id)
-            .map((c) => mapBoardRow(c, 'canvas'))
-          const issueBoards = db
-            .prepare(
-              'SELECT "id", "name", "updatedAt" FROM "IssueBoard" WHERE "folderId" = ? AND "projectId" = ?',
-            )
-            .all(folderId, project.id)
-            .map((c) => mapBoardRow(c, 'issues'))
+          const whiteboards = boardsIn('whiteboard', project.id, folderId)
+          const canvasBoards = boardsIn('canvas', project.id, folderId)
+          const issueBoards = boardsIn('issues', project.id, folderId)
           return {
             id: folderId,
             name: r.name as string,
@@ -172,26 +176,9 @@ export async function findAllProjectsWithTreeForUser(userId: string): Promise<
           }
         })
 
-      const whiteboards = db
-        .prepare(
-          'SELECT "id", "name", "updatedAt" FROM "Whiteboard" WHERE "projectId" = ? AND "folderId" IS NULL',
-        )
-        .all(project.id)
-        .map((w) => mapBoardRow(w, 'whiteboard'))
-
-      const canvasBoards = db
-        .prepare(
-          'SELECT "id", "name", "updatedAt" FROM "CanvasBoard" WHERE "projectId" = ? AND "folderId" IS NULL',
-        )
-        .all(project.id)
-        .map((c) => mapBoardRow(c, 'canvas'))
-
-      const issueBoards = db
-        .prepare(
-          'SELECT "id", "name", "updatedAt" FROM "IssueBoard" WHERE "projectId" = ? AND "folderId" IS NULL',
-        )
-        .all(project.id)
-        .map((c) => mapBoardRow(c, 'issues'))
+      const whiteboards = boardsIn('whiteboard', project.id, null)
+      const canvasBoards = boardsIn('canvas', project.id, null)
+      const issueBoards = boardsIn('issues', project.id, null)
 
       return { ...project, folders, whiteboards, canvasBoards, issueBoards }
     })

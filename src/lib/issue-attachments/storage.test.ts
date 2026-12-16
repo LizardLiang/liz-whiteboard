@@ -36,6 +36,7 @@ vi.mock('node:fs', async (importOriginal) => {
     ...actual,
     writeFileSync: vi.fn(actual.writeFileSync),
     mkdirSync: vi.fn(actual.mkdirSync),
+    lstatSync: vi.fn(actual.lstatSync),
   }
   return { ...mocked, default: mocked }
 })
@@ -48,6 +49,7 @@ beforeEach(() => {
   process.env.ISSUE_ATTACHMENTS_DIR = join(root, 'attachments')
   vi.mocked(nodeFs.writeFileSync).mockClear()
   vi.mocked(nodeFs.mkdirSync).mockClear()
+  vi.mocked(nodeFs.lstatSync).mockClear()
 })
 
 afterEach(() => {
@@ -158,5 +160,40 @@ describe('Uploaded file has no execute permission (storage)', () => {
       return // Windows without the symlink privilege: the directory case above covers lstat.
     }
     expect(readBlob(sha)).toBeNull()
+  })
+
+  // S-3: the file is opened without following links and judged by fstat on
+  // that handle. A path check that passes and a link swapped in afterwards
+  // (simulated here by a stat that lies) must not leak the link's target.
+  it('does not follow a symlink swapped in after a path check passed', () => {
+    if (process.platform === 'win32') return // no O_NOFOLLOW there
+    const secret = join(root, 'secret.txt')
+    writeFileSync(secret, 'secret')
+    const sha = sha256Hex(new Uint8Array([8, 8]))
+    ensureAttachmentsDir()
+    try {
+      symlinkSync(secret, blobPath(sha))
+    } catch {
+      return // no symlink privilege on this host
+    }
+    const actual = nodeFs.lstatSync(secret)
+    vi.mocked(nodeFs.lstatSync).mockReturnValue(actual)
+    expect(readBlob(sha)).toBeNull()
+  })
+
+  it('does not refresh the age of a symlink target when the name is a link', () => {
+    const secret = join(root, 'secret.txt')
+    writeFileSync(secret, 'secret')
+    const old = new Date(2020, 0, 1)
+    nodeFs.utimesSync(secret, old, old)
+    const sha = sha256Hex(new Uint8Array([9, 9]))
+    ensureAttachmentsDir()
+    try {
+      symlinkSync(secret, blobPath(sha))
+    } catch {
+      return
+    }
+    expect(() => writeBlob(new Uint8Array([9, 9]))).toThrow(/regular file/)
+    expect(statSync(secret).mtimeMs).toBe(old.getTime())
   })
 })

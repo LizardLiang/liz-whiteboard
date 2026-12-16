@@ -86,14 +86,13 @@ import {
   authenticateSocketHandshake,
   isSocketSessionExpired,
 } from '@/lib/auth/socket-handshake'
-import { requireRole } from '@/lib/auth/require-role'
+import { requireRole, whiteboardProjectIfRole } from '@/lib/auth/require-role'
 import {
+  admitSocket,
   allowSocketRequest,
-  bindSocketProject,
   boardNamespaceRegex,
   corsOrigin,
   startSocketRecheck,
-  trackSocket,
 } from '@/lib/auth/socket-guard'
 import { findEffectiveRole } from '@/data/permission'
 import { hasMinimumRole } from '@/lib/auth/permissions'
@@ -309,18 +308,10 @@ function setupWhiteboardNamespace(ioServer: SocketIOServer): void {
     // emitted payload matches the canonical SEC-ERR-02 shape the client expects
     // ({ code: 'FORBIDDEN', event, message }) and fail-closed behavior is shared
     // with every other gated event.
-    if (await requireRole(socket, whiteboardId, 'connection', 'VIEWER')) {
-      socket.disconnect(true)
-      return
-    }
-
-    const projectId = await getWhiteboardProjectId(whiteboardId)
-    if (!projectId) {
-      socket.disconnect(true)
-      return
-    }
-    bindSocketProject(socket, projectId)
-    trackSocket(socket)
+    const admitted = await admitSocket(socket, () =>
+      whiteboardProjectIfRole(socket, whiteboardId, 'connection', 'VIEWER'),
+    )
+    if (!admitted) return
 
     try {
       // Create collaboration session

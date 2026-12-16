@@ -24,8 +24,12 @@ import {
 } from './validate'
 import { readBlob } from './storage'
 import { startAttachmentSweep } from './sweep'
-import { readBodyWithLimit } from '@/lib/api-route-helpers'
-import { createFixedWindowRateLimiter, extractClientIp } from '@/lib/rate-limit'
+import {
+  RequestBodyAbortedError,
+  createRouteRateLimits,
+  readBodyWithLimit,
+} from '@/lib/api-route-helpers'
+import { extractClientIp } from '@/lib/rate-limit'
 import { getSessionFromCookie } from '@/lib/auth/cookies'
 import { requireServerFnRole } from '@/lib/auth/require-role'
 import { emitIssueChanged } from '@/lib/issue-board/emit'
@@ -40,19 +44,36 @@ import {
   getIssueBoardProjectId,
 } from '@/data/resolve-project'
 
-const _ipUploadLimiter = createFixedWindowRateLimiter({
-  max: 600,
-  windowMs: 60_000,
-})
-const _userUploadLimiter = createFixedWindowRateLimiter({
-  max: 60,
-  windowMs: 60_000,
-})
+const _uploadLimits = createRouteRateLimits({ userMax: 60 })
 
-/** Clears both upload rate-limit windows. For tests only. */
+/**
+ * Uploads a single user may have in flight at once. The rate limiters count
+ * starts per minute; this bounds memory, since each upload holds the body
+ * several times over (counted chunks, their concatenation, the parsed form,
+ * the file bytes) while it is read.
+ */
+export const MAX_UPLOADS_IN_FLIGHT_PER_USER = 2
+const _uploadsInFlight = new Map<string, number>()
+
+/** Take an upload slot for the user, or null when all of them are in use. */
+function acquireUploadSlot(userId: string): (() => void) | null {
+  const active = _uploadsInFlight.get(userId) ?? 0
+  if (active >= MAX_UPLOADS_IN_FLIGHT_PER_USER) return null
+  _uploadsInFlight.set(userId, active + 1)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    const left = (_uploadsInFlight.get(userId) ?? 1) - 1
+    if (left <= 0) _uploadsInFlight.delete(userId)
+    else _uploadsInFlight.set(userId, left)
+  }
+}
+
+/** Clears the rate-limit windows and in-flight counts. For tests only. */
 export function _resetAttachmentRateLimitsForTests(): void {
-  _ipUploadLimiter.reset()
-  _userUploadLimiter.reset()
+  _uploadLimits.reset()
+  _uploadsInFlight.clear()
 }
 
 /** The headers every download carries, whatever the file. */
@@ -117,7 +138,7 @@ const FORBIDDEN_UPLOAD = 'You do not have access to attach files here.'
  * before a single byte of the body is read.
  */
 export async function handleUploadRequest(request: Request): Promise<Response> {
-  if (!_ipUploadLimiter.check(extractClientIp(request))) {
+  if (!_uploadLimits.checkIp(extractClientIp(request))) {
     return fail(
       'too_many_requests',
       'Too many uploads. Try again later.',
@@ -130,7 +151,7 @@ export async function handleUploadRequest(request: Request): Promise<Response> {
 
   const auth = await getSessionFromCookie(request)
   if (!auth) return fail('UNAUTHORIZED', 'Sign in to attach files.', 401)
-  if (!_userUploadLimiter.check(auth.user.id)) {
+  if (!_uploadLimits.checkUser(auth.user.id)) {
     return fail(
       'too_many_requests',
       'Too many uploads. Try again later.',
@@ -166,6 +187,34 @@ export async function handleUploadRequest(request: Request): Promise<Response> {
     return fail('FORBIDDEN', FORBIDDEN_UPLOAD, 403)
   }
 
+  const release = acquireUploadSlot(auth.user.id)
+  if (release === null) {
+    return fail(
+      'too_many_requests',
+      'Too many uploads at once. Wait for one to finish.',
+      429,
+      { 'Retry-After': '5' },
+    )
+  }
+  try {
+    return await receiveUpload(
+      request,
+      auth.user.id,
+      boardId.data,
+      issueIdValue,
+    )
+  } finally {
+    release()
+  }
+}
+
+/** Reads, validates and stores the upload body; the caller holds an upload slot. */
+async function receiveUpload(
+  request: Request,
+  userId: string,
+  boardId: string,
+  issueIdValue: string | null,
+): Promise<Response> {
   const contentType = request.headers.get('content-type') ?? ''
   if (!contentType.includes('multipart/form-data')) {
     return fail('invalid_request', 'Send the file as multipart/form-data.', 400)
@@ -176,7 +225,13 @@ export async function handleUploadRequest(request: Request): Promise<Response> {
   if (Number.isFinite(declared) && declared > MAX_UPLOAD_BODY_BYTES) {
     return fail('payload_too_large', 'The file is larger than 25 MB.', 413)
   }
-  const body = await readBodyWithLimit(request, MAX_UPLOAD_BODY_BYTES)
+  let body: Uint8Array<ArrayBuffer> | null
+  try {
+    body = await readBodyWithLimit(request, MAX_UPLOAD_BODY_BYTES)
+  } catch (error) {
+    if (!(error instanceof RequestBodyAbortedError)) throw error
+    return fail('invalid_request', 'Could not read the upload.', 400)
+  }
   if (body === null) {
     return fail('payload_too_large', 'The file is larger than 25 MB.', 413)
   }
@@ -201,9 +256,9 @@ export async function handleUploadRequest(request: Request): Promise<Response> {
   try {
     const bytes = new Uint8Array(await file.arrayBuffer())
     const record = await storeIssueAttachment({
-      boardId: boardId.data,
+      boardId,
       issueId: issueIdValue,
-      createdById: auth.user.id,
+      createdById: userId,
       fileName: typeof file.name === 'string' ? file.name : 'attachment',
       claimedMime: file.type,
       bytes,
