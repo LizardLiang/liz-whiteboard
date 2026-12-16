@@ -38,7 +38,7 @@ give_to_user() {
 # /proc/mounts (the longest mount point that is a prefix of the path wins).
 mounted_noexec() {
   awk -v p="$1" '
-    { m = $2 }
+    { m = $2; gsub(/\\040/, " ", m) }
     m == "/" || p == m || index(p, m "/") == 1 {
       if (length(m) >= best) { best = length(m); opts = $4 }
     }

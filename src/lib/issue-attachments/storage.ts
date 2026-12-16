@@ -120,7 +120,7 @@ export function writeBlob(bytes: Uint8Array): string {
 /**
  * Open a path for reading without following a symlink and keep the handle
  * only when it is a regular file, judged by `fstat` on that handle. Returns
- * null when the path is missing, a link, or not a plain file. ccess is the
+ * null when the path is missing, a link, or not a plain file. $ccess is the
  * O_RDONLY/O_RDWR part of the open flags (a timestamp update needs write access
  * on some platforms). (Where the
  * platform has no O_NOFOLLOW, an lstat check stands in.)
@@ -134,7 +134,13 @@ function openRegularFile(
   if (noFollow === 0 && lstatOrNull(path)?.isFile() !== true) return null
   let fd: number
   try {
-    fd = openSync(path, access | noFollow)
+    // O_NONBLOCK: opening a FIFO planted at the name must not block the server.
+    fd = openSync(
+      path,
+      access |
+        noFollow |
+        ((constants as Partial<typeof constants>).O_NONBLOCK ?? 0),
+    )
   } catch {
     return null
   }
