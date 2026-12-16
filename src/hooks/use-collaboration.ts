@@ -145,6 +145,11 @@ export function useCollaboration(
    * holds writes made while the socket has never yet connected or is actively
    * reconnecting.
    */
+  // True from the transport connect until the server's connected: the socket
+  // is up but the server has not registered its handlers yet, so a packet sent
+  // now is dropped. Writes in this window wait in the queue too.
+  const awaitingAdmissionRef = useRef(false)
+
   const pendingEmitsRef = useRef<
     Array<{
       event: string
@@ -239,6 +244,7 @@ export function useCollaboration(
 
     // Connection handlers
     socket.on('connect', () => {
+      awaitingAdmissionRef.current = true
       console.log('Connected to whiteboard collaboration')
       setConnectionState('connected')
       // A denial from a connection before this one must not outlive it.
@@ -255,6 +261,7 @@ export function useCollaboration(
         // server then cuts with server_error (its role lookup failed) must keep
         // the backoff, so the retry does not restart at one second each time.
         serverErrorRetry.reset()
+        awaitingAdmissionRef.current = false
         setSessionId(data.sessionId)
         setActiveUsers(data.activeUsers)
 
@@ -275,6 +282,7 @@ export function useCollaboration(
     )
 
     socket.on('disconnect', (reason) => {
+      awaitingAdmissionRef.current = false
       console.log('Disconnected from whiteboard:', reason)
       setConnectionState(
         serverErrorCut && !serverErrorRetry.announced()
@@ -464,7 +472,11 @@ export function useCollaboration(
   // entity back (e.g. area:create returns the new area with its real id).
   const emit = useCallback(
     (event: string, data: any, ack?: (res: any) => void) => {
-      if (socketRef.current && socketRef.current.connected) {
+      if (
+        socketRef.current &&
+        socketRef.current.connected &&
+        !awaitingAdmissionRef.current
+      ) {
         if (ack) socketRef.current.emit(event, data, ack)
         else socketRef.current.emit(event, data)
         return
@@ -476,7 +488,7 @@ export function useCollaboration(
       // client gives up. Hold the write for the connection rather than
       // refusing it — see `pendingEmitsRef` for why this is not socket.io's
       // send buffer.
-      if (socketRef.current?.active) {
+      if (socketRef.current?.active || awaitingAdmissionRef.current) {
         const entry = {
           event,
           data,

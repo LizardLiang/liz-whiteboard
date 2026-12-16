@@ -684,11 +684,20 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
     })
     expect(mockSocket.emit).not.toHaveBeenCalled()
 
+    // A write made now, with the socket up but not admitted, queues behind it.
+    act(() => {
+      result.current.emit('shape:update', { shapeId: 's2' })
+    })
+    expect(mockSocket.emit).not.toHaveBeenCalled()
+
     act(() => {
       simulateSocketEvent('connected', { sessionId: 's', activeUsers: [] })
     })
     expect(mockSocket.emit).toHaveBeenCalledWith('shape:update', {
       shapeId: 's1',
+    })
+    expect(mockSocket.emit).toHaveBeenNthCalledWith(2, 'shape:update', {
+      shapeId: 's2',
     })
     Object.assign(mockSocket, { active: undefined })
   })
