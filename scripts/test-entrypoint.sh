@@ -263,6 +263,21 @@ run_ep root DATABASE_URL=file:/app/data/app.db ISSUE_ATTACHMENTS_DIR=/opt/new-at
 verdict "P-4: a new directory boots" boot "$RC" "$OUT"
 rm -rf /opt/new-att
 
+# the default attachments directory, root-owned, inside a data volume from an older image
+reset
+mkdir -p /srv/vol
+mount -t tmpfs -o mode=755 tmpfs /srv/vol
+mkdir -p /srv/vol/attachments
+echo blob >/srv/vol/attachments/a
+run_ep root DATABASE_URL=file:/srv/vol/app.db
+verdict "P-4: a root-owned attachments dir inside a mounted data volume boots" boot "$RC" "$OUT"
+[ "$(owner /srv/vol/attachments)" = "bun" ] && pass "P-4: that attachments dir and its files are handed to bun" || fail "P-4: old attachments dir owner"
+umount /srv/vol
+reset
+mkdir -p /srv/real/att
+run_ep root DATABASE_URL=file:/app/data/app.db ISSUE_ATTACHMENTS_DIR=/srv/real/att
+verdict "P-4: a root-owned directory under a root-owned plain directory still refuses" refuse "$RC" "$OUT"
+rm -rf /srv/real
 # root never runs a binary found through the caller's PATH
 reset
 mkdir -p /plant

@@ -81,6 +81,16 @@ describe('useIssueBoardSync: a server_error cut or refused handshake is retried'
     expect(mockSocket.connect).toHaveBeenCalledTimes(1)
   })
 
+  it('forgets a server_error once the socket reconnects, so a later revoke cut is not retried', () => {
+    renderHook(() => useIssueBoardSync('b1'))
+    handlers.get('server_error')!()
+    handlers.get('disconnect')!('transport close')
+    handlers.get('connect')!()
+    handlers.get('disconnect')!('io server disconnect')
+    vi.advanceTimersByTime(60_000)
+    expect(mockSocket.connect).not.toHaveBeenCalled()
+  })
+
   it('does not retry an UNAUTHORIZED handshake, and stops retrying on unmount', () => {
     const { unmount } = renderHook(() => useIssueBoardSync('b1'))
     handlers.get('connect_error')!(new Error('UNAUTHORIZED'))

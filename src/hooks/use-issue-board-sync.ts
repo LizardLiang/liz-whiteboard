@@ -72,7 +72,10 @@ export function useIssueBoardSync(boardId: string, enabled = true): void {
     // page keeps working on its normal reads until it is reloaded.
     const retry = createServerErrorRetry(socket, () => {})
     let serverErrorCut = false
-    socket.on('connect', () => retry.reset())
+    socket.on('connect', () => {
+      serverErrorCut = false
+      retry.reset()
+    })
     socket.on('server_error', () => {
       serverErrorCut = true
     })

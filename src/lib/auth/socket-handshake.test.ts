@@ -7,9 +7,8 @@
 // (`Date.now() > socket.data.sessionExpiresAt`) failed OPEN on a missing
 // expiry, because `Date.now() > undefined` is `false`.
 //
-// `authenticateSocketHandshake` itself is not tested here — see the note at
-// the bottom of this file for why that gap is recorded rather than papered
-// over.
+// `authenticateSocketHandshake` is tested below against the real function,
+// with the session lookup and the token check mocked.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {

@@ -112,6 +112,13 @@ refuse_unsafe_dir() {
   [ -d "$1" ] || die "refusing to use $1 as the $2: it is not a directory"
   [ "$(stat -c %U "$1")" = "$RUN_USER" ] && return 0
   is_mountpoint "$1" && return 0
+  # A directory inside one the app already controls (a bun-owned directory, or a
+  # volume root) gains nothing from the hand-over: bun could replace it anyway.
+  # A sticky parent (/tmp) does not give that control.
+  _parent="$(dirname "$1")"
+  if [ ! -k "$_parent" ] && { [ "$(stat -c %U "$_parent")" = "$RUN_USER" ] || is_mountpoint "$_parent"; }; then
+    return 0
+  fi
   die "refusing to use $1 as the $2: it already exists, is not owned by $RUN_USER and is not a mount point, so handing it to $RUN_USER would change a directory the operator did not set up for the app; $3"
 }
 # True when the filesystem mount covering $1 carries the noexec flag. findmnt
