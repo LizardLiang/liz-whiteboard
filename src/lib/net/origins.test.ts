@@ -367,6 +367,14 @@ describe('assertDeploymentOrigins: plain http on a DNS name', () => {
     vi.restoreAllMocks()
   })
 
+  it('keeps a password out of the "no origin in it" refusal too', () => {
+    expect(() =>
+      assertDeploymentOrigins(
+        prod({ APP_BASE_URL: 'admin:s3cret@board.example.com' }),
+      ),
+    ).toThrow(/is set to "@board\.example\.com"/)
+  })
+
   it('returns the entries an opted-in operator accepted', () => {
     expect(
       assertDeploymentOrigins(

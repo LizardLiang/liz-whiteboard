@@ -264,7 +264,8 @@ export function assertDeploymentOrigins(
   const unusable = (['APP_BASE_URL', 'CLIENT_URL'] as const)
     .filter((name) => (env[name] ?? '').trim() !== '')
     .map(
-      (name) => `${name} is set to "${env[name]}", which has no origin in it`,
+      (name) =>
+        `${name} is set to "${(env[name] ?? '').replace(/[^/\s,]*@/g, '@')}", which has no origin in it`,
     )
   const why =
     unusable.length > 0
