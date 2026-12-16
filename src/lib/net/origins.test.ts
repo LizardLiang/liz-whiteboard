@@ -379,16 +379,12 @@ describe('assertDeploymentOrigins: plain http on a DNS name', () => {
     'never prints a value with an @ in it: %s',
     (value) => {
       const secret = value.split('@')[0].replace('alice:', '')
-      let message = ''
-      try {
-        assertDeploymentOrigins(prod({ CLIENT_URL: value }))
-      } catch (error) {
-        message = (error as Error).message
-      }
-      expect(message).toContain('has no origin in it')
-      expect(message).not.toContain(secret)
-      expect(message).not.toContain('@x')
-      expect(message).not.toContain('@host')
+      const boot = () => assertDeploymentOrigins(prod({ CLIENT_URL: value }))
+      expect(boot).toThrow('has no origin in it')
+      // not.toThrow(text) passes when the error message lacks that text.
+      expect(boot).not.toThrow(secret)
+      expect(boot).not.toThrow('@x')
+      expect(boot).not.toThrow('@host')
     },
   )
 

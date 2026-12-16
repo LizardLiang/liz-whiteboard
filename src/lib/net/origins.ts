@@ -229,9 +229,7 @@ const INSECURE_RISK =
   'or lock them out.'
 
 /**
- * Production refuses plain http on a DNS name unless the operator opted in.
- * Returns the entries the operator accepted, so the name says "accepted" and
- * the refusal is the throw.
+ * Throws unless the operator opted in. Returns the entries they accepted.
  */
 function acceptedInsecureEntries(env: NodeJS.ProcessEnv): Array<string> {
   const entries = insecureHostnameEntries(env)

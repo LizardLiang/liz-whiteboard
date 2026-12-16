@@ -69,4 +69,14 @@ describe('readDevEnv', () => {
     expect(warn.mock.calls[0][0]).toContain('EISDIR')
     expect(socketIoDevPort(env)).toBe(DEFAULT_SOCKET_IO_DEV_PORT)
   })
+
+  it("starts the warning with the default tag, or the caller's", () => {
+    const file = join(tempDir(), '.env.local')
+    mkdirSync(file)
+    const warn = vi.fn()
+    readDevEnv(file, {}, { warn })
+    readDevEnv(file, {}, { warn, tag: 'vite' })
+    expect(warn.mock.calls[0][0]).toMatch(/^\[dev-env\] WARNING/)
+    expect(warn.mock.calls[1][0]).toMatch(/^\[vite\] WARNING/)
+  })
 })

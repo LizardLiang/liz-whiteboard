@@ -12,15 +12,16 @@ type EnvValues = Record<string, string | undefined>
 /**
  * `file` layered under `shell` (a value in the shell wins, as it does for
  * dotenv-cli), with `${VAR}` references expanded across the result, as
- * dotenv-cli expands them. A file that cannot be read (a directory made by a
- * Docker bind mount of a missing file, a permission error) is skipped with a
- * warning: it must not stop `vite build` or `vite dev`. The warning starts
- * with `[tag]` (the caller's name). A `${...}` in a shell value is expanded too, as dotenv-cli does.
+ * dotenv-cli expands them (a `${...}` in a shell value too). A file that
+ * cannot be read (a directory made by a Docker bind mount of a missing file, a
+ * permission error) is skipped with a warning: it must not stop `vite build`
+ * or `vite dev`.
  */
 export function readDevEnv(
   file: string,
   shell: EnvValues,
   io: {
+    /** The caller's name: the warning starts with `[tag]`. */
     tag?: string
     warn?: (message: string) => void
   } = {},

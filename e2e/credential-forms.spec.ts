@@ -11,11 +11,16 @@
 // The router JSON-parses search values, so `?redirect=123` is a number: it
 // must fall back to `/` and not return a 500.
 //
-// Starts unauthenticated: it exercises the forms themselves.
+// Starts unauthenticated: it exercises the forms themselves. The page route
+// never runs the login or register server function on a native POST, so
+// nothing here writes to the e2e database.
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 
-test.use({ storageState: { cookies: [], origins: [] } })
+test.use({
+  storageState: { cookies: [], origins: [] },
+  viewport: { width: 1600, height: 900 },
+})
 
 const PASSWORD = 'Zx9-NoUrlLeak-Pw!'
 
@@ -31,12 +36,18 @@ async function submitWithoutScript(
   for (const [label, value] of fields) {
     await page.getByLabel(label, { exact: true }).fill(value)
   }
-  const navigation = page
-    .waitForNavigation({ waitUntil: 'load' })
-    .catch(() => null)
-  await page.locator('form button[type="submit"]').click()
-  const landed = await navigation
-  await page.waitForTimeout(500)
+  // The native POST may be answered by the router's 307 first; the page that
+  // ends it is the first non-redirect document response.
+  const [landed] = await Promise.all([
+    page.waitForResponse(
+      (reply) =>
+        reply.request().isNavigationRequest() &&
+        reply.request().method() === 'POST' &&
+        (reply.status() < 300 || reply.status() >= 400),
+    ),
+    page.locator('form button[type="submit"]').click(),
+  ])
+  await expect(page.getByLabel('Password', { exact: true })).toBeVisible()
   return { urls, landed, finalUrl: page.url() }
 }
 
@@ -59,10 +70,10 @@ for (const scenario of [
     ] as Array<[string, string]>,
   },
 ]) {
-  test.describe(`${scenario.name} submitted before hydration`, () => {
+  test.describe(`${scenario.name} submitted with JavaScript off (as before hydration)`, () => {
     test.use({ javaScriptEnabled: false })
 
-    test('no request, redirect or final URL carries the password', async ({
+    test('no request URL, final URL or page body carries the password', async ({
       page,
     }) => {
       const { urls, landed, finalUrl } = await submitWithoutScript(
@@ -75,10 +86,10 @@ for (const scenario of [
         expect(url).not.toContain(encodeURIComponent(PASSWORD))
         expect(url).not.toContain(PASSWORD)
       }
-      // The native POST ends on a page, not on an error: the sign-in form is back.
-      expect(landed?.status()).toBeLessThan(500)
+      // The native POST ends on a page, not on an error, and does not echo the
+      // password into it. The form is back (awaited in submitWithoutScript).
+      expect(landed.status()).toBeLessThan(500)
       expect(await page.content()).not.toContain(PASSWORD)
-      await expect(page.getByLabel('Password', { exact: true })).toBeVisible()
     })
   })
 }
