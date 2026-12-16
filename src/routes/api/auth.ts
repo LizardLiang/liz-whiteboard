@@ -220,9 +220,9 @@ export const getCurrentUser = createServerFn({ method: 'GET' }).handler(
 
 /**
  * True when the browser sends more than one plain session cookie, which signs
- * the user out of every request: the sign-in page says why. The sign-in page
- * asks again from the browser, because a cookie scoped to the server-function
- * path is not sent with the page request.
+ * the user out of every request. The sign-in page shows why, and asks again from
+ * the browser, because a cookie scoped to the server-function path is not sent
+ * with the page request.
  *
  * @requires unauthenticated
  */

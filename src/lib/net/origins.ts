@@ -206,7 +206,8 @@ export function insecureHostnameEntries(
         continue
       }
       if (url.protocol === 'http:' && isSharedParentHostname(url.hostname)) {
-        found.push(`${name}=${value}`)
+        // The origin, not the entry: a `user:pw@` in the value stays out of the log.
+        found.push(`${name}=${url.origin}`)
       }
     }
   }
@@ -227,10 +228,13 @@ const INSECURE_RISK =
   'this app reads: it can sign your users into its own account (their work lands there) ' +
   'or lock them out.'
 
-/** Production refuses plain http on a DNS name unless the operator opted in. */
-function assertNoInsecureHostnames(env: NodeJS.ProcessEnv): void {
+/**
+ * Production refuses plain http on a DNS name unless the operator opted in.
+ * Returns the entries the operator accepted.
+ */
+function assertNoInsecureHostnames(env: NodeJS.ProcessEnv): Array<string> {
   const entries = insecureHostnameEntries(env)
-  if (entries.length === 0 || insecureHostnamesAllowed(env)) return
+  if (entries.length === 0 || insecureHostnamesAllowed(env)) return entries
   throw new Error(
     `Plain http on a DNS name is refused in production: ${entries.join(', ')}. ` +
       `${INSECURE_RISK} ` +
@@ -247,14 +251,16 @@ function assertNoInsecureHostnames(env: NodeJS.ProcessEnv): void {
  * addresses users open: a request whose Host is not listed signs nobody in
  * (see `requestSchemeOf`), so a production server with nothing listed would
  * sign nobody in at all. Throws an Error that says what to set, and names a
- * variable that is set to something that is not an origin.
+ * variable that is set to something that is not an origin. Returns the plain
+ * http DNS-name entries a production operator opted in to (empty otherwise).
  */
 export function assertDeploymentOrigins(
   env: NodeJS.ProcessEnv = process.env,
-): void {
+): Array<string> {
   assertConsistentOrigins(env)
-  if (isProduction(env)) assertNoInsecureHostnames(env)
-  if (!isProduction(env) || configuredOrigins(env).size > 0) return
+  if (!isProduction(env)) return []
+  const accepted = assertNoInsecureHostnames(env)
+  if (configuredOrigins(env).size > 0) return accepted
   const unusable = (['APP_BASE_URL', 'CLIENT_URL'] as const)
     .filter((name) => (env[name] ?? '').trim() !== '')
     .map(
@@ -281,13 +287,13 @@ export function assertDeploymentOriginsOrExit(
   tag: string,
   env: NodeJS.ProcessEnv = process.env,
 ): void {
+  let accepted: Array<string> = []
   try {
-    assertDeploymentOrigins(env)
+    accepted = assertDeploymentOrigins(env)
   } catch (error) {
     console.error(`[${tag}] ${(error as Error).message}`)
     process.exit(1)
   }
-  const accepted = isProduction(env) ? insecureHostnameEntries(env) : []
   if (accepted.length > 0) {
     console.warn(
       `[${tag}] WARNING: ${INSECURE_HOSTNAMES_VARIABLE} is set and these addresses use plain http on a DNS name: ${accepted.join(', ')}. ${INSECURE_RISK} Use https to close this.`,

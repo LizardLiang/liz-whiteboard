@@ -113,6 +113,7 @@ if [ "$code" = "0" ] || ! docker logs "$id" 2>&1 | grep -q 'APP_BASE_URL=http://
   exit 1
 fi
 echo "PASS  plain http on a DNS name: the image refuses to start (exit $code), names the entry and both fixes"
+
 boot_and_probe "SSR assets of /login exist"
 boot_and_probe "SEED_ON_START=true boots (seed.ts is in the image)" \
   -e SEED_ON_START=true

@@ -14,7 +14,7 @@ import {
   GENERIC_AUTH_FAILURE_MESSAGE,
   SESSION_COOKIE_CONFLICT_MESSAGE,
 } from '@/lib/auth/errors'
-import { sanitizeRedirect } from '@/lib/safe-redirect'
+import { sanitizeRedirectHref } from '@/lib/safe-redirect'
 
 const searchSchema = z.object({
   redirect: z.string().optional().default('/'),
@@ -29,12 +29,6 @@ export const Route = createFileRoute('/login')({
 function LoginPage() {
   const { redirect: rawRedirect } = Route.useSearch()
   const pageConflict = Route.useLoaderData()
-  // S1: reject any redirect that isn't same-origin-relative (blocks
-  // "//evil.com" and "/\evil.com" open-redirect payloads) before it's ever
-  // handed to window.location.assign, which — unlike router.navigate — honors
-  // absolute and protocol-relative URLs (GH #115 blocker).
-  const redirect = sanitizeRedirect(rawRedirect)
-
   // Seeded from the DOM, not from ''. A browser autofill that lands before
   // hydration is only readable during the render phase — React overwrites the
   // input during the hydration commit. See src/hooks/use-autofill-sync.ts.
@@ -106,8 +100,10 @@ function LoginPage() {
         // router.navigate does NOT re-run the (already-matched) root guard, so
         // its cached unauthenticated context bounces back to /login (GH #115).
         // /authorize additionally needs this so its server-only GET handler runs.
-        const target = redirect || '/'
-        window.location.assign(target)
+        // window.location.assign — unlike router.navigate — honors absolute and
+        // protocol-relative URLs, so it is handed the absolute same-origin URL
+        // the sanitizer checked, never the raw `redirect` param (GH #115).
+        window.location.assign(sanitizeRedirectHref(rawRedirect))
       } else {
         setError(result.message)
       }

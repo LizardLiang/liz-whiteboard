@@ -1,7 +1,11 @@
 // src/lib/safe-redirect.test.ts
 import { describe, expect, it } from 'vitest'
 
-import { isSafeRedirect, sanitizeRedirect } from './safe-redirect'
+import {
+  isSafeRedirect,
+  sanitizeRedirect,
+  sanitizeRedirectHref,
+} from './safe-redirect'
 
 describe('isSafeRedirect', () => {
   it('accepts a plain relative path', () => {
@@ -48,6 +52,24 @@ describe('isSafeRedirect', () => {
     expect(sanitizeRedirect(value)).toBe('/')
   })
 
+  it.each([
+    '/.//evil.example/x',
+    '/..//evil.example/x',
+    '/%2e//evil.example/x',
+    '/%2E%2E//evil.example/x',
+    '/a/..//evil.example/x',
+    '/.%2e//evil.example/x',
+  ])(
+    'refuses %j: dot segments would collapse it to a protocol-relative URL',
+    (value) => {
+      expect(isSafeRedirect(value)).toBe(false)
+      expect(sanitizeRedirect(value)).toBe('/')
+      expect(sanitizeRedirectHref(value)).toBe(
+        new URL('/', location.origin).href,
+      )
+    },
+  )
+
   it('keeps an encoded space in a query, as the /authorize round trip carries', () => {
     const value = '/authorize?client_id=a&scope=read%20write'
     expect(isSafeRedirect(value)).toBe(true)
@@ -64,6 +86,44 @@ describe('isSafeRedirect', () => {
   it('rejects non-string input', () => {
     expect(isSafeRedirect(undefined as unknown as string)).toBe(false)
     expect(isSafeRedirect(null as unknown as string)).toBe(false)
+  })
+})
+
+describe('sanitizeRedirectHref', () => {
+  it.each([
+    '/ok?x=1#h',
+    '/%2F%2Fevil.example',
+    '/.%2F%2Fevil.example',
+    '/%2F/evil.example',
+    '/　/evil.example',
+    '/ /evil.example',
+  ])('hands the sink an absolute same-origin URL for %j', (value) => {
+    const href = sanitizeRedirectHref(value)
+    const url = new URL(href)
+    expect(url.origin).toBe(location.origin)
+    expect(url.pathname.startsWith('//')).toBe(false)
+    // The browser has nothing left to re-parse: the value is the URL checked.
+    expect(href).toBe(url.href)
+  })
+
+  it.each([
+    'https://evil.example',
+    '//evil.example',
+    '/\\evil.example',
+    '/\t/evil.example',
+    '/%09/evil.example',
+    '/%5C%5Cevil.example',
+    '/%2509/evil.example',
+    '/%2509/evil.example%',
+    'javascript:alert(1)',
+  ])('falls back to the site root for %j', (value) => {
+    expect(sanitizeRedirectHref(value)).toBe(new URL('/', location.origin).href)
+  })
+
+  it('keeps the path, query and hash of a safe value', () => {
+    expect(sanitizeRedirectHref('/project/a?x=1#h')).toBe(
+      new URL('/project/a?x=1#h', location.origin).href,
+    )
   })
 })
 

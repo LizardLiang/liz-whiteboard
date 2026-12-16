@@ -1,5 +1,3 @@
-import { existsSync, readFileSync } from 'node:fs'
-import { parse } from 'dotenv'
 import { defineConfig } from 'vite'
 import { tanstackStart } from '@tanstack/react-start/plugin/vite'
 import { nitro } from 'nitro/vite'
@@ -8,6 +6,7 @@ import viteTsConfigPaths from 'vite-tsconfig-paths'
 import tailwindcss from '@tailwindcss/vite'
 import { version } from './package.json'
 import { APP_IMG_CSP } from './src/lib/csp'
+import { readDevEnv } from './src/lib/dev-env'
 import { socketIoDevPort } from './src/lib/dev-ports'
 import {
   assertDeploymentOriginsOrExit,
@@ -99,11 +98,10 @@ function tanstackStartClientVirtualModules(): Plugin {
 
 // Bun does not pass .env.local to a child of `bun run`. server.dev.ts gets it from
 // `dotenv -e .env.local`, so read that one file here (not `loadEnv`, which also
-// reads .env and .env.[mode]); a value in the shell wins, as it does for dotenv.
-const SOCKET_IO_DEV_PORT = socketIoDevPort({
-  ...(existsSync('.env.local') ? parse(readFileSync('.env.local')) : {}),
-  ...process.env,
-})
+// reads .env and .env.[mode]).
+const SOCKET_IO_DEV_PORT = socketIoDevPort(
+  readDevEnv('.env.local', process.env),
+)
 
 const ATTACHMENT_CSP = "sandbox; default-src 'none'"
 

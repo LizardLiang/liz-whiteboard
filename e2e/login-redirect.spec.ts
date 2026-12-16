@@ -76,29 +76,78 @@ test.describe('Login redirect (GH #115)', () => {
     await expect(page.getByRole('textbox', { name: 'Email' })).not.toBeVisible()
   })
 
-  // R14-S2: the URL parser drops tab, LF and CR before it resolves, so a
-  // prefix check on "/%09/evil.example" (decoded to "/<TAB>/evil.example" by
-  // the router) let the browser resolve "//evil.example". Any host that is not
+  // The URL parser drops tab, LF and CR before it resolves, so a prefix check
+  // on "/%09/evil.example" (decoded to "/<TAB>/evil.example" by the router) let
+  // the browser resolve "//evil.example". It also drops "." and ".." segments,
+  // so "/.//evil.example" resolves to "//evil.example". Any host that is not
   // local is aborted, so a regression fails the test and reaches nothing.
+  async function signInExpectingNoEgress(page: Page, redirectQuery: string) {
+    const foreign: Array<string> = []
+    await page.context().route(
+      (url) => !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname),
+      (route) => {
+        foreign.push(route.request().url())
+        return route.abort()
+      },
+    )
+    await signIn(page, E2E_USER, {
+      loginPath: `/login?redirect=${redirectQuery}`,
+    })
+    return foreign
+  }
+
   for (const encoded of ['%09', '%0A', '%0D']) {
     test(`redirect=/${encoded}/evil.example stays on this site`, async ({
       page,
     }) => {
-      const foreign: Array<string> = []
-      await page.context().route(
-        (url) => !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname),
-        (route) => {
-          foreign.push(route.request().url())
-          return route.abort()
-        },
+      const foreign = await signInExpectingNoEgress(
+        page,
+        `/${encoded}/evil.example/pwned`,
       )
-      await signIn(page, E2E_USER, {
-        loginPath: `/login?redirect=/${encoded}/evil.example/pwned`,
-      })
       await page.waitForURL((url) => url.pathname === '/')
       expect(foreign).toEqual([])
       expect(['localhost', '127.0.0.1']).toContain(new URL(page.url()).hostname)
       await expect(page.getByRole('button', { name: 'Log out' })).toBeVisible()
     })
   }
+
+  const dotSegmentPaths = [
+    '/.//evil.example/pwned',
+    '/..//evil.example/pwned',
+    '/%2e//evil.example/pwned',
+    '/%2E%2E//evil.example/pwned',
+    '/a/..//evil.example/pwned',
+    '/.%2e//evil.example/pwned',
+  ]
+  for (const path of dotSegmentPaths) {
+    for (const form of ['raw', 'encoded'] as const) {
+      test(`redirect=${path} (${form}) lands on / and stays on this site`, async ({
+        page,
+      }) => {
+        const foreign = await signInExpectingNoEgress(
+          page,
+          form === 'raw' ? path : encodeURIComponent(path),
+        )
+        await page.waitForURL((url) => url.pathname === '/')
+        expect(foreign).toEqual([])
+        expect(['localhost', '127.0.0.1']).toContain(
+          new URL(page.url()).hostname,
+        )
+        await expect(
+          page.getByRole('button', { name: 'Log out' }),
+        ).toBeVisible()
+      })
+    }
+  }
+
+  test('redirect=/.%2F%2Fevil.example stays on this site', async ({ page }) => {
+    const foreign = await signInExpectingNoEgress(
+      page,
+      '/.%2F%2Fevil.example/pwned',
+    )
+    // Wait for the sign-in navigation to finish, wherever on this site it lands.
+    await page.waitForURL((url) => !url.pathname.startsWith('/login'))
+    expect(foreign).toEqual([])
+    expect(['localhost', '127.0.0.1']).toContain(new URL(page.url()).hostname)
+  })
 })

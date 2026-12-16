@@ -345,6 +345,42 @@ describe('assertDeploymentOrigins: plain http on a DNS name', () => {
     vi.restoreAllMocks()
   })
 
+  it('keeps the password of a user:pw@ entry out of the refusal and the warning', () => {
+    const entry = 'http://admin:s3cret@board.example.test:3000/path'
+    expect(() =>
+      assertDeploymentOrigins(prod({ APP_BASE_URL: entry })),
+    ).toThrow(/APP_BASE_URL=http:\/\/board\.example\.test:3000[,.]/)
+    let refusal = ''
+    try {
+      assertDeploymentOrigins(prod({ APP_BASE_URL: entry }))
+    } catch (error) {
+      refusal = (error as Error).message
+    }
+    expect(refusal).not.toContain('s3cret')
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    assertDeploymentOriginsOrExit(
+      'server',
+      prod({ APP_BASE_URL: entry, ALLOW_INSECURE_HTTP_HOSTNAMES: '1' }),
+    )
+    expect(String(warn.mock.calls[0][0])).not.toContain('s3cret')
+    vi.restoreAllMocks()
+  })
+
+  it('returns the entries an opted-in operator accepted', () => {
+    expect(
+      assertDeploymentOrigins(
+        prod({
+          APP_BASE_URL: 'http://board.example.test',
+          ALLOW_INSECURE_HTTP_HOSTNAMES: '1',
+        }),
+      ),
+    ).toEqual(['APP_BASE_URL=http://board.example.test'])
+    expect(
+      assertDeploymentOrigins(prod({ APP_BASE_URL: 'https://a.example' })),
+    ).toEqual([])
+  })
+
   it('does not warn when nothing is insecure', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     assertDeploymentOriginsOrExit(

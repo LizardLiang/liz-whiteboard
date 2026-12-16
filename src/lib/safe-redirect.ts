@@ -2,28 +2,35 @@
 // Guards against open-redirect payloads smuggled through a `redirect` search
 // param (e.g. register.tsx/login.tsx, the invite-by-URL flow). Client-safe
 // (no server-only imports) — usable in both route components and tests.
+//
+// The check and the navigation must see the same value: a sink is handed the
+// absolute URL whose origin was checked (`sanitizeRedirectHref`), never the raw
+// input and never a relative string the browser would parse a second time.
 
 /** A stand-in origin for resolving a path where there is no `location`. */
 const PLACEHOLDER_ORIGIN = 'http://redirect-check.invalid'
 
-/** A character the URL parser strips or rewrites: control, space, tab, LF, CR, `\`. */
-function hasUnsafeCharacter(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i)
-    if (code <= 0x20 || code === 0x5c || code === 0x7f) return true
-  }
-  return false
-}
+/** How many times a path is percent-decoded before it is refused as too deep. */
+const MAX_DECODE_ROUNDS = 4
 
 /**
- * True when `value`, or any percent-decoded form of it, holds an unsafe
- * character. Applied to the path only: a query value legitimately carries
- * `%20` (the /authorize round trip), and only the path decides the host.
+ * True when `path` holds an unsafe character raw, or in the path part (before
+ * `?` or `#`) after percent-decoding it up to MAX_DECODE_ROUNDS times. The
+ * query is checked raw only: it legitimately carries `%20` (the /authorize
+ * round trip), and only the path decides the host.
  */
-function hasUnsafeChar(value: string): boolean {
-  let current = value
-  for (let round = 0; round < 4; round++) {
-    if (hasUnsafeCharacter(current)) return true
+function hasUnsafeCharacter(path: string): boolean {
+  // A character the URL parser strips or rewrites: control, space, tab, LF, CR, `\`.
+  const isUnsafe = (value: string): boolean => {
+    for (let i = 0; i < value.length; i++) {
+      const code = value.charCodeAt(i)
+      if (code <= 0x20 || code === 0x5c || code === 0x7f) return true
+    }
+    return false
+  }
+  if (isUnsafe(path)) return true
+  let current = path.split(/[?#]/, 1)[0]
+  for (let round = 0; round < MAX_DECODE_ROUNDS; round++) {
     let decoded: string
     try {
       decoded = decodeURIComponent(current)
@@ -32,27 +39,31 @@ function hasUnsafeChar(value: string): boolean {
       return true
     }
     if (decoded === current) return false
+    if (isUnsafe(decoded)) return true
     current = decoded
   }
   return true
 }
 
+function currentOrigin(): string {
+  return typeof location !== 'undefined' && location.origin !== 'null'
+    ? location.origin
+    : PLACEHOLDER_ORIGIN
+}
+
 /**
- * The path+search+hash `path` resolves to on this site, or null when it is not
- * a same-origin path. The WHATWG URL parser drops tab, LF and CR and treats `\`
- * as `/`, so `/\t/evil.example` would resolve to `//evil.example`: any such
- * character (raw or percent-encoded) refuses the value, and the resolved URL
- * must keep the origin it was resolved against.
+ * The URL `path` resolves to on this site, or null when it is not a same-origin
+ * path. The WHATWG URL parser drops tab, LF and CR, treats `\` as `/` and
+ * removes dot segments, so `/\t/evil.example` and `/.//evil.example` would
+ * both come out as `//evil.example`: unsafe characters refuse the value, the
+ * resolved origin must equal the one resolved against, and a resolved path
+ * that starts with `//` is refused.
  */
-export function resolveSameOriginPath(path: string): string | null {
+function resolveSameOrigin(path: string): URL | null {
   if (typeof path !== 'string' || path.length === 0) return null
   if (!path.startsWith('/') || path.startsWith('//')) return null
   if (hasUnsafeCharacter(path)) return null
-  if (hasUnsafeChar(path.split(/[?#]/, 1)[0])) return null
-  const origin =
-    typeof location !== 'undefined' && location.origin !== 'null'
-      ? location.origin
-      : PLACEHOLDER_ORIGIN
+  const origin = currentOrigin()
   let resolved: URL
   try {
     resolved = new URL(path, origin)
@@ -60,15 +71,34 @@ export function resolveSameOriginPath(path: string): string | null {
     return null
   }
   if (resolved.origin !== origin) return null
-  return resolved.pathname + resolved.search + resolved.hash
+  if (resolved.pathname.startsWith('//')) return null
+  return resolved
+}
+
+/**
+ * The path+search+hash `path` resolves to on this site, or null. For a router
+ * navigation, which cannot leave the origin.
+ */
+export function resolveSameOriginPath(path: string): string | null {
+  const resolved = resolveSameOrigin(path)
+  return resolved && resolved.pathname + resolved.search + resolved.hash
 }
 
 /** True only for a same-origin path that `resolveSameOriginPath` accepts. */
 export function isSafeRedirect(path: string): boolean {
-  return resolveSameOriginPath(path) !== null
+  return resolveSameOrigin(path) !== null
 }
 
 /** Returns the resolved same-origin path of `path`, else `fallback` (default '/'). */
 export function sanitizeRedirect(path: string, fallback = '/'): string {
   return resolveSameOriginPath(path) ?? fallback
+}
+
+/**
+ * The absolute URL of the same-origin `path`, else the site root. For a full
+ * navigation (`location.assign`): the browser is handed the very URL whose
+ * origin was checked, so it has nothing left to re-interpret.
+ */
+export function sanitizeRedirectHref(path: string): string {
+  return (resolveSameOrigin(path) ?? new URL('/', currentOrigin())).href
 }
