@@ -25,13 +25,17 @@ export const registerUser = createServerFn({ method: 'POST' })
     const { getRequest } = await import('@tanstack/react-start/server')
     const { transaction, db, genId, nowMs, mapUser } = await import('@/db')
     const { hashPassword } = await import('@/lib/auth/password')
-    const { issueSessionCookie } = await import('@/lib/auth/cookies')
+    const { issueSessionCookie, settleSessionCookies } = await import(
+      '@/lib/auth/cookies'
+    )
     const { refuseForeignOrigin } = await import('@/lib/auth/origin-guard')
     const { findUserByEmail, findUserByUsername } = await import('@/data/user')
 
     // A foreign Origin is refused before anything is read or written.
     const refused = refuseForeignOrigin(getRequest())
     if (refused) return refused
+    // Before any write: a session that cannot be ended fails the call cleanly.
+    await settleSessionCookies(getRequest())
 
     // Check for duplicate email (anti-enumeration)
     const existingUser = await findUserByEmail(data.email)
@@ -103,7 +107,9 @@ export const loginUser = createServerFn({ method: 'POST' })
   .inputValidator((data: unknown) => loginInputSchema.parse(data))
   .handler(async ({ data }) => {
     const { getRequest } = await import('@tanstack/react-start/server')
-    const { issueSessionCookie } = await import('@/lib/auth/cookies')
+    const { issueSessionCookie, settleSessionCookies } = await import(
+      '@/lib/auth/cookies'
+    )
     const { refuseForeignOrigin } = await import('@/lib/auth/origin-guard')
     const { checkLockout, recordFailedLogin, clearLockout } = await import(
       '@/lib/auth/login-lockout'
@@ -114,6 +120,7 @@ export const loginUser = createServerFn({ method: 'POST' })
     // A foreign Origin is refused before anything is read or written.
     const refused = refuseForeignOrigin(getRequest())
     if (refused) return refused
+    await settleSessionCookies(getRequest())
 
     // Find user (return generic error if not found — anti-enumeration)
     const user = await findUserByEmail(data.email)

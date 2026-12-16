@@ -3,9 +3,9 @@
 //
 // The deployment, not the request, says which hosts are https: a hostname that
 // CLIENT_URL / APP_BASE_URL list with an https origin only ever accepts the
-// `__Host-session_token` cookie, whatever headers the request carries, and any
-// other host (a LAN address, localhost) only accepts a single plain
-// `session_token`. A cookie that a network attacker or a sibling subdomain can
+// `__Host-session_token` cookie, whatever headers the request carries. Any other host (a LAN address,
+// localhost) accepts a single plain `session_token` unless the request proves
+// https (an https Origin, or a trusted x-forwarded-proto), which makes it https. A cookie that a network attacker or a sibling subdomain can
 // write is therefore never honoured on an https host, and a plain cookie is
 // never promoted to the `__Host-` name. See `requestSchemeOf`.
 //
@@ -31,8 +31,11 @@ const PLAIN_COOKIE = 'session_token'
  */
 const HOST_COOKIE = '__Host-session_token'
 
-/** Plain session cookies one request may end; the rest wait for the next. */
-const MAX_ENDED_PER_REQUEST = 8
+/**
+ * Plain session cookies one request ends. A Cookie header holds far fewer; a
+ * value beyond this is ignored, and the clear that follows covers the cookie.
+ */
+const MAX_ENDED_PER_REQUEST = 64
 
 /** Which session cookie a request may use. */
 export type RequestScheme = 'https' | 'http'
@@ -92,7 +95,7 @@ export function parseSessionCookies(
 /**
  * Extract and validate the session from a Request object's Cookie header.
  * Read-only: a plain cookie it ignores is neither cleared nor ended. A server
- * function uses uthenticateRequest; a raw route (attachments, /authorize)
+ * function uses `authenticateRequest`; a raw route (attachments, /authorize)
  * has no response headers to settle on and only reads.
  *
  * @param request - Web API Request object
@@ -302,16 +305,15 @@ export async function authenticateRequest(
 }
 
 /**
- * Sign a user in on the running server function's response: settle the
- * request's untrusted cookies first (a failure there leaves no session without
- * a cookie), create the session, set its cookie.
+ * Sign a user in on the running server function's response: create the
+ * session and set its cookie. The caller settles the request's untrusted
+ * cookies first, before it writes anything.
  */
 export async function issueSessionCookie(
   request: Request,
   userId: string,
   rememberMe: boolean,
 ): Promise<void> {
-  await settleSessionCookies(request)
   const { token } = await createUserSession(userId, rememberMe)
   await appendSetCookies([buildSetCookieHeader(token, rememberMe, request)])
 }

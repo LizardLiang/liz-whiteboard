@@ -421,3 +421,36 @@ describe('R10-S4: a session that cannot be ended keeps its cookie and is reporte
     spy.mockRestore()
   })
 })
+describe('register: a failed settle writes nothing (reach check)', () => {
+  it('creates no user when a plain cookie cannot be ended', async () => {
+    vi.stubEnv('CLIENT_URL', 'https://board.example.com')
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const other = makeUser({ email: 'o@example.com' })
+    const stale = await createUserSession(other.id, false)
+    vi.mocked(getRequest).mockReturnValue(
+      asRequest({
+        host: 'board.example.com',
+        cookie: `session_token=${stale.token}`,
+      }),
+    )
+    const spy = vi
+      .spyOn(sessionData, 'deleteAuthSessionStrict')
+      .mockRejectedValueOnce(new Error('disk gone'))
+    await expect(
+      registerUser({
+        data: {
+          username: 'newbie',
+          email: 'new@example.com',
+          password: 'secure123',
+          confirmPassword: 'secure123',
+        } as never,
+      }),
+    ).rejects.toThrow(SETTLE_FAILED)
+    expect(
+      db
+        .prepare('SELECT count(*) AS c FROM "User" WHERE email = ?')
+        .get('new@example.com'),
+    ).toEqual({ c: 0 })
+    spy.mockRestore()
+  })
+})

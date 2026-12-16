@@ -369,10 +369,10 @@ describe('untrustedCookiePlan: a plain cookie is never honoured on an https host
     expect(result?.endTokens).toEqual(['old'])
   })
 
-  it('ends at most 8 distinct plain tokens per request (N10-9)', () => {
-    const cookie = Array.from({ length: 20 }, (_, i) => `session_token=t${i}`)
+  it('ends at most 64 distinct plain tokens per request (N10-9)', () => {
+    const cookie = Array.from({ length: 100 }, (_, i) => `session_token=t${i}`)
     const result = plan({ ...https, cookie: cookie.join('; ') })
-    expect(result?.endTokens).toHaveLength(8)
+    expect(result?.endTokens).toHaveLength(64)
   })
 
   it('on a host the deployment does not list, a trusted proxy that says https counts', () => {

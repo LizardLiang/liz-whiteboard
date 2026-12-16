@@ -220,3 +220,13 @@ describe('assertConsistentOrigins', () => {
     ).toBe('https')
   })
 })
+describe('a CLIENT_URL entry with no origin', () => {
+  it('is dropped, so reading the cookie of a request never throws', () => {
+    const env = {
+      CLIENT_URL: 'localhost:3000,mailto:x@y,https://ok.example',
+    } as NodeJS.ProcessEnv
+    expect([...configuredOrigins(env)]).toEqual(['https://ok.example'])
+    expect(configuredHostScheme('ok.example', env)).toBe('https')
+    expect(() => assertConsistentOrigins(env)).not.toThrow()
+  })
+})

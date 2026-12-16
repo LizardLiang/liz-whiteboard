@@ -45,7 +45,8 @@ export function configuredOrigins(
   ]) {
     if (!entry.trim()) continue
     const origin = toOrigin(entry)
-    if (origin) origins.add(origin)
+    // A non-hierarchical entry ("mailto:x", "localhost:3000") has the opaque origin "null".
+    if (origin && origin !== 'null') origins.add(origin)
   }
   originsMemo = { key, origins }
   return origins
