@@ -19,14 +19,13 @@ import {
   PriorityIcon,
   StateDot,
   SubProgressRing,
-  formatDay,
 } from './issue-visuals'
 import { useIssueDrag } from './use-issue-drag'
 import { useIssueCode } from './issue-code-context'
 import type { ReactNode } from 'react'
 import type { IssueRecord } from '@/data/models'
 import type { IssueGroup } from '@/lib/issue-board/list-model'
-import { isOverdue, stateDropId } from '@/lib/issue-board/list-model'
+import { formatDay, isOverdue, stateDropId } from '@/lib/issue-board/list-model'
 import { useToday } from '@/hooks/use-today'
 import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { cn } from '@/lib/utils'

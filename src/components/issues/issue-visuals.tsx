@@ -190,11 +190,3 @@ export function LabelChip({ label }: { label: IssueLabelRecord }) {
     </span>
   )
 }
-
-export function formatDay(iso: string): string {
-  // UTC noon so a date-only string cannot slip a day in a negative timezone.
-  return new Date(`${iso}T12:00:00Z`).toLocaleDateString(undefined, {
-    month: 'short',
-    day: 'numeric',
-  })
-}

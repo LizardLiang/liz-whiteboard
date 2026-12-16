@@ -20,7 +20,6 @@ import {
   SourceIcon,
   StateDot,
   SubProgressRing,
-  formatDay,
 } from './issue-visuals'
 import { useIssueDrag } from './use-issue-drag'
 import { useIssueCode } from './issue-code-context'
@@ -28,6 +27,7 @@ import type { ReactNode } from 'react'
 import type { IssueRecord } from '@/data/models'
 import type { IssueGroup } from '@/lib/issue-board/list-model'
 import {
+  formatDay,
   isOverdue,
   isoPlusDays,
   stateDropId,

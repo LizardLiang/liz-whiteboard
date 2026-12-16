@@ -16,6 +16,7 @@ import type {
 } from '@/data/models'
 import {
   ISSUE_PRIORITY_LABELS,
+  formatDay,
   isRealIsoDate,
   isoPlusDays,
   linkableChildren,
@@ -23,13 +24,6 @@ import {
 } from '@/lib/issue-board/list-model'
 
 export type QuickMenuConfig = Omit<QuickMenuProps, 'anchor' | 'onClose'>
-
-function formatDay(iso: string): string {
-  return new Date(`${iso}T12:00:00Z`).toLocaleDateString(undefined, {
-    month: 'short',
-    day: 'numeric',
-  })
-}
 
 function issueItem(
   issue: IssueRecord,

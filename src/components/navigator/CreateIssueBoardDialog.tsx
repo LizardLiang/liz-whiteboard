@@ -106,12 +106,12 @@ export function CreateIssueBoardDialog({
     }
   }
 
-  const handleOpenChange = (open: boolean) => {
-    if (!open) {
+  const handleOpenChange = (next: boolean) => {
+    if (!next) {
       setName('')
       setTypedKey(null)
     }
-    onOpenChange(open)
+    onOpenChange(next)
   }
 
   const keyOk = keyValid && keyOwner === undefined

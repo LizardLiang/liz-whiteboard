@@ -331,16 +331,18 @@ function updateSync(id: string, v: UpdateIssue): IssueRecord {
   if (v.expectedRevision !== undefined && v.expectedRevision !== revision)
     throw new IssueConflictError(revision)
 
-  const values: Record<string, unknown> = {
-    updatedAt: nowMs(),
-    revision: revision + 1,
+  // Only fields that differ from the stored row are written; a call that changes
+  // nothing leaves updatedAt and revision alone, so no client refetches for it.
+  const values: Record<string, unknown> = {}
+  const set = (key: string, next: unknown) => {
+    if (next !== prior[key]) values[key] = next
   }
-  if (v.title !== undefined) values.title = v.title
-  if (v.notes !== undefined) values.notes = v.notes
-  if (v.priority !== undefined) values.priority = v.priority
-  if (v.milestone !== undefined) values.milestone = v.milestone || null
-  if (v.startDate !== undefined) values.startDate = v.startDate
-  if (v.dueDate !== undefined) values.dueDate = v.dueDate
+  if (v.title !== undefined) set('title', v.title)
+  if (v.notes !== undefined) set('notes', v.notes)
+  if (v.priority !== undefined) set('priority', v.priority)
+  if (v.milestone !== undefined) set('milestone', v.milestone || null)
+  if (v.startDate !== undefined) set('startDate', v.startDate)
+  if (v.dueDate !== undefined) set('dueDate', v.dueDate)
 
   // The due >= start rule has to hold for the stored result, not only for
   // the fields this call happens to name.
@@ -362,16 +364,30 @@ function updateSync(id: string, v: UpdateIssue): IssueRecord {
   }
   if (v.parentId !== undefined) {
     if (v.parentId) assertParentValid(boardId, v.parentId, id)
-    values.parentId = v.parentId
+    set('parentId', v.parentId)
   }
+  let labelsChanged = false
   if (v.labelIds !== undefined) {
     assertLabelsOnBoard(boardId, v.labelIds)
-    replaceLabels(id, v.labelIds)
+    const current = new Set(
+      db
+        .prepare('SELECT "labelId" FROM "IssueLabelLink" WHERE "issueId" = ?')
+        .all(id)
+        .map((r) => r.labelId as string),
+    )
+    const wanted = new Set(v.labelIds)
+    labelsChanged =
+      current.size !== wanted.size || [...wanted].some((l) => !current.has(l))
+    if (labelsChanged) replaceLabels(id, v.labelIds)
   }
+  if (Object.keys(values).length === 0 && !labelsChanged) {
+    return getIssueSync(id)!
+  }
+  values.updatedAt = nowMs()
+  values.revision = revision + 1
   update('Issue', id, values)
   return getIssueSync(id)!
 }
-
 export async function updateIssue(
   id: string,
   data: UpdateIssue,

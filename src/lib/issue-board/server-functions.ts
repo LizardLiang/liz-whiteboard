@@ -293,7 +293,7 @@ export const clearCompletedIssuesFn = createServerFn({ method: 'POST' })
   )
 
 /**
- * Read one issue by id (used after a push event names changed ids).
+ * Read one issue by id. The editor reads the current revision with it before an update.
  * @requires viewer
  */
 export const getIssueFn = createServerFn({ method: 'GET' })

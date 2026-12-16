@@ -232,10 +232,23 @@ export function msUntilNextLocalMidnight(from: Date = new Date()): number {
   return next.getTime() - from.getTime()
 }
 
+/** A date-only string at UTC noon, so it cannot slip a day in a negative timezone. */
+export function isoDayToDate(iso: string): Date {
+  return new Date(`${iso}T12:00:00Z`)
+}
+
+/** "Jan 5"-style label for a date-only string, in the viewer's locale. */
+export function formatDay(iso: string): string {
+  return isoDayToDate(iso).toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+  })
+}
+
 /** Well-formed is not enough: 2026-02-30 matches the shape but rolls forward. */
 export function isRealIsoDate(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
-  const parsed = new Date(`${value}T12:00:00Z`)
+  const parsed = isoDayToDate(value)
   return (
     !Number.isNaN(parsed.getTime()) &&
     parsed.toISOString().slice(0, 10) === value
