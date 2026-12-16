@@ -4,12 +4,53 @@
 // extraction (W2 + W5 fixes) used by src/routes/oauth/register.ts and
 // src/routes/api/collab-token.ts.
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createFixedWindowRateLimiter,
   extractClientIp,
   parseTrustedHops,
+  resetSharedEdgeWarning,
 } from './rate-limit'
+
+describe('extractClientIp: a client keyed by the edge address (R5-2)', () => {
+  const savedEdge = process.env.EDGE_GATEWAY_ADDR
+  const savedTrust = process.env.TRUST_PROXY
+  beforeEach(() => {
+    process.env.TRUST_PROXY = '1'
+    process.env.EDGE_GATEWAY_ADDR = '10.89.0.1'
+    resetSharedEdgeWarning()
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    if (savedEdge === undefined) delete process.env.EDGE_GATEWAY_ADDR
+    else process.env.EDGE_GATEWAY_ADDR = savedEdge
+    if (savedTrust === undefined) delete process.env.TRUST_PROXY
+    else process.env.TRUST_PROXY = savedTrust
+  })
+  const via = (xff: string) =>
+    new Request('http://localhost/', { headers: { 'x-forwarded-for': xff } })
+
+  it('warns once, whatever the number of requests, and still returns the key', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(extractClientIp(via('10.89.0.1'))).toBe('10.89.0.1')
+    expect(extractClientIp(via('10.89.0.1'))).toBe('10.89.0.1')
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(String(warn.mock.calls[0][0])).toContain('EDGE_TRUSTED_PROXY')
+  })
+
+  it('stays quiet for a real client address', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(extractClientIp(via('203.0.113.9'))).toBe('203.0.113.9')
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('stays quiet when no edge address is configured', () => {
+    delete process.env.EDGE_GATEWAY_ADDR
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    extractClientIp(via('10.89.0.1'))
+    expect(warn).not.toHaveBeenCalled()
+  })
+})
 
 describe('createFixedWindowRateLimiter', () => {
   it('allows requests under the limit', () => {

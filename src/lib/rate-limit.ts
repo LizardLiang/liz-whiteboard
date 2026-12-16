@@ -31,6 +31,29 @@ export function parseTrustedHops(value: string | undefined): number {
   return 0
 }
 
+let warnedSharedEdgeAddress = false
+
+/** Test seam: lets the one-time warning fire again. */
+export function resetSharedEdgeWarning(): void {
+  warnedSharedEdgeAddress = false
+}
+
+// EDGE_GATEWAY_ADDR is the address the deployment's edge reaches the proxy
+// from (the compose network gateway). A client keyed by it means the proxy did
+// not recognise the edge, so every client shares one bucket; say so once.
+function warnWhenKeyIsEdgeAddress(ip: string): void {
+  const edge = (process.env.EDGE_GATEWAY_ADDR ?? '').trim()
+  if (!edge || ip !== edge || warnedSharedEdgeAddress) return
+  warnedSharedEdgeAddress = true
+  console.warn(
+    `[rate-limit] a client is keyed by ${edge}, the address of the edge. ` +
+      'If real users reach this app through the edge, they all share one ' +
+      'rate-limit bucket: set EDGE_TRUSTED_PROXY on the proxy service to the ' +
+      'address the edge connects from (see the liz-whiteboard-mcp README, ' +
+      '"Edge nginx"). Ignore this when you are testing from the host.',
+  )
+}
+
 export function extractClientIp(request: Request): string {
   const hopCount = parseTrustedHops(process.env.TRUST_PROXY)
   if (hopCount === 0) return 'unknown'
@@ -41,7 +64,9 @@ export function extractClientIp(request: Request): string {
   // Fewer entries than trusted hops: the request skipped a proxy, so no entry
   // is known to be proxy-written.
   if (hops.length < hopCount) return 'unknown'
-  return hops[hops.length - hopCount]
+  const ip = hops[hops.length - hopCount]
+  warnWhenKeyIsEdgeAddress(ip)
+  return ip
 }
 
 interface RateLimitEntry {
