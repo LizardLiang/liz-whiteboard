@@ -167,7 +167,7 @@ const bodySchemas = {
     op: z.literal('create'),
     projectId: z.string().uuid(),
     name: nameSchema,
-    folderId: z.string().uuid().optional(),
+    folderId: z.string().uuid().nullable().optional(),
   }),
   // Deliberately narrower than updateWhiteboardSchema: `projectId` is not
   // accepted, because moving a board to another project would apply the role
@@ -388,9 +388,7 @@ async function perform(body: Body, userId: string): Promise<Response> {
   if (body.op === 'update') {
     const whiteboard = await updateWhiteboard(body.whiteboardId, {
       ...(body.name !== undefined ? { name: body.name } : {}),
-      ...(body.folderId !== undefined
-        ? { folderId: body.folderId ?? undefined }
-        : {}),
+      ...(body.folderId !== undefined ? { folderId: body.folderId } : {}),
     })
     return jsonOk({ whiteboard })
   }

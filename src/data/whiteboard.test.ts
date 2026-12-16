@@ -111,4 +111,27 @@ describe('whiteboard folder placement', () => {
     await updateWhiteboard(board.id, { folderId: folder })
     expect(folderOf(board.id)).toBe(folder)
   })
+
+  it('moves a whiteboard back to the root with folderId null', async () => {
+    const user = makeUser()
+    const mine = makeProject({ ownerId: user.id })
+    const folder = insertFolder(mine.id, 'Mine')
+    const board = makeWhiteboard({ projectId: mine.id })
+    await updateWhiteboard(board.id, { folderId: folder })
+
+    await updateWhiteboard(board.id, { folderId: null })
+    expect(folderOf(board.id)).toBeNull()
+  })
+
+  it('creates a root whiteboard when folderId is null', async () => {
+    const user = makeUser()
+    const mine = makeProject({ ownerId: user.id })
+
+    const board = await createWhiteboard({
+      name: 'B',
+      projectId: mine.id,
+      folderId: null,
+    })
+    expect(board.folderId).toBeNull()
+  })
 })

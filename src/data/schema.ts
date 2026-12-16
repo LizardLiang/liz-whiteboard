@@ -152,7 +152,7 @@ export const updateFolderSchema = createFolderSchema
 export const createWhiteboardSchema = z.object({
   name: z.string().min(1).max(255),
   projectId: z.string().uuid(),
-  folderId: z.string().uuid().optional(),
+  folderId: z.string().uuid().nullable().optional(),
   canvasState: canvasStateSchema.optional(),
   textSource: z.string().optional(),
 })

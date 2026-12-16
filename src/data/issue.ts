@@ -323,7 +323,13 @@ export async function createIssue(
   })
 }
 
-function updateSync(id: string, v: UpdateIssue): IssueRecord {
+/** An update's result: the stored issue, and whether the call wrote anything. */
+export interface IssueUpdateResult {
+  issue: IssueRecord
+  changed: boolean
+}
+
+function updateSync(id: string, v: UpdateIssue): IssueUpdateResult {
   const prior = db.prepare('SELECT * FROM "Issue" WHERE "id" = ?').get(id)
   if (!prior) throw new Error('Issue not found')
   const boardId = prior.boardId as string
@@ -381,41 +387,47 @@ function updateSync(id: string, v: UpdateIssue): IssueRecord {
     if (labelsChanged) replaceLabels(id, v.labelIds)
   }
   if (Object.keys(values).length === 0 && !labelsChanged) {
-    return getIssueSync(id)!
+    return { issue: getIssueSync(id)!, changed: false }
   }
   values.updatedAt = nowMs()
   values.revision = revision + 1
   update('Issue', id, values)
-  return getIssueSync(id)!
+  return { issue: getIssueSync(id)!, changed: true }
 }
 export async function updateIssue(
   id: string,
   data: UpdateIssue,
-): Promise<IssueRecord> {
+): Promise<IssueUpdateResult> {
   const v = updateIssueSchema.parse(data)
   return transaction(() => updateSync(id, v))
 }
 
-/** Move many issues of one board to a state (bulk "Move to…", drag of a selection). */
+/**
+ * Move many issues of one board to a state (bulk "Move to…", drag of a
+ * selection). `changedIds` names the issues that were not already there.
+ */
 export async function moveIssuesToState(
   boardId: string,
   issueIds: Array<string>,
   stateId: string,
-): Promise<Array<IssueRecord>> {
+): Promise<{ moved: Array<IssueRecord>; changedIds: Array<string> }> {
   return transaction(() => {
     const st = stateRow(stateId)
     if (!st || st.boardId !== boardId)
       throw new Error('State is not on this issue board')
     const moved: Array<IssueRecord> = []
+    const changedIds: Array<string> = []
     for (const issueId of new Set(issueIds)) {
       const row = db
         .prepare('SELECT "boardId" FROM "Issue" WHERE "id" = ?')
         .get(issueId) as { boardId: string } | undefined
       if (!row || row.boardId !== boardId)
         throw new Error('Issue is not on this issue board')
-      moved.push(updateSync(issueId, { stateId }))
+      const result = updateSync(issueId, { stateId })
+      moved.push(result.issue)
+      if (result.changed) changedIds.push(issueId)
     }
-    return moved
+    return { moved, changedIds }
   })
 }
 

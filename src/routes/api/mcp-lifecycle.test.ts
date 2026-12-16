@@ -632,6 +632,45 @@ describe('folder placement across projects', () => {
     expect(countRows('Whiteboard', 'folderId', folderId)).toBe(0)
   })
 
+  it('moves a whiteboard to the root when folderId is null', async () => {
+    const { owner, project } = await setup()
+    const folder = await createFolder({ projectId: project.id, name: 'P' })
+    const wb = makeWhiteboard({ projectId: project.id })
+    db.prepare('UPDATE "Whiteboard" SET "folderId" = ? WHERE "id" = ?').run(
+      folder.id,
+      wb.id,
+    )
+    const { res, json } = await call(
+      {
+        entity: 'whiteboard',
+        op: 'update',
+        whiteboardId: wb.id,
+        folderId: null,
+      },
+      owner.id,
+    )
+    expect(res.status).toBe(200)
+    expect(
+      (json as { whiteboard: { folderId: string | null } }).whiteboard.folderId,
+    ).toBeNull()
+    expect(countRows('Whiteboard', 'folderId', folder.id)).toBe(0)
+  })
+
+  it('creates a root whiteboard when folderId is null', async () => {
+    const { owner, project } = await setup()
+    const { res } = await call(
+      {
+        entity: 'whiteboard',
+        op: 'create',
+        projectId: project.id,
+        name: 'Root',
+        folderId: null,
+      },
+      owner.id,
+    )
+    expect(res.status).toBe(200)
+  })
+
   it('files a whiteboard and a child folder under same-project folders', async () => {
     const { owner, project } = await setup()
     const parent = await createFolder({ projectId: project.id, name: 'P' })

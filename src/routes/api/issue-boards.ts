@@ -683,9 +683,11 @@ async function perform(userId: string, body: Body): Promise<unknown> {
       ) {
         throw badRequest('Give at least one field to change.')
       }
-      await issues.updateIssue(target.issueId, patch)
-      emitIssueChanged(target.boardId, [target.issueId])
-      if (body.labels !== undefined) emitBoardChanged(target.boardId)
+      const { changed } = await issues.updateIssue(target.issueId, patch)
+      if (changed) {
+        emitIssueChanged(target.boardId, [target.issueId])
+        if (body.labels !== undefined) emitBoardChanged(target.boardId)
+      }
       return { issue: await loadIssue(target.issueId, true) }
     }
     case 'issue_complete': {
@@ -693,8 +695,10 @@ async function perform(userId: string, body: Body): Promise<unknown> {
       const all = await states.listIssueStates(target.boardId)
       const done = all.find((s) => s.isCompleted)
       if (!done) throw badRequest('This board has no completed state.')
-      await issues.updateIssue(target.issueId, { stateId: done.id })
-      emitIssueChanged(target.boardId, [target.issueId])
+      const { changed } = await issues.updateIssue(target.issueId, {
+        stateId: done.id,
+      })
+      if (changed) emitIssueChanged(target.boardId, [target.issueId])
       return { issue: await loadIssue(target.issueId, false) }
     }
     case 'issue_delete': {

@@ -162,10 +162,12 @@ describe('issue create and update', () => {
   it('moving into Done stamps completedAt; moving out clears it; update bumps revision', async () => {
     const { user, board, byLabel } = await setup()
     const i = await createIssue({ boardId: board.id, title: 'a' }, user.id)
-    const done = await updateIssue(i.id, { stateId: byLabel('Done').id })
+    const done = (await updateIssue(i.id, { stateId: byLabel('Done').id }))
+      .issue
     expect(done.completedAt).not.toBeNull()
     expect(done.revision).toBe(1)
-    const back = await updateIssue(i.id, { stateId: byLabel('Todo').id })
+    const back = (await updateIssue(i.id, { stateId: byLabel('Todo').id }))
+      .issue
     expect(back.completedAt).toBeNull()
     expect(back.revision).toBe(2)
   })
@@ -177,22 +179,29 @@ describe('issue create and update', () => {
       { boardId: board.id, title: 'a', priority: 2, labelIds: [label.id] },
       user.id,
     )
-    const done = await updateIssue(i.id, { stateId: byLabel('Done').id })
-    const same = await updateIssue(i.id, {
+    const doneResult = await updateIssue(i.id, { stateId: byLabel('Done').id })
+    expect(doneResult.changed).toBe(true)
+    const done = doneResult.issue
+    const sameResult = await updateIssue(i.id, {
       stateId: byLabel('Done').id,
       title: 'a',
       priority: 2,
       labelIds: [label.id],
       milestone: null,
     })
+    const same = sameResult.issue
+    expect(sameResult.changed).toBe(false)
     expect(same.revision).toBe(done.revision)
     expect(same.updatedAt).toEqual(done.updatedAt)
     expect(same.completedAt).toEqual(done.completedAt)
 
-    const real = await updateIssue(i.id, { title: 'b' })
+    const realResult = await updateIssue(i.id, { title: 'b' })
+    const real = realResult.issue
+    expect(realResult.changed).toBe(true)
     expect(real.revision).toBe(done.revision + 1)
     const relabelled = await updateIssue(i.id, { labelIds: [] })
-    expect(relabelled.revision).toBe(real.revision + 1)
+    expect(relabelled.changed).toBe(true)
+    expect(relabelled.issue.revision).toBe(real.revision + 1)
   })
 
   it('refuses a stale write and leaves the issue untouched', async () => {
@@ -213,7 +222,7 @@ describe('issue create and update', () => {
       { boardId: board.id, title: 't', labelIds: [a.id] },
       user.id,
     )
-    const next = await updateIssue(i.id, { labelIds: [b.id, b.id] })
+    const next = (await updateIssue(i.id, { labelIds: [b.id, b.id] })).issue
     expect(next.labels.map((l) => l.name)).toEqual(['b'])
   })
 
@@ -230,7 +239,14 @@ describe('issue create and update', () => {
       [a.id],
       byLabel('Testing').id,
     )
-    expect(moved[0].state.label).toBe('Testing')
+    expect(moved.moved[0].state.label).toBe('Testing')
+    expect(moved.changedIds).toEqual([a.id])
+    const again = await moveIssuesToState(
+      board.id,
+      [a.id],
+      byLabel('Testing').id,
+    )
+    expect(again.changedIds).toEqual([])
     await expect(
       moveIssuesToState(board.id, [foreign.id], byLabel('Testing').id),
     ).rejects.toThrow(/not on this issue board/)

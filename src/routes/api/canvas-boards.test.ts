@@ -36,6 +36,7 @@ import {
 import { _resetKeyPairForTests, getSigningKeyPair } from '@/lib/oauth/keys'
 import { createCanvasBoard } from '@/data/canvas-board'
 import { createCanvasElement } from '@/data/canvas-element'
+import { createFolder } from '@/data/folder'
 import { upsertProjectMember } from '@/data/permission'
 import { db } from '@/db'
 import { makeProject, makeUser, resetDb } from '@/test/db-helpers'
@@ -359,6 +360,26 @@ describe('TC-CBD-07: update renames a board', () => {
     expect(resp.status).toBe(200)
     expect((await resp.json()).board.name).toBe('New')
     expect(boardRow(board.id)?.name).toBe('New')
+  })
+})
+
+describe('update with folderId null moves a board to the root', () => {
+  it('clears the folder', async () => {
+    const { owner, project } = await setup()
+    const folder = await createFolder({ projectId: project.id, name: 'F' })
+    const board = await createCanvasBoard({
+      name: 'B',
+      projectId: project.id,
+      folderId: folder.id,
+    })
+    const token = await mintCollabToken(owner.id)
+
+    const resp = await handleCanvasBoardRequest(
+      post({ op: 'update', canvasBoardId: board.id, folderId: null }, token),
+    )
+
+    expect(resp.status).toBe(200)
+    expect(boardRow(board.id)?.folderId).toBeNull()
   })
 })
 

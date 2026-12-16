@@ -203,8 +203,8 @@ export const updateIssueFn = createServerFn({ method: 'POST' })
     requireAuth(async ({ user }, params) => {
       const projectId = await getIssueProjectId(params.id)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
-      const issue = await updateIssue(params.id, params.data)
-      emitIssueChanged(issue.boardId, [issue.id])
+      const { issue, changed } = await updateIssue(params.id, params.data)
+      if (changed) emitIssueChanged(issue.boardId, [issue.id])
       return issue
     }),
   )
@@ -227,12 +227,12 @@ export const moveIssuesFn = createServerFn({ method: 'POST' })
     requireAuth(async ({ user }, params) => {
       const projectId = await getIssueBoardProjectId(params.boardId)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
-      const moved = await moveIssuesToState(
+      const { moved, changedIds } = await moveIssuesToState(
         params.boardId,
         params.issueIds,
         params.stateId,
       )
-      emitIssueChanged(params.boardId, params.issueIds)
+      if (changedIds.length > 0) emitIssueChanged(params.boardId, changedIds)
       return moved
     }),
   )

@@ -24,6 +24,7 @@ import {
 import { _resetKeyPairForTests, getSigningKeyPair } from '@/lib/oauth/keys'
 import { createIssueBoard } from '@/data/issue-board'
 import { createIssue } from '@/data/issue'
+import { createFolder } from '@/data/folder'
 import { upsertProjectMember } from '@/data/permission'
 import { db } from '@/db'
 import { makeProject, makeUser, resetDb } from '@/test/db-helpers'
@@ -365,6 +366,62 @@ describe('Agents manage issues over MCP: boards and issues', () => {
     )
     expect(clash.status).toBe(400)
     expect(clash.json.message).toContain('Key SIP is already used')
+  })
+
+  it('pushes issue:changed for a real update but not for a no-op update', async () => {
+    const { editor, owner, board } = await setup()
+    const made = await createIssue(
+      { boardId: board.id, title: 'One', priority: 2 },
+      owner.id,
+    )
+    const emitted: Array<string> = []
+    ;(globalThis as { __lizSocketIO?: unknown }).__lizSocketIO = {
+      of: () => ({
+        to: () => ({ emit: (event: string) => emitted.push(event) }),
+      }),
+    }
+    try {
+      const noop = await call(
+        { op: 'issue_update', issueId: made.id, title: 'One', priority: 2 },
+        editor.id,
+      )
+      expect(noop.status).toBe(200)
+      expect(emitted).toEqual([])
+      const real = await call(
+        { op: 'issue_update', issueId: made.id, title: 'Two' },
+        editor.id,
+      )
+      expect(real.status).toBe(200)
+      expect(emitted).toEqual(['issue:changed'])
+      emitted.length = 0
+      const already = await call(
+        { op: 'issue_complete', issueId: made.id },
+        editor.id,
+      )
+      expect(already.status).toBe(200)
+      expect(emitted).toEqual(['issue:changed'])
+      emitted.length = 0
+      await call({ op: 'issue_complete', issueId: made.id }, editor.id)
+      expect(emitted).toEqual([])
+    } finally {
+      delete (globalThis as { __lizSocketIO?: unknown }).__lizSocketIO
+    }
+  })
+
+  it('moves a board to the root when board_update passes folderId null', async () => {
+    const { editor, project, board } = await setup()
+    const folder = await createFolder({ projectId: project.id, name: 'F' })
+    const moved = await call(
+      { op: 'board_update', boardId: board.id, folderId: folder.id },
+      editor.id,
+    )
+    expect(moved.json.board.folderId).toBe(folder.id)
+    const root = await call(
+      { op: 'board_update', boardId: board.id, folderId: null },
+      editor.id,
+    )
+    expect(root.status).toBe(200)
+    expect(root.json.board.folderId).toBeNull()
   })
 
   it('adds an issue as source ai, shows SIP-01 (uuid), and resolves labels by name', async () => {
