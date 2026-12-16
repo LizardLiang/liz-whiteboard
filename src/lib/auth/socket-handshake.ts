@@ -26,6 +26,7 @@ export interface HandshakeSocket {
     auth: unknown
     headers: {
       cookie?: string
+      host?: string
       origin?: string
       'x-forwarded-proto'?: string
     }
@@ -46,7 +47,7 @@ export interface HandshakeSocket {
  *    socket.data.sessionExpiresAt=exp*1000.
  *
  * 2. Cookie path (browser app): reads the session cookie from the handshake
- *    headers (the name its scheme allows, see parseSessionCookie) and
+ *    headers (the one name its host's scheme allows, see parseSessionCookie) and
  *    validates via validateSessionToken.
  *
  * The two paths are mutually exclusive per connection; the JWT path is tried
@@ -92,6 +93,7 @@ export async function authenticateSocketHandshake(
     const token = parseSessionCookie(
       cookieHeader,
       requestSchemeOf(
+        socket.handshake.headers.host,
         socket.handshake.headers.origin,
         socket.handshake.headers['x-forwarded-proto'],
       ),

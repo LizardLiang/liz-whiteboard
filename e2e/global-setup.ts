@@ -12,8 +12,9 @@
 // which happens regardless, then save state.
 import { execFileSync } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
-import { chromium, expect } from '@playwright/test'
+import { chromium } from '@playwright/test'
 import { BASE_URL, E2E_USER, STORAGE_STATE } from './fixtures'
+import { signIn } from './helpers'
 import type { BrowserContext, FullConfig } from '@playwright/test'
 
 export default async function globalSetup(_config: FullConfig) {
@@ -26,25 +27,7 @@ export default async function globalSetup(_config: FullConfig) {
   const context = await browser.newContext()
   const page = await context.newPage()
 
-  await page.goto(`${BASE_URL}/login`)
-  await page.waitForLoadState('networkidle')
-
-  const email = page.getByRole('textbox', { name: 'Email' })
-  const password = page.getByRole('textbox', { name: 'Password' })
-  const signIn = page.getByRole('button', { name: 'Sign in' })
-
-  // Type character by character so React's controlled onChange fires, then
-  // wait for the button before clicking. The submit button no longer gates on
-  // emptiness (see auth-autofill.spec.ts — that gate left autofilled forms
-  // permanently unsubmittable), so this wait is now just ordering, not a
-  // workaround. Left as pressSequentially deliberately: every spec depends on
-  // this setup and swapping it for fill() is unrelated risk.
-  await email.click()
-  await email.pressSequentially(E2E_USER.email)
-  await password.click()
-  await password.pressSequentially(E2E_USER.password)
-  await expect(signIn).toBeEnabled({ timeout: 10_000 })
-  await signIn.click()
+  await signIn(page, E2E_USER, { base: BASE_URL })
 
   // Wait until the HttpOnly session cookie exists (independent of any redirect).
   await expectSessionCookie(context)

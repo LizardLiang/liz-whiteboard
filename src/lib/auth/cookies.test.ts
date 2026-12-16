@@ -15,6 +15,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import {
   buildClearCookieHeaders,
   buildSetCookieHeader,
+  hasConflictingSessionCookies,
   parseSessionCookie,
   parseSessionCookies,
   requestScheme,
@@ -154,14 +155,6 @@ describe('parseSessionCookie: the name a request may use', () => {
     ).toBeNull()
   })
 
-  it('with no scheme proof: __Host- first, else one plain token, never two', () => {
-    expect(parseSessionCookie('session_token=p; __Host-session_token=h')).toBe(
-      'h',
-    )
-    expect(parseSessionCookie('session_token=p')).toBe('p')
-    expect(parseSessionCookie('session_token=a; session_token=b')).toBeNull()
-  })
-
   it('an empty __Host- value does not fall back to the plain token over https', () => {
     expect(
       parseSessionCookie('__Host-session_token=; session_token=plain', 'https'),
@@ -188,25 +181,116 @@ describe('parseSessionCookie: the name a request may use', () => {
     expect(parseSessionCookie(null, 'https')).toBeNull()
   })
 })
-describe('Secure follows each request (through the real srvx adapter)', () => {
-  it('https Origin: __Host- cookie with Secure', async () => {
+
+describe('requestScheme: the deployment decides, not the request', () => {
+  const scheme = (headers: Record<string, string>, env: object = {}) =>
+    requestScheme(
+      new Request('http://app/', { headers }),
+      env as NodeJS.ProcessEnv,
+    )
+  const configured = { CLIENT_URL: 'https://board.example.com' }
+
+  it('a host listed as https is https whatever the request carries (R10-S1)', () => {
+    // No Origin, no proxy header: a page load, a GET, /authorize, a handshake.
+    expect(scheme({ host: 'board.example.com' }, configured)).toBe('https')
+    expect(scheme({ host: 'board.example.com:8443' }, configured)).toBe('https')
+    expect(scheme({ host: 'BOARD.example.com' }, configured)).toBe('https')
+    // A plain-http Origin or a plain x-forwarded-proto does not turn it http.
+    expect(
+      scheme(
+        {
+          host: 'board.example.com',
+          origin: 'http://board.example.com',
+          'x-forwarded-proto': 'http',
+        },
+        { ...configured, TRUST_PROXY: '1' },
+      ),
+    ).toBe('https')
+  })
+
+  it('a host listed only as http is http, even for an https Origin or proxy proof', () => {
+    const env = { CLIENT_URL: 'https://a.example,http://192.168.1.20:3000' }
+    expect(scheme({ host: '192.168.1.20:3000' }, env)).toBe('http')
+    expect(
+      scheme(
+        {
+          host: '192.168.1.20:3000',
+          origin: 'https://evil.test',
+          'x-forwarded-proto': 'https',
+        },
+        { ...env, TRUST_PROXY: '1' },
+      ),
+    ).toBe('http')
+  })
+
+  it('a host the deployment does not list is http unless the request proves https', () => {
+    expect(scheme({ host: 'localhost:3000' }, configured)).toBe('http')
+    expect(scheme({ host: 'lan:3000' })).toBe('http')
+    expect(scheme({ host: 'x', origin: 'https://x' })).toBe('https')
+    expect(scheme({ host: 'x', origin: 'null' })).toBe('http')
+    expect(scheme({ host: 'x', 'x-forwarded-proto': 'https' })).toBe('http')
+    expect(
+      scheme({ host: 'x', 'x-forwarded-proto': 'https' }, { TRUST_PROXY: '1' }),
+    ).toBe('https')
+    expect(
+      scheme(
+        { host: 'x', 'x-forwarded-proto': 'https, http' },
+        { TRUST_PROXY: '1' },
+      ),
+    ).toBe('http')
+    expect(
+      scheme(
+        { host: 'x', 'x-forwarded-proto': 'https, http' },
+        { TRUST_PROXY: '2' },
+      ),
+    ).toBe('https')
+  })
+
+  it('a missing or malformed Host is not a configured host', () => {
+    expect(scheme({}, configured)).toBe('http')
+    expect(scheme({ host: 'board.example.com/x@evil' }, configured)).toBe(
+      'http',
+    )
+  })
+
+  it('the hostname counts, not the port: cookies ignore ports', () => {
+    const env = { APP_BASE_URL: 'https://board.example.com:8443' }
+    expect(scheme({ host: 'board.example.com' }, env)).toBe('https')
+    expect(scheme({ host: 'board.example.com:9' }, env)).toBe('https')
+  })
+})
+
+describe('Secure follows the host (through the real srvx adapter)', () => {
+  it('a configured https host: __Host- cookie with Secure, with or without an Origin', async () => {
+    config({ APP_BASE_URL: 'https://board.example.com' })
+    const host = 'board.example.com'
+    expect((await call('set', { host }))[0]).toMatch(SECURE)
+    expect(
+      (await call('set', { host, origin: 'https://board.example.com' }))[0],
+    ).toMatch(SECURE)
+  })
+
+  it('an https Origin on a host the deployment does not list: __Host- cookie', async () => {
     config({})
     const [cookie] = await call('set', { origin: 'https://board.example.com' })
     expect(cookie).toMatch(SECURE)
   })
 
-  it('http LAN Origin on an https-configured deployment: logs in, no Secure', async () => {
+  it('a LAN host on an https-configured deployment logs in with a plain cookie', async () => {
     config({ APP_BASE_URL: 'https://board.example.com' })
-    const [cookie] = await call('set', { origin: 'http://192.168.1.20:3000' })
+    const [cookie] = await call('set', {
+      host: '192.168.1.20:3000',
+      origin: 'http://192.168.1.20:3000',
+    })
     expect(cookie).toMatch(PLAIN)
   })
 
-  it('mixed CLIENT_URL: the https user gets Secure, the LAN http user does not', async () => {
+  it('mixed CLIENT_URL: the https host gets Secure, the LAN http host does not', async () => {
     config({
       CLIENT_URL: 'https://board.example.com,http://192.168.1.20:3000',
     })
-    const [https] = await call('set', { origin: 'https://board.example.com' })
-    const [lan] = await call('set', { origin: 'http://192.168.1.20:3000' })
+    const [https] = await call('set', { host: 'board.example.com' })
+    const [lan] = await call('set', { host: '192.168.1.20:3000' })
     expect(https).toMatch(SECURE)
     expect(lan).toMatch(PLAIN)
   })
@@ -217,61 +301,31 @@ describe('Secure follows each request (through the real srvx adapter)', () => {
     expect(cookie).toMatch(PLAIN)
   })
 
-  it('trusted proxy that says https: Secure', async () => {
+  it('trusted proxy that says https, on a host the deployment does not list: Secure', async () => {
     config({ TRUST_PROXY: '1' })
     const [cookie] = await call('set', { 'x-forwarded-proto': 'https' })
     expect(cookie).toMatch(SECURE)
   })
 
-  it('trusted proxy: the entry at len-hops counts, a spoofed leading entry does not', async () => {
-    config({ TRUST_PROXY: '1' })
-    const [spoofed] = await call('set', { 'x-forwarded-proto': 'https, http' })
-    expect(spoofed).toMatch(PLAIN)
-    config({ TRUST_PROXY: '2' })
-    const [two] = await call('set', { 'x-forwarded-proto': 'https, http' })
-    expect(two).toMatch(SECURE)
-    const [short] = await call('set', { 'x-forwarded-proto': 'https' })
-    expect(short).toMatch(PLAIN)
-  })
-
-  it('the Origin wins over a trusted x-forwarded-proto', async () => {
-    config({ TRUST_PROXY: '1' })
-    const [cookie] = await call('set', {
-      origin: 'http://192.168.1.20:3000',
-      'x-forwarded-proto': 'https',
-    })
-    expect(cookie).toMatch(PLAIN)
-  })
-
-  it('no Origin, no trusted proxy: the configured origins decide', async () => {
+  it('an Origin of "null" is unknown: the host decides', async () => {
     config({ APP_BASE_URL: 'https://board.example.com' })
-    expect((await call('set'))[0]).toMatch(SECURE)
-    config({ CLIENT_URL: 'https://a.example,http://192.168.1.20:3000' })
-    expect((await call('set'))[0]).toMatch(PLAIN)
-    config({})
-    expect((await call('set'))[0]).toMatch(PLAIN)
-  })
-
-  it('an Origin of "null" is unknown and falls through', async () => {
-    config({ APP_BASE_URL: 'https://board.example.com' })
-    expect((await call('set', { origin: 'null' }))[0]).toMatch(SECURE)
+    expect(
+      (await call('set', { host: 'board.example.com', origin: 'null' }))[0],
+    ).toMatch(SECURE)
   })
 
   it('keeps plain-http localhost and LAN working', async () => {
     config({})
-    for (const origin of [
-      'http://localhost:4300',
-      'http://192.168.1.20:4300',
-    ]) {
-      expect((await call('set', { origin }))[0]).toMatch(PLAIN)
+    for (const host of ['localhost:4300', '192.168.1.20:4300']) {
+      expect((await call('set', { host }))[0]).toMatch(PLAIN)
     }
   })
 })
 
 describe('logout clears both cookie names', () => {
   it('over https: __Host- with Secure and the plain name, both Max-Age=0', async () => {
-    config({})
-    const cookies = await call('clear', { origin: 'https://board.example.com' })
+    config({ APP_BASE_URL: 'https://board.example.com' })
+    const cookies = await call('clear', { host: 'board.example.com' })
     expect(cookies).toHaveLength(2)
     expect(cookies[0]).toMatch(/^__Host-session_token=;.*Max-Age=0; Secure$/)
     expect(cookies[1]).toMatch(/^session_token=;.*Max-Age=0; Secure$/)
@@ -279,22 +333,26 @@ describe('logout clears both cookie names', () => {
 
   it('over plain http: the plain name without Secure, and the __Host- clear', async () => {
     config({ APP_BASE_URL: 'https://board.example.com' })
-    const cookies = await call('clear', { origin: 'http://192.168.1.20:3000' })
+    const cookies = await call('clear', { host: '192.168.1.20:3000' })
     expect(cookies).toHaveLength(2)
     expect(cookies[0]).toMatch(/^__Host-session_token=;.*Max-Age=0/)
     expect(cookies[1]).toMatch(/^session_token=;.*Max-Age=0$/)
   })
 })
 
-describe('untrustedCookiePlan: a plain cookie is never honoured over https', () => {
-  const https = { origin: 'https://board.example.com' }
-  const plan = (headers: Record<string, string>, env = {}) =>
-    untrustedCookiePlan(
-      new Request('http://app/', { headers }),
-      env as NodeJS.ProcessEnv,
-    )
+describe('untrustedCookiePlan: a plain cookie is never honoured on an https host', () => {
+  const env = {
+    NODE_ENV: 'production',
+    CLIENT_URL: 'https://board.example.com,http://192.168.1.20:3000',
+  }
+  const plan = (headers: Record<string, string>, extra = {}) =>
+    untrustedCookiePlan(new Request('http://app/', { headers }), {
+      ...env,
+      ...extra,
+    } as NodeJS.ProcessEnv)
+  const https = { host: 'board.example.com' }
 
-  it('over https: clears the plain cookie once and ends its session, never promotes it', () => {
+  it('clears the plain cookie once and ends its session, never promotes it', () => {
     const result = plan({ ...https, cookie: 'session_token=tok' })
     expect(result?.clear).toEqual([
       expect.stringMatching(/^session_token=;.*Max-Age=0; Secure$/),
@@ -303,7 +361,7 @@ describe('untrustedCookiePlan: a plain cookie is never honoured over https', () 
     expect(result?.clear.join()).not.toContain('__Host-')
   })
 
-  it('over https with a __Host- cookie beside it: the plain one is still cleared and ended', () => {
+  it('still clears and ends a plain cookie beside a __Host- one', () => {
     const result = plan({
       ...https,
       cookie: 'session_token=old; __Host-session_token=tok',
@@ -311,42 +369,80 @@ describe('untrustedCookiePlan: a plain cookie is never honoured over https', () 
     expect(result?.endTokens).toEqual(['old'])
   })
 
-  it('a trusted proxy that says https counts as proof; an untrusted one does not', () => {
+  it('ends at most 8 distinct plain tokens per request (N10-9)', () => {
+    const cookie = Array.from({ length: 20 }, (_, i) => `session_token=t${i}`)
+    const result = plan({ ...https, cookie: cookie.join('; ') })
+    expect(result?.endTokens).toHaveLength(8)
+  })
+
+  it('on a host the deployment does not list, a trusted proxy that says https counts', () => {
     const headers = {
+      host: 'edge.example.net',
       'x-forwarded-proto': 'https',
       cookie: 'session_token=tok',
     }
-    expect(plan(headers, { TRUST_PROXY: '1' })?.endTokens).toEqual(['tok'])
-    expect(plan(headers)).toBeNull()
+    expect(
+      plan(headers, { CLIENT_URL: '', TRUST_PROXY: '1' })?.endTokens,
+    ).toEqual(['tok'])
+    expect(plan(headers, { CLIENT_URL: '' })).toBeNull()
   })
 
-  it('over plain http one plain cookie is the LAN user: nothing to do', () => {
+  it('over plain http nothing is cleared or ended: one plain cookie is the LAN user, two is a lockout (R10-S2)', () => {
+    const lan = { host: '192.168.1.20:3000' }
+    expect(plan({ ...lan, cookie: 'session_token=tok' })).toBeNull()
     expect(
-      plan({ origin: 'http://192.168.1.20:3000', cookie: 'session_token=tok' }),
+      plan({ ...lan, cookie: 'session_token=mine; session_token=planted' }),
     ).toBeNull()
   })
 
-  it('over plain http two plain cookies: cleared without Secure, no session ended', () => {
-    const result = plan({
-      origin: 'http://192.168.1.20:3000',
-      cookie: 'session_token=mine; session_token=planted',
-    })
-    expect(result?.clear).toEqual([
-      expect.stringMatching(/^session_token=;.*Max-Age=0$/),
-    ])
-    expect(result?.endTokens).toEqual([])
+  it('a foreign Origin settles nothing, so a sibling page cannot end or clear cookies (R10-S3)', () => {
+    expect(
+      plan({
+        ...https,
+        origin: 'https://evil.parent.test',
+        cookie: 'session_token=tok',
+      }),
+    ).toBeNull()
+    expect(
+      plan({
+        ...https,
+        origin: 'https://board.example.com',
+        cookie: 'session_token=tok',
+      })?.endTokens,
+    ).toEqual(['tok'])
   })
 
-  it('with no scheme proof, or no plain cookie: nothing to do', () => {
-    expect(plan({ cookie: 'session_token=tok' })).toBeNull()
+  it('a missing or unlisted Host settles nothing in production', () => {
+    expect(
+      plan(
+        {
+          'x-forwarded-proto': 'https',
+          host: 'rebind.test',
+          cookie: 'session_token=tok',
+        },
+        { TRUST_PROXY: '1' },
+      ),
+    ).toBeNull()
+  })
+
+  it('no plain cookie: nothing to do', () => {
     expect(plan({ ...https, cookie: '__Host-session_token=tok' })).toBeNull()
     expect(plan(https)).toBeNull()
   })
+})
 
-  it('requestScheme reads the Origin, then a trusted forwarded proto', () => {
-    expect(requestScheme(new Request('http://app/', { headers: https }))).toBe(
-      'https',
-    )
-    expect(requestScheme(new Request('http://app/'))).toBeNull()
+describe('hasConflictingSessionCookies', () => {
+  const conflict = (headers: Record<string, string>) =>
+    hasConflictingSessionCookies(new Request('http://app/', { headers }), {
+      CLIENT_URL: 'https://board.example.com',
+    } as NodeJS.ProcessEnv)
+
+  it('is true for two plain cookies on a plain-http host only', () => {
+    const two = 'session_token=a; session_token=b'
+    expect(conflict({ host: '192.168.1.20:3000', cookie: two })).toBe(true)
+    expect(
+      conflict({ host: '192.168.1.20:3000', cookie: 'session_token=a' }),
+    ).toBe(false)
+    expect(conflict({ host: 'board.example.com', cookie: two })).toBe(false)
   })
 })

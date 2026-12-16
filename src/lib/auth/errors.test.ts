@@ -13,9 +13,7 @@
 
 import { describe, expect, it } from 'vitest'
 import {
-  ORIGIN_REFUSED_BODY,
   ORIGIN_REFUSED_MESSAGE,
-  authFailureMessage,
   classifyQueryFailure,
   isForbiddenError,
   isThrownForbiddenError,
@@ -130,21 +128,9 @@ describe('isForbiddenError / isUnauthorizedError (existing guards, sanity)', () 
   })
 })
 
-describe('authFailureMessage', () => {
-  it('names the cause when the server refused the Origin', () => {
-    expect(authFailureMessage(new Error(ORIGIN_REFUSED_BODY))).toBe(
-      ORIGIN_REFUSED_MESSAGE,
-    )
+describe('the refusal message', () => {
+  it('names the cause and what to do', () => {
     expect(ORIGIN_REFUSED_MESSAGE).toContain("isn't an allowed origin")
     expect(ORIGIN_REFUSED_MESSAGE).toContain('ask the admin')
-  })
-
-  it('stays generic for any other failure', () => {
-    expect(authFailureMessage(new Error('boom'))).toBe(
-      'Something went wrong. Please try again.',
-    )
-    expect(authFailureMessage('Forbidden')).toBe(
-      'Something went wrong. Please try again.',
-    )
   })
 })

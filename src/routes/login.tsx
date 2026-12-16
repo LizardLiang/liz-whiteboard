@@ -4,13 +4,16 @@
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { useRef, useState } from 'react'
 import { z } from 'zod'
-import { loginUser } from './api/auth'
+import { getSessionCookieConflict, loginUser } from './api/auth'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { readAutofilledValue, useAutofillSync } from '@/hooks/use-autofill-sync'
-import { authFailureMessage } from '@/lib/auth/errors'
+import {
+  GENERIC_AUTH_FAILURE_MESSAGE,
+  SESSION_COOKIE_CONFLICT_MESSAGE,
+} from '@/lib/auth/errors'
 import { sanitizeRedirect } from '@/lib/safe-redirect'
 
 const searchSchema = z.object({
@@ -19,11 +22,13 @@ const searchSchema = z.object({
 
 export const Route = createFileRoute('/login')({
   validateSearch: searchSchema,
+  loader: () => getSessionCookieConflict(),
   component: LoginPage,
 })
 
 function LoginPage() {
   const { redirect: rawRedirect } = Route.useSearch()
+  const cookieConflict = Route.useLoaderData()
   // S1: reject any redirect that isn't same-origin-relative (blocks
   // "//evil.com" and "/\evil.com" open-redirect payloads) before it's ever
   // handed to window.location.assign, which — unlike router.navigate — honors
@@ -99,12 +104,15 @@ function LoginPage() {
       } else {
         setError(result.message)
       }
-    } catch (failure) {
-      setError(authFailureMessage(failure))
+    } catch {
+      setError(GENERIC_AUTH_FAILURE_MESSAGE)
     } finally {
       setIsSubmitting(false)
     }
   }
+
+  const notice =
+    error ?? (cookieConflict ? SESSION_COOKIE_CONFLICT_MESSAGE : null)
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
@@ -117,13 +125,13 @@ function LoginPage() {
 
         <form onSubmit={handleSubmit} aria-busy={isSubmitting} noValidate>
           {/* Error message */}
-          {error && (
+          {notice && (
             <div
               role="alert"
               aria-live="polite"
               className="mb-4 rounded-md bg-destructive/10 border border-destructive/30 px-4 py-3 text-sm text-destructive"
             >
-              {error}
+              {notice}
             </div>
           )}
 

@@ -51,6 +51,96 @@ export function configuredOrigins(
   return origins
 }
 
+/**
+ * The hostname (lower case, no port) of a `Host` header value, or null when the
+ * value is missing or is not a bare `host[:port]`.
+ */
+export function hostnameOfHost(host: string | null | undefined): string | null {
+  if (!host) return null
+  try {
+    const url = new URL(`http://${host}`)
+    const bare =
+      !url.username &&
+      !url.password &&
+      url.pathname === '/' &&
+      !url.search &&
+      !url.hash
+    return bare ? url.hostname : null
+  } catch {
+    return null
+  }
+}
+
+type HostSchemes = ReadonlyMap<string, ReadonlySet<'http' | 'https'>>
+
+let schemesMemo: { key: string; schemes: HostSchemes } | null = null
+
+/** Schemes the configured origins use, per hostname (cookies ignore ports). */
+function configuredHostSchemes(env: NodeJS.ProcessEnv): HostSchemes {
+  const key = `${env.CLIENT_URL ?? ''}\n${env.APP_BASE_URL ?? ''}`
+  if (schemesMemo?.key === key) return schemesMemo.schemes
+  const schemes = new Map<string, Set<'http' | 'https'>>()
+  for (const origin of configuredOrigins(env)) {
+    const url = new URL(origin)
+    const scheme =
+      url.protocol === 'https:'
+        ? 'https'
+        : url.protocol === 'http:'
+          ? 'http'
+          : null
+    if (!scheme) continue
+    const seen = schemes.get(url.hostname) ?? new Set<'http' | 'https'>()
+    seen.add(scheme)
+    schemes.set(url.hostname, seen)
+  }
+  schemesMemo = { key, schemes }
+  return schemes
+}
+
+/**
+ * The scheme the deployment says a request's `Host` is served over: `https`
+ * when the hostname appears in a configured https origin, `http` when only in
+ * configured http origins, null when it is not configured at all. A hostname
+ * configured both ways counts as https (`assertConsistentOrigins` refuses that
+ * configuration at boot).
+ */
+export function configuredHostScheme(
+  host: string | null | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): 'https' | 'http' | null {
+  const hostname = hostnameOfHost(host)
+  if (!hostname) return null
+  const seen = configuredHostSchemes(env).get(hostname)
+  if (!seen) return null
+  return seen.has('https') ? 'https' : 'http'
+}
+
+/**
+ * Refuse a configuration that lists one hostname as both http and https. A
+ * browser shares cookies between the ports of a hostname, so such a host cannot
+ * keep a session on each scheme: the https side only reads `__Host-` cookies,
+ * which would sign the http side out. Throws an Error naming the entries.
+ */
+export function assertConsistentOrigins(
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  const conflicts: Array<string> = []
+  for (const [hostname, seen] of configuredHostSchemes(env)) {
+    if (seen.size < 2) continue
+    const entries = [...configuredOrigins(env)].filter(
+      (o) => new URL(o).hostname === hostname,
+    )
+    conflicts.push(`${hostname}: ${entries.join(', ')}`)
+  }
+  if (conflicts.length === 0) return
+  throw new Error(
+    `CLIENT_URL / APP_BASE_URL list one hostname as both http and https (${conflicts.join('; ')}). ` +
+      'A hostname can only be served over one scheme: cookies are shared between its ports, ' +
+      'and a host configured as https accepts only the __Host- session cookie. ' +
+      'Keep one scheme per hostname.',
+  )
+}
+
 const PRIVATE_HOST =
   /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)$/i
 

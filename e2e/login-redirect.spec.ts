@@ -23,12 +23,9 @@ import type { Page } from '@playwright/test'
 test.use({ storageState: { cookies: [], origins: [] } })
 
 async function loginWithRedirect(page: Page, redirectParam: string) {
-  await signIn(
-    page,
-    E2E_USER,
-    '',
-    `/login?redirect=${encodeURIComponent(redirectParam)}`,
-  )
+  await signIn(page, E2E_USER, {
+    loginPath: `/login?redirect=${encodeURIComponent(redirectParam)}`,
+  })
 }
 
 test.describe('Login redirect (GH #115)', () => {

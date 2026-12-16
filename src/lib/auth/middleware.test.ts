@@ -3,7 +3,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { getSessionFromCookie, settleSessionCookies } from './cookies'
+import { authenticateRequest } from './cookies'
 import {
   isForbiddenError,
   isUnauthorizedError,
@@ -15,10 +15,9 @@ vi.mock('@tanstack/react-start/server', () => ({
   getRequest: vi.fn(() => new Request('http://localhost/')),
 }))
 
-// Mock getSessionFromCookie used by the middleware
+// Mock authenticateRequest (settle + read) used by the middleware
 vi.mock('./cookies', () => ({
-  getSessionFromCookie: vi.fn(),
-  settleSessionCookies: vi.fn(),
+  authenticateRequest: vi.fn(),
 }))
 
 const mockUser = {
@@ -42,7 +41,7 @@ describe('requireAuth', () => {
 
   // TC-P3-01: returns 401 for missing session
   it('TC-P3-01: returns UNAUTHORIZED when session is missing', async () => {
-    vi.mocked(getSessionFromCookie).mockResolvedValue(null)
+    vi.mocked(authenticateRequest).mockResolvedValue(null)
 
     const innerHandler = vi.fn()
     const wrappedHandler = requireAuth(innerHandler)
@@ -51,13 +50,12 @@ describe('requireAuth', () => {
 
     expect(result).toEqual({ error: 'UNAUTHORIZED', status: 401 })
     expect(innerHandler).not.toHaveBeenCalled()
-    // The plain-cookie clear still goes out for a request that is refused.
-    expect(settleSessionCookies).toHaveBeenCalledWith(expect.any(Request))
+    expect(authenticateRequest).toHaveBeenCalledWith(expect.any(Request))
   })
 
   // TC-P3-02: passes user and session to handler for valid session
   it('TC-P3-02: passes user and session to handler when session is valid', async () => {
-    vi.mocked(getSessionFromCookie).mockResolvedValue({
+    vi.mocked(authenticateRequest).mockResolvedValue({
       user: mockUser as any,
       session: mockSession as any,
     })
@@ -77,7 +75,6 @@ describe('requireAuth', () => {
       session: expect.objectContaining({ id: 'session-id' }),
     })
     expect(result).toEqual({ success: true })
-    expect(settleSessionCookies).toHaveBeenCalledWith(expect.any(Request))
   })
 })
 

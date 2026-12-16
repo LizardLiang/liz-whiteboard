@@ -10,7 +10,10 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { registerInputSchema } from '@/data/schema'
 import { readAutofilledValue, useAutofillSync } from '@/hooks/use-autofill-sync'
-import { AUTH_ERROR_CODES, authFailureMessage } from '@/lib/auth/errors'
+import {
+  AUTH_ERROR_CODES,
+  GENERIC_AUTH_FAILURE_MESSAGE,
+} from '@/lib/auth/errors'
 import { sanitizeRedirect } from '@/lib/safe-redirect'
 
 const searchSchema = z.object({
@@ -111,7 +114,9 @@ function RegisterPage() {
         data: submitted,
       })
 
-      if (response.newUser) {
+      if (response.error === 'ORIGIN_REFUSED') {
+        setErrors({ form: response.message })
+      } else if (response.newUser) {
         // Genuine new user: auto-logged in, redirect to the caller-provided
         // target (e.g. an invite link) if present, else the server's default.
         const target = redirect !== '/' ? redirect : response.redirect
@@ -134,10 +139,10 @@ function RegisterPage() {
         }, 2000)
       } else {
         // Unrecognized response — do not show false success
-        setErrors({ form: 'Something went wrong. Please try again.' })
+        setErrors({ form: GENERIC_AUTH_FAILURE_MESSAGE })
       }
-    } catch (failure) {
-      setErrors({ form: authFailureMessage(failure) })
+    } catch {
+      setErrors({ form: GENERIC_AUTH_FAILURE_MESSAGE })
     } finally {
       setIsSubmitting(false)
     }

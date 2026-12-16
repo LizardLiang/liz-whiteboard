@@ -21,7 +21,11 @@ import {
 } from '@/lib/oauth/codes'
 import { getOAuthConfig, redirectUriAllowed } from '@/lib/oauth/config'
 import { resolveClient } from '@/lib/oauth/resolve-client'
-import { buildSetCookieHeader, parseSessionCookie } from '@/lib/auth/cookies'
+import {
+  buildSetCookieHeader,
+  parseSessionCookie,
+  requestScheme,
+} from '@/lib/auth/cookies'
 import { createUserSession, validateSessionToken } from '@/lib/auth/session'
 import { makeUser, resetDb } from '@/test/db-helpers'
 
@@ -81,7 +85,7 @@ async function handleAuthorize(
   const effectiveResource = config.mcpResourceUri
 
   const cookieHeader = request.headers.get('cookie')
-  const sessionToken = parseSessionCookie(cookieHeader)
+  const sessionToken = parseSessionCookie(cookieHeader, requestScheme(request))
   if (!sessionToken) {
     return Response.redirect('http://localhost:3000/login', 302)
   }

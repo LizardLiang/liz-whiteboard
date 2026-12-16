@@ -17,6 +17,7 @@
 import type { IncomingMessage } from 'node:http'
 import { db } from '@/db'
 import { findEffectiveRole } from '@/data/permission'
+import { warnRefusedOrigin } from '@/lib/auth/origin-guard'
 import { hasMinimumRole } from '@/lib/auth/permissions'
 import { RoleLookupFailedError } from '@/lib/auth/require-role'
 import { isSocketSessionExpired } from '@/lib/auth/socket-handshake'
@@ -49,11 +50,10 @@ export function allowSocketRequest(
   req: IncomingMessage,
   callback: (err: string | null | undefined, success: boolean) => void,
 ): void {
-  const origin = req.headers.origin
-  const ok = isOriginAllowed(
-    Array.isArray(origin) ? origin[0] : origin,
-    req.headers.host,
-  )
+  const header = req.headers.origin
+  const origin = Array.isArray(header) ? header[0] : header
+  const ok = isOriginAllowed(origin, req.headers.host)
+  if (!ok) warnRefusedOrigin(origin, req.headers.host)
   callback(ok ? null : 'Origin not allowed', ok)
 }
 

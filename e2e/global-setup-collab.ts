@@ -16,12 +16,13 @@
 // ("Only URLs with a scheme in: file, data, and node are supported").
 import { execFileSync } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
-import { chromium, expect } from '@playwright/test'
+import { chromium } from '@playwright/test'
 import {
   COEDIT_ALICE_STORAGE_STATE,
   COEDIT_BASE_URL,
   COEDIT_BOB_STORAGE_STATE,
 } from './fixtures-collab'
+import { signIn } from './helpers'
 import { COLLAB_PASSWORD, COLLAB_USERS } from './seed-collab-constants'
 import type { BrowserContext, FullConfig } from '@playwright/test'
 
@@ -48,22 +49,11 @@ async function loginAndSaveState(email: string, storageStatePath: string) {
   const context = await browser.newContext({ baseURL: COEDIT_BASE_URL })
   const page = await context.newPage()
 
-  await page.goto(`${COEDIT_BASE_URL}/login`)
-  await page.waitForLoadState('networkidle')
-
-  const emailInput = page.getByRole('textbox', { name: 'Email' })
-  const passwordInput = page.getByRole('textbox', { name: 'Password' })
-  const signIn = page.getByRole('button', { name: 'Sign in' })
-
-  // Type (not just set value) so React's onChange fires post-hydration, and
-  // wait for the submit button to actually enable before clicking — mirrors
-  // e2e/global-setup.ts.
-  await emailInput.click()
-  await emailInput.pressSequentially(email)
-  await passwordInput.click()
-  await passwordInput.pressSequentially(COLLAB_PASSWORD)
-  await expect(signIn).toBeEnabled({ timeout: 10_000 })
-  await signIn.click()
+  await signIn(
+    page,
+    { email, password: COLLAB_PASSWORD },
+    { base: COEDIT_BASE_URL },
+  )
 
   await expectSessionCookie(context, email)
 
@@ -71,10 +61,7 @@ async function loginAndSaveState(email: string, storageStatePath: string) {
   await browser.close()
 }
 
-async function expectSessionCookie(
-  context: BrowserContext,
-  email: string,
-) {
+async function expectSessionCookie(context: BrowserContext, email: string) {
   const deadline = Date.now() + 15_000
   while (Date.now() < deadline) {
     const cookies = await context.cookies()

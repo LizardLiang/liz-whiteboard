@@ -25,14 +25,13 @@ export const registerUser = createServerFn({ method: 'POST' })
     const { getRequest } = await import('@tanstack/react-start/server')
     const { transaction, db, genId, nowMs, mapUser } = await import('@/db')
     const { hashPassword } = await import('@/lib/auth/password')
-    const { createUserSession } = await import('@/lib/auth/session')
-    const { appendSetCookies, buildSetCookieHeader, settleSessionCookies } =
-      await import('@/lib/auth/cookies')
-    const { assertAllowedOrigin } = await import('@/lib/auth/origin-guard')
+    const { issueSessionCookie } = await import('@/lib/auth/cookies')
+    const { refuseForeignOrigin } = await import('@/lib/auth/origin-guard')
     const { findUserByEmail, findUserByUsername } = await import('@/data/user')
 
     // A foreign Origin is refused before anything is read or written.
-    assertAllowedOrigin(getRequest())
+    const refused = refuseForeignOrigin(getRequest())
+    if (refused) return refused
 
     // Check for duplicate email (anti-enumeration)
     const existingUser = await findUserByEmail(data.email)
@@ -82,11 +81,7 @@ export const registerUser = createServerFn({ method: 'POST' })
       return mapUser(db.prepare('SELECT * FROM "User" WHERE "id" = ?').get(id))!
     })
 
-    // Create session and set cookie
-    const { token } = await createUserSession(user.id, false)
-
-    await settleSessionCookies(getRequest())
-    await appendSetCookies([buildSetCookieHeader(token, false, getRequest())])
+    await issueSessionCookie(getRequest(), user.id, false)
 
     console.log(`[auth] User registered: ${user.id}`)
 
@@ -108,10 +103,8 @@ export const loginUser = createServerFn({ method: 'POST' })
   .inputValidator((data: unknown) => loginInputSchema.parse(data))
   .handler(async ({ data }) => {
     const { getRequest } = await import('@tanstack/react-start/server')
-    const { createUserSession } = await import('@/lib/auth/session')
-    const { appendSetCookies, buildSetCookieHeader, settleSessionCookies } =
-      await import('@/lib/auth/cookies')
-    const { assertAllowedOrigin } = await import('@/lib/auth/origin-guard')
+    const { issueSessionCookie } = await import('@/lib/auth/cookies')
+    const { refuseForeignOrigin } = await import('@/lib/auth/origin-guard')
     const { checkLockout, recordFailedLogin, clearLockout } = await import(
       '@/lib/auth/login-lockout'
     )
@@ -119,7 +112,8 @@ export const loginUser = createServerFn({ method: 'POST' })
     const { verifyPassword } = await import('@/lib/auth/password')
 
     // A foreign Origin is refused before anything is read or written.
-    assertAllowedOrigin(getRequest())
+    const refused = refuseForeignOrigin(getRequest())
+    if (refused) return refused
 
     // Find user (return generic error if not found — anti-enumeration)
     const user = await findUserByEmail(data.email)
@@ -161,12 +155,7 @@ export const loginUser = createServerFn({ method: 'POST' })
 
     // Success: clear lockout, create session, set cookie
     await clearLockout(user.id)
-    const { token } = await createUserSession(user.id, data.rememberMe)
-
-    await settleSessionCookies(getRequest())
-    await appendSetCookies([
-      buildSetCookieHeader(token, data.rememberMe, getRequest()),
-    ])
+    await issueSessionCookie(getRequest(), user.id, data.rememberMe)
 
     console.log(`[auth] User logged in: ${user.id}`)
 
@@ -184,11 +173,12 @@ export const logoutUser = createServerFn({ method: 'POST' }).handler(
     const { appendSetCookies, buildClearCookieHeaders } = await import(
       '@/lib/auth/cookies'
     )
-    const { assertAllowedOrigin } = await import('@/lib/auth/origin-guard')
+    const { refuseForeignOrigin } = await import('@/lib/auth/origin-guard')
     const { endSessionFromCookie } = await import('@/lib/auth/logout')
 
     // A foreign Origin is refused before anything is read or written.
-    assertAllowedOrigin(getRequest())
+    const refused = refuseForeignOrigin(getRequest())
+    if (refused) return refused
 
     // Throws when the session row survives: no Set-Cookie then, the user is
     // still signed in and the Header says so.
@@ -207,13 +197,23 @@ export const logoutUser = createServerFn({ method: 'POST' }).handler(
 export const getCurrentUser = createServerFn({ method: 'GET' }).handler(
   async () => {
     const { getRequest } = await import('@tanstack/react-start/server')
-    const { getSessionFromCookie, settleSessionCookies } = await import(
-      '@/lib/auth/cookies'
-    )
+    const { authenticateRequest } = await import('@/lib/auth/cookies')
 
-    const request = getRequest()
-    await settleSessionCookies(request)
-    const authResult = await getSessionFromCookie(request)
+    const authResult = await authenticateRequest(getRequest())
     return authResult ? { user: authResult.user } : null
   },
 )
+
+/**
+ * True when the browser sends two plain session cookies, which signs the user
+ * out of every request: the sign-in page says why.
+ *
+ * @requires unauthenticated
+ */
+export const getSessionCookieConflict = createServerFn({
+  method: 'GET',
+}).handler(async () => {
+  const { getRequest } = await import('@tanstack/react-start/server')
+  const { hasConflictingSessionCookies } = await import('@/lib/auth/cookies')
+  return hasConflictingSessionCookies(getRequest())
+})

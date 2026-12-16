@@ -150,6 +150,8 @@ async function requireSessionUser(
   const { parseSessionCookie, requestScheme } = await import(
     '@/lib/auth/cookies'
   )
+  const { getOAuthConfig } = await import('@/lib/oauth/config')
+  const { originScheme } = await import('@/lib/net/origins')
   const { validateSessionToken } = await import('@/lib/auth/session')
 
   const toLoginRedirect = (): Response => {
@@ -159,7 +161,13 @@ async function requireSessionUser(
   }
 
   const cookieHeader = request.headers.get('cookie')
-  const sessionToken = parseSessionCookie(cookieHeader, requestScheme(request))
+  // A code is issued only from the `__Host-` cookie when the issuer is https,
+  // whatever Host the request arrived with.
+  const scheme =
+    originScheme(getOAuthConfig().issuer) === 'https'
+      ? 'https'
+      : requestScheme(request)
+  const sessionToken = parseSessionCookie(cookieHeader, scheme)
   if (!sessionToken) {
     return { redirectResponse: toLoginRedirect() }
   }

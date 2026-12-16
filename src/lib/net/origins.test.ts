@@ -1,7 +1,10 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import {
+  assertConsistentOrigins,
+  configuredHostScheme,
   configuredOrigins,
+  hostnameOfHost,
   isAllowedOriginName,
   isOriginAllowed,
   originScheme,
@@ -150,5 +153,70 @@ describe('configuredOrigins', () => {
       'https://a.example',
       'https://pub.example',
     ])
+  })
+})
+
+describe('hostnameOfHost', () => {
+  it('reads the hostname of a Host header, lower case, port dropped', () => {
+    expect(hostnameOfHost('Board.Example.com:8443')).toBe('board.example.com')
+    expect(hostnameOfHost('192.168.1.20:3000')).toBe('192.168.1.20')
+    expect(hostnameOfHost('[::1]:3000')).toBe('[::1]')
+  })
+
+  it('is null for a missing or malformed value', () => {
+    expect(hostnameOfHost(undefined)).toBeNull()
+    expect(hostnameOfHost('')).toBeNull()
+    expect(hostnameOfHost('a.example/path')).toBeNull()
+    expect(hostnameOfHost('user@a.example')).toBeNull()
+    expect(hostnameOfHost('a b')).toBeNull()
+  })
+})
+
+describe('configuredHostScheme', () => {
+  const env = {
+    CLIENT_URL: 'https://board.example.com:8443,http://192.168.1.20:3000',
+    APP_BASE_URL: 'https://app.example.com',
+  } as NodeJS.ProcessEnv
+
+  it('names the scheme the deployment serves a hostname over', () => {
+    expect(configuredHostScheme('board.example.com', env)).toBe('https')
+    expect(configuredHostScheme('board.example.com:1', env)).toBe('https')
+    expect(configuredHostScheme('app.example.com', env)).toBe('https')
+    expect(configuredHostScheme('192.168.1.20:3000', env)).toBe('http')
+  })
+
+  it('is null for a host the deployment does not list', () => {
+    expect(configuredHostScheme('localhost:3000', env)).toBeNull()
+    expect(configuredHostScheme(undefined, env)).toBeNull()
+    expect(configuredHostScheme('board.example.com', {})).toBeNull()
+  })
+})
+
+describe('assertConsistentOrigins', () => {
+  it('passes one scheme per hostname, and no configuration', () => {
+    expect(() =>
+      assertConsistentOrigins({
+        CLIENT_URL: 'https://a.example:1,https://a.example:2,http://b.example',
+      } as NodeJS.ProcessEnv),
+    ).not.toThrow()
+    expect(() => assertConsistentOrigins({} as NodeJS.ProcessEnv)).not.toThrow()
+  })
+
+  it('refuses a hostname listed as both http and https, naming the entries', () => {
+    const env = {
+      CLIENT_URL: 'https://host.example:8443,http://host.example:3000',
+      APP_BASE_URL: 'http://ok.example',
+    } as NodeJS.ProcessEnv
+    expect(() => assertConsistentOrigins(env)).toThrow(
+      /host\.example: https:\/\/host\.example:8443, http:\/\/host\.example:3000/,
+    )
+  })
+
+  it('a conflicting host still reads as https', () => {
+    expect(
+      configuredHostScheme('host.example', {
+        CLIENT_URL: 'http://host.example,https://host.example',
+      } as NodeJS.ProcessEnv),
+    ).toBe('https')
   })
 })

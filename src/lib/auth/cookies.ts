@@ -1,25 +1,25 @@
 // src/lib/auth/cookies.ts
 // Cookie utilities for session management
 //
-// `Secure` is decided PER REQUEST (see `isSecureRequest`): a cookie set over
-// https is Secure and named `__Host-session_token`; one set over plain HTTP
-// (LAN, localhost) keeps the name `session_token` and no Secure flag, because
-// a Secure cookie would never be sent back.
+// The deployment, not the request, says which hosts are https: a hostname that
+// CLIENT_URL / APP_BASE_URL list with an https origin only ever accepts the
+// `__Host-session_token` cookie, whatever headers the request carries, and any
+// other host (a LAN address, localhost) only accepts a single plain
+// `session_token`. A cookie that a network attacker or a sibling subdomain can
+// write is therefore never honoured on an https host, and a plain cookie is
+// never promoted to the `__Host-` name. See `requestSchemeOf`.
 //
-// Which name is READ follows the same per-request scheme. A cookie that a
-// network attacker or a sibling subdomain can write is never honoured over
-// https, so a request that proves https authenticates ONLY from
-// `__Host-session_token`; a plain `session_token` on it is ignored, cleared,
-// and the session behind it is ended (`settleSessionCookies`). A plain cookie
-// is never promoted to the `__Host-` name.
+// The cookie that is SET follows the same decision: over https it is
+// `__Host-session_token` with Secure; otherwise `session_token` without it,
+// because a browser would never send a Secure cookie back over plain http.
 
-import { hashToken, validateSessionToken } from './session'
+import { createUserSession, validateSessionToken } from './session'
 import type { AuthSession, AuthUser } from './session'
 import {
-  deleteAuthSessionStrict,
-  findAuthSessionByTokenHash,
-} from '@/data/session'
-import { configuredOrigins, originScheme } from '@/lib/net/origins'
+  configuredHostScheme,
+  isOriginAllowed,
+  originScheme,
+} from '@/lib/net/origins'
 import { trustedForwardedEntry } from '@/lib/net/proxy'
 
 /** Cookie name over plain HTTP. */
@@ -31,8 +31,11 @@ const PLAIN_COOKIE = 'session_token'
  */
 const HOST_COOKIE = '__Host-session_token'
 
-/** What a request shows about its scheme: proven https, proven http, or nothing. */
-export type RequestScheme = 'https' | 'http' | null
+/** Plain session cookies one request may end; the rest wait for the next. */
+const MAX_ENDED_PER_REQUEST = 8
+
+/** Which session cookie a request may use. */
+export type RequestScheme = 'https' | 'http'
 
 /** The session cookies in one Cookie header, every value, in header order. */
 function scanSessionCookies(cookieHeader: string | null): {
@@ -59,27 +62,19 @@ function scanSessionCookies(cookieHeader: string | null): {
  *   https: only `__Host-session_token`.
  *   http: only `session_token`, and only one of them (two means one was planted
  *     by a cookie-tossing sibling, so the request is unauthenticated).
- *   unknown (no Origin and no trusted forwarded proto, e.g. a page GET with no
- *     TRUST_PROXY): `__Host-` when present, else a single plain cookie. This
- *     read sets no cookie, and every HTTP POST carries an Origin, so no POST is
- *     authenticated by a plain cookie on an https site. A socket handshake that
- *     sends no Origin (polling-first, no TRUST_PROXY) can still be read this
- *     way; set TRUST_PROXY behind a proxy to close it.
  * Every reader of the session token goes through this function.
  *
  * @param cookieHeader - Value of the Cookie request header (or null)
- * @param scheme - What the request proves about its scheme (`requestScheme`)
+ * @param scheme - What the request's host is served over (`requestSchemeOf`)
  * @returns Raw session token string, or null if none applies
  */
 export function parseSessionCookie(
   cookieHeader: string | null,
-  scheme: RequestScheme = null,
+  scheme: RequestScheme,
 ): string | null {
   const { host, plain } = scanSessionCookies(cookieHeader)
-  const onlyPlain = plain.length === 1 ? plain[0] : null
   if (scheme === 'https') return host[0] ?? null
-  if (scheme === 'http') return onlyPlain
-  return host[0] ?? onlyPlain
+  return plain.length === 1 ? plain[0] : null
 }
 
 /**
@@ -96,6 +91,9 @@ export function parseSessionCookies(
 
 /**
  * Extract and validate the session from a Request object's Cookie header.
+ * Read-only: a plain cookie it ignores is neither cleared nor ended. A server
+ * function uses uthenticateRequest; a raw route (attachments, /authorize)
+ * has no response headers to settle on and only reads.
  *
  * @param request - Web API Request object
  * @returns { user, session } or null
@@ -112,25 +110,33 @@ export async function getSessionFromCookie(
 }
 
 /**
- * The scheme the browser used, from request evidence only: the `Origin` header
- * (a browser sends it on every POST and page script cannot forge it; a missing
- * value or `null` is unknown), then the `x-forwarded-proto` entry the outermost
- * trusted proxy wrote, only when TRUST_PROXY names a trusted hop. Null when the
- * request says nothing. `request.url` is not consulted: the adapter builds it
- * from any `x-forwarded-proto` and the app never terminates TLS itself.
+ * The scheme a request's host is served over.
+ *   1. The deployment: a hostname listed with an https origin in CLIENT_URL /
+ *      APP_BASE_URL is https, one listed only with http origins is http. Nothing
+ *      the request carries overrides this, so a request with no Origin (a page
+ *      load, a GET, an attachment, /authorize, a socket handshake) reads the
+ *      same cookie as a POST.
+ *   2. A host the deployment does not list: https only when the request proves
+ *      it, by an https `Origin` (a browser sends it and page script cannot
+ *      forge it) or the `x-forwarded-proto` entry the outermost trusted proxy
+ *      wrote (only when TRUST_PROXY names a trusted hop); otherwise http.
+ * `request.url` is not consulted: the adapter builds it from any
+ * `x-forwarded-proto` and the app never terminates TLS itself.
  */
 export function requestSchemeOf(
+  host: string | null | undefined,
   origin: string | null | undefined,
   forwardedProto: string | null | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): RequestScheme {
-  const scheme = originScheme(origin)
-  if (scheme) return scheme
+  const configured = configuredHostScheme(host, env)
+  if (configured) return configured
+  if (originScheme(origin) === 'https') return 'https'
   const proto = trustedForwardedEntry(
     forwardedProto,
     env.TRUST_PROXY,
   )?.toLowerCase()
-  return proto === 'https' || proto === 'http' ? proto : null
+  return proto === 'https' ? 'https' : 'http'
 }
 
 /** `requestSchemeOf` for a Request. */
@@ -139,26 +145,11 @@ export function requestScheme(
   env: NodeJS.ProcessEnv = process.env,
 ): RequestScheme {
   return requestSchemeOf(
+    request.headers.get('host'),
     request.headers.get('origin'),
     request.headers.get('x-forwarded-proto'),
     env,
   )
-}
-
-/**
- * True when the cookie for this response must be Secure: the request's own
- * evidence (`requestScheme`), else the configured origins (APP_BASE_URL,
- * CLIENT_URL), all of them https. Decided per request, so one deployment
- * serves an https user and a plain-http LAN user each correctly.
- */
-function isSecureRequest(
-  request: Request,
-  env: NodeJS.ProcessEnv = process.env,
-): boolean {
-  const scheme = requestScheme(request, env)
-  if (scheme) return scheme === 'https'
-  const origins = [...configuredOrigins(env)]
-  return origins.length > 0 && origins.every((o) => o.startsWith('https://'))
 }
 
 function formatCookie(
@@ -184,9 +175,10 @@ export function buildSetCookieHeader(
   token: string,
   rememberMe: boolean,
   request: Request,
+  env: NodeJS.ProcessEnv = process.env,
 ): string {
   const maxAge = rememberMe ? 30 * 24 * 60 * 60 : 24 * 60 * 60
-  const secure = isSecureRequest(request)
+  const secure = requestScheme(request, env) === 'https'
   return formatCookie(
     secure ? HOST_COOKIE : PLAIN_COOKIE,
     token,
@@ -200,8 +192,11 @@ export function buildSetCookieHeader(
  * names. A browser drops the `__Host-` clear when the request was plain http,
  * and it never sends that cookie over http in the first place.
  */
-export function buildClearCookieHeaders(request: Request): Array<string> {
-  const secure = isSecureRequest(request)
+export function buildClearCookieHeaders(
+  request: Request,
+  env: NodeJS.ProcessEnv = process.env,
+): Array<string> {
+  const secure = requestScheme(request, env) === 'https'
   return [
     formatCookie(HOST_COOKIE, '', 0, true),
     formatCookie(PLAIN_COOKIE, '', 0, secure),
@@ -209,15 +204,32 @@ export function buildClearCookieHeaders(request: Request): Array<string> {
 }
 
 /**
+ * True when a plain-http request carries two or more plain `session_token`
+ * cookies. One was planted by a sibling subdomain (or the user has two logins
+ * from different paths), the request is unauthenticated, and only the user can
+ * clear them: the app cannot address a cookie with an unknown Domain or Path,
+ * so a clear it sent would remove the user's own cookie and leave the planted
+ * one in charge.
+ */
+export function hasConflictingSessionCookies(
+  request: Request,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (requestScheme(request, env) !== 'http') return false
+  return scanSessionCookies(request.headers.get('cookie')).plain.length > 1
+}
+
+/**
  * What to do about plain `session_token` cookies a request carries that it must
  * not trust, or null when there is nothing to do.
- *   https proof: every plain cookie is untrusted. It is cleared, and its
- *     session is ended: the token travelled (or could have travelled) over
- *     plain http, or was planted. Ending it also stops a planted token (the
- *     attacker's own session) from outliving the clear.
- *   http proof with more than one plain cookie: one was planted by a sibling
- *     subdomain. Cleared; no session is ended, since the victim's own token may
- *     be one of them.
+ *   https: every plain cookie is untrusted. It is cleared, and its session is
+ *     ended: the token travelled (or could have travelled) over plain http, or
+ *     was planted. Ending it also stops a planted token (the attacker's own
+ *     session) from outliving the clear.
+ *   http: nothing, see `hasConflictingSessionCookies`.
+ * Only a request the deployment allows acts: a foreign Origin (a page on a
+ * sibling site that makes the browser call this server) must not be able to
+ * end or clear the user's cookies.
  */
 export function untrustedCookiePlan(
   request: Request,
@@ -225,17 +237,14 @@ export function untrustedCookiePlan(
 ): { clear: Array<string>; endTokens: Array<string> } | null {
   const { plain } = scanSessionCookies(request.headers.get('cookie'))
   if (plain.length === 0) return null
-  const scheme = requestScheme(request, env)
-  if (scheme === 'https') {
-    return {
-      clear: [formatCookie(PLAIN_COOKIE, '', 0, true)],
-      endTokens: [...new Set(plain)],
-    }
+  if (requestScheme(request, env) !== 'https') return null
+  const host = request.headers.get('host') ?? undefined
+  const origin = request.headers.get('origin') ?? undefined
+  if (!isOriginAllowed(origin ?? `https://${host}`, host, env)) return null
+  return {
+    clear: [formatCookie(PLAIN_COOKIE, '', 0, true)],
+    endTokens: [...new Set(plain)].slice(0, MAX_ENDED_PER_REQUEST),
   }
-  if (scheme === 'http' && plain.length > 1) {
-    return { clear: [formatCookie(PLAIN_COOKIE, '', 0, false)], endTokens: [] }
-  }
-  return null
 }
 
 /** Add Set-Cookie values to the response of the running server function. */
@@ -245,20 +254,16 @@ export async function appendSetCookies(values: Array<string>): Promise<void> {
   for (const value of values) headers.append('Set-Cookie', value)
 }
 
-async function endSessionByRawToken(token: string): Promise<void> {
-  const session = await findAuthSessionByTokenHash(hashToken(token))
-  if (!session) return
-  await deleteAuthSessionStrict(session.id)
-  const { disconnectSession } = await import('./socket-guard')
-  disconnectSession(session.id)
-}
+/** The error `settleSessionCookies` throws when a session could not be ended. */
+export const SETTLE_FAILED = 'SESSION_COOKIE_SETTLE_FAILED'
 
 /**
  * Call at the start of every handler that reads the session cookie: apply
- * `untrustedCookiePlan` to the response of the running server function. The
- * clear goes out once; after it the browser no longer sends the cookie. A
- * session that cannot be ended is logged and does not fail the request: the
- * cookie is not honoured either way.
+ * `untrustedCookiePlan` to the response of the running server function. Every
+ * session is ended first and the clear goes out only when all of them ended.
+ * When one cannot be ended the cookie is kept (it is not honoured either way,
+ * so the next request tries again) and `SETTLE_FAILED` is thrown, so the
+ * failure is seen instead of a token that outlives its clear.
  */
 export async function settleSessionCookies(
   request: Request,
@@ -266,15 +271,47 @@ export async function settleSessionCookies(
 ): Promise<void> {
   const plan = untrustedCookiePlan(request, env)
   if (!plan) return
-  await appendSetCookies(plan.clear)
+  // logout.ts imports this module and the socket guard (which imports the
+  // handshake, which imports this module), so it is loaded when needed.
+  const { endSessionByToken } = await import('./logout')
+  let failed = false
   for (const token of plan.endTokens) {
     try {
-      await endSessionByRawToken(token)
+      await endSessionByToken(token)
     } catch (error) {
       console.error(
         '[auth] Could not end a session sent in a plain cookie:',
         error,
       )
+      failed = true
     }
   }
+  if (failed) throw new Error(SETTLE_FAILED)
+  await appendSetCookies(plan.clear)
+}
+
+/**
+ * Settle the request's untrusted cookies, then read its session: what every
+ * server function that authenticates a request calls.
+ */
+export async function authenticateRequest(
+  request: Request,
+): Promise<{ user: AuthUser; session: AuthSession } | null> {
+  await settleSessionCookies(request)
+  return getSessionFromCookie(request)
+}
+
+/**
+ * Sign a user in on the running server function's response: settle the
+ * request's untrusted cookies first (a failure there leaves no session without
+ * a cookie), create the session, set its cookie.
+ */
+export async function issueSessionCookie(
+  request: Request,
+  userId: string,
+  rememberMe: boolean,
+): Promise<void> {
+  await settleSessionCookies(request)
+  const { token } = await createUserSession(userId, rememberMe)
+  await appendSetCookies([buildSetCookieHeader(token, rememberMe, request)])
 }

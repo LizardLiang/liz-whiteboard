@@ -11,6 +11,7 @@
     "test": "vitest run",
     "test:e2e": "playwright test",
     "test:e2e:prod": "playwright test --config=playwright.prod.config.ts",
+    "test:e2e:https": "playwright test --config=playwright.https.config.ts",
     "test:e2e:cimd": "E2E_BASE_URL=http://localhost:3099 playwright test --config=playwright.cimd.config.ts",
     "lint": "eslint",
     "format": "prettier",

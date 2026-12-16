@@ -33,7 +33,11 @@ export function Header() {
   const handleLogout = async () => {
     setIsLoggingOut(true)
     try {
-      await logoutUser()
+      const result = await logoutUser()
+      if (!result.success) {
+        toast.error(result.message)
+        return
+      }
       // Clear all cached queries so stale data is not shown after logout
       queryClient.clear()
       router.navigate({ to: '/login' })

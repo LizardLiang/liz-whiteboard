@@ -60,7 +60,7 @@ for (const [label, base] of targets) {
       page,
     }) => {
       const origin = base as string
-      await signIn(page, E2E_USER, origin)
+      await signIn(page, E2E_USER, { base: origin })
       await page.waitForURL((url) => url.pathname === '/')
       await expect(page.getByRole('button', { name: 'Log out' })).toBeVisible()
 
