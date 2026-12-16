@@ -110,22 +110,29 @@ const server = createServer(async (req, res) => {
   }
 })
 
-// A bug in one request must not stop every connected user's server. Log it and
-// keep serving; the request's own callback answers 500 above.
-process.on('unhandledRejection', (reason) => {
-  console.error('[server] unhandled rejection', reason)
-})
-process.on('uncaughtException', (error) => {
-  console.error('[server] uncaught exception', error)
-})
-// Attach Socket.IO to the HTTP server (sets up namespaces, auth, etc.)
+// Attach Socket.IO to the HTTP server (sets up namespaces, auth, etc.). A throw
+// here is a failed boot: nothing below is installed yet, so the process dies
+// with a non-zero exit code and the restart policy sees it.
 initializeSocketIO(server)
 
-server.on('error', (error) => {
-  console.error('[server] cannot listen', error)
-  process.exit(1)
+server.on('error', (error: NodeJS.ErrnoException) => {
+  if (error.syscall === 'listen') {
+    console.error('[server] cannot listen', error)
+    process.exit(1)
+  }
+  console.error('[server] server error', error)
 })
 
 server.listen(port, host, () => {
+  // From here on a bug in one request must not stop every connected user's
+  // server. Log it and keep serving; the request's own callback answers 500
+  // above. Installed only once the server is up, so a failure while booting
+  // is never swallowed into a process that exits 0.
+  process.on('unhandledRejection', (reason) => {
+    console.error('[server] unhandled rejection', reason)
+  })
+  process.on('uncaughtException', (error) => {
+    console.error('[server] uncaught exception', error)
+  })
   console.log(`Server listening on http://${host}:${port}`)
 })

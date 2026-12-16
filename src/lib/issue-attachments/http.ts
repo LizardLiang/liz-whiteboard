@@ -153,7 +153,7 @@ export async function handleUploadRequest(request: Request): Promise<Response> {
   if (!auth) return fail('UNAUTHORIZED', 'Sign in to attach files.', 401)
 
   // The slot comes before the rate-limit token, so an upload refused for
-  // having no free slot does not also spend one of the user's 60 per minute.
+  // having no free slot does not also spend one of the user's per-user upload budget.
   const release = acquireUploadSlot(auth.user.id)
   if (release === null) {
     return fail(
@@ -213,6 +213,7 @@ async function checkAndReceiveUpload(
 
   return receiveUpload(request, userId, boardId.data, issueIdValue)
 }
+
 /** Reads, validates and stores the upload body; the caller holds an upload slot. */
 async function receiveUpload(
   request: Request,

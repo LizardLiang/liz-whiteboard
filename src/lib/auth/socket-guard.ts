@@ -306,7 +306,7 @@ export async function recheckTrackedSockets(): Promise<number> {
       remaining = stillOpen
     }
 
-    // One lookup per (user, project) pair, all started together.
+    // One lookup per (user, project) pair, shared by every socket of that pair.
     type RoleCheck = 'allowed' | 'denied' | 'failed'
     const roleChecks = new Map<string, Promise<RoleCheck>>()
     for (const socket of remaining) {
