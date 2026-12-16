@@ -4,6 +4,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
 
+import { useReactFlow } from '@xyflow/react'
+
+import { toast } from 'sonner'
+
+import { useAutoLayoutOrchestrator } from './use-auto-layout-orchestrator'
+import type { Mock } from 'vitest'
+import { useAuthContext } from '@/components/auth/AuthContext'
+import { updateTablePositionsBulk } from '@/lib/server-functions'
+
 // ---------------------------------------------------------------------------
 // Mocks (order matters — must be before hook imports; vi.mock is hoisted)
 // ---------------------------------------------------------------------------
@@ -26,17 +35,6 @@ vi.mock('@/lib/server-functions', () => ({
 vi.mock('@/components/auth/AuthContext', () => ({
   useAuthContext: vi.fn(),
 }))
-
-// eslint-disable-next-line import/first
-import { useReactFlow } from '@xyflow/react'
-// eslint-disable-next-line import/first
-import { toast } from 'sonner'
-// eslint-disable-next-line import/first
-import { updateTablePositionsBulk } from '@/lib/server-functions'
-// eslint-disable-next-line import/first
-import { useAuthContext } from '@/components/auth/AuthContext'
-// eslint-disable-next-line import/first, import/order
-import { useAutoLayoutOrchestrator } from './use-auto-layout-orchestrator'
 
 const mockSetNodes = vi.fn()
 const mockSetEdges = vi.fn()
@@ -63,8 +61,8 @@ const POSITIONS = [
  */
 const LAYOUT_RESULT = { positions: POSITIONS, edgeOffsets: [] }
 
-let mockRunD3ForceLayout: ReturnType<typeof vi.fn>
-let mockEmitBulkPositionUpdate: ReturnType<typeof vi.fn>
+let mockRunD3ForceLayout: Mock<(...args: Array<any>) => any>
+let mockEmitBulkPositionUpdate: Mock<(...args: Array<any>) => any>
 
 function makeHookArgs() {
   return {
@@ -79,14 +77,14 @@ beforeEach(() => {
 
   mockRunD3ForceLayout = vi.fn()
   mockEmitBulkPositionUpdate = vi.fn()
-  ;(useReactFlow as ReturnType<typeof vi.fn>).mockReturnValue({
+  ;(useReactFlow as Mock<(...args: Array<any>) => any>).mockReturnValue({
     setNodes: mockSetNodes,
     setEdges: mockSetEdges,
     getNodes: mockGetNodes,
     getEdges: mockGetEdges,
     fitView: mockFitView,
   })
-  ;(useAuthContext as ReturnType<typeof vi.fn>).mockReturnValue({
+  ;(useAuthContext as Mock<(...args: Array<any>) => any>).mockReturnValue({
     triggerSessionExpired: mockTriggerSessionExpired,
   })
 })
@@ -104,7 +102,7 @@ describe('useAutoLayoutOrchestrator', () => {
     vi.useFakeTimers()
     mockRunD3ForceLayout.mockResolvedValueOnce(LAYOUT_RESULT)
     ;(
-      updateTablePositionsBulk as unknown as ReturnType<typeof vi.fn>
+      updateTablePositionsBulk as unknown as Mock<(...args: Array<any>) => any>
     ).mockResolvedValueOnce({
       success: true,
       count: 2,
@@ -185,7 +183,7 @@ describe('useAutoLayoutOrchestrator', () => {
     vi.useFakeTimers()
     mockRunD3ForceLayout.mockResolvedValueOnce(LAYOUT_RESULT)
     ;(
-      updateTablePositionsBulk as unknown as ReturnType<typeof vi.fn>
+      updateTablePositionsBulk as unknown as Mock<(...args: Array<any>) => any>
     ).mockResolvedValueOnce(AUTH_ERROR_RESPONSE)
 
     const { result } = renderHook(() =>
@@ -218,7 +216,7 @@ describe('useAutoLayoutOrchestrator', () => {
     vi.useFakeTimers()
     mockRunD3ForceLayout.mockResolvedValueOnce(LAYOUT_RESULT)
     ;(
-      updateTablePositionsBulk as unknown as ReturnType<typeof vi.fn>
+      updateTablePositionsBulk as unknown as Mock<(...args: Array<any>) => any>
     ).mockRejectedValueOnce(new Error('DB connection lost'))
 
     const { result } = renderHook(() =>
@@ -243,7 +241,7 @@ describe('useAutoLayoutOrchestrator', () => {
     vi.useFakeTimers()
     // First call fails (throw)
     mockRunD3ForceLayout.mockResolvedValueOnce(LAYOUT_RESULT)
-    ;(updateTablePositionsBulk as unknown as ReturnType<typeof vi.fn>)
+    ;(updateTablePositionsBulk as unknown as Mock<(...args: Array<any>) => any>)
       .mockRejectedValueOnce(new Error('DB error'))
       .mockResolvedValueOnce({ success: true, count: 2 })
 
@@ -282,7 +280,7 @@ describe('useAutoLayoutOrchestrator', () => {
     // Bring to persist-failure state
     mockRunD3ForceLayout.mockResolvedValueOnce(LAYOUT_RESULT)
     ;(
-      updateTablePositionsBulk as unknown as ReturnType<typeof vi.fn>
+      updateTablePositionsBulk as unknown as Mock<(...args: Array<any>) => any>
     ).mockRejectedValueOnce(new Error('DB error'))
 
     const { result, unmount } = renderHook(() =>
@@ -312,7 +310,7 @@ describe('useAutoLayoutOrchestrator', () => {
     // — the entry-point guard in handleRetry prevents any calls.
     mockRunD3ForceLayout.mockResolvedValueOnce(LAYOUT_RESULT)
     ;(
-      updateTablePositionsBulk as unknown as ReturnType<typeof vi.fn>
+      updateTablePositionsBulk as unknown as Mock<(...args: Array<any>) => any>
     ).mockRejectedValueOnce(new Error('DB error'))
 
     const { result, unmount } = renderHook(() =>
@@ -344,7 +342,7 @@ describe('useAutoLayoutOrchestrator', () => {
   it('TC-AL-O-08: tableCount ≤ 50 runs layout immediately without dialog', async () => {
     mockRunD3ForceLayout.mockResolvedValueOnce(LAYOUT_RESULT)
     ;(
-      updateTablePositionsBulk as unknown as ReturnType<typeof vi.fn>
+      updateTablePositionsBulk as unknown as Mock<(...args: Array<any>) => any>
     ).mockResolvedValueOnce({
       success: true,
       count: 2,
@@ -380,7 +378,7 @@ describe('useAutoLayoutOrchestrator', () => {
   it('TC-AL-O-10: handleConfirm hides dialog and runs layout', async () => {
     mockRunD3ForceLayout.mockResolvedValueOnce(LAYOUT_RESULT)
     ;(
-      updateTablePositionsBulk as unknown as ReturnType<typeof vi.fn>
+      updateTablePositionsBulk as unknown as Mock<(...args: Array<any>) => any>
     ).mockResolvedValueOnce({
       success: true,
       count: 2,
@@ -428,7 +426,7 @@ describe('useAutoLayoutOrchestrator', () => {
   it('TC-AL-O-12: isRunning is false before run, and false after successful run', async () => {
     mockRunD3ForceLayout.mockResolvedValueOnce(LAYOUT_RESULT)
     ;(
-      updateTablePositionsBulk as unknown as ReturnType<typeof vi.fn>
+      updateTablePositionsBulk as unknown as Mock<(...args: Array<any>) => any>
     ).mockResolvedValueOnce({
       success: true,
       count: 2,
@@ -453,7 +451,7 @@ describe('useAutoLayoutOrchestrator', () => {
   it('TC-AL-O-13: retry with auth error — no emit, error toast shown', async () => {
     // First run: persist throws
     mockRunD3ForceLayout.mockResolvedValueOnce(LAYOUT_RESULT)
-    ;(updateTablePositionsBulk as unknown as ReturnType<typeof vi.fn>)
+    ;(updateTablePositionsBulk as unknown as Mock<(...args: Array<any>) => any>)
       .mockRejectedValueOnce(new Error('DB error'))
       .mockResolvedValueOnce(AUTH_ERROR_RESPONSE) // retry returns auth error
 
@@ -470,7 +468,7 @@ describe('useAutoLayoutOrchestrator', () => {
     vi.clearAllMocks()
     // Re-apply the return values that were consumed
     ;(
-      updateTablePositionsBulk as unknown as ReturnType<typeof vi.fn>
+      updateTablePositionsBulk as unknown as Mock<(...args: Array<any>) => any>
     ).mockResolvedValueOnce(AUTH_ERROR_RESPONSE)
 
     // Retry → auth error
@@ -498,7 +496,7 @@ describe('useAutoLayoutOrchestrator', () => {
     // test that pushed more once-values than it consumed (TC-AL-O-13 does
     // this) — clearAllMocks only clears call history, not the once-queue.
     ;(
-      updateTablePositionsBulk as unknown as ReturnType<typeof vi.fn>
+      updateTablePositionsBulk as unknown as Mock<(...args: Array<any>) => any>
     ).mockReset()
 
     const tableNode = { id: 'table-1', type: 'table', position: { x: 0, y: 0 } }
@@ -506,7 +504,7 @@ describe('useAutoLayoutOrchestrator', () => {
     mockGetNodes.mockReturnValueOnce([tableNode, areaNode] as any)
     mockRunD3ForceLayout.mockResolvedValueOnce(LAYOUT_RESULT)
     ;(
-      updateTablePositionsBulk as unknown as ReturnType<typeof vi.fn>
+      updateTablePositionsBulk as unknown as Mock<(...args: Array<any>) => any>
     ).mockResolvedValueOnce({
       success: true,
       count: 2,
@@ -528,12 +526,12 @@ describe('useAutoLayoutOrchestrator', () => {
   // TC-AL-O-15 — onAfterLayout called after a successful run
   it('TC-AL-O-15: onAfterLayout is called after successful apply + persist', async () => {
     ;(
-      updateTablePositionsBulk as unknown as ReturnType<typeof vi.fn>
+      updateTablePositionsBulk as unknown as Mock<(...args: Array<any>) => any>
     ).mockReset()
     const mockOnAfterLayout = vi.fn()
     mockRunD3ForceLayout.mockResolvedValueOnce(LAYOUT_RESULT)
     ;(
-      updateTablePositionsBulk as unknown as ReturnType<typeof vi.fn>
+      updateTablePositionsBulk as unknown as Mock<(...args: Array<any>) => any>
     ).mockResolvedValueOnce({
       success: true,
       count: 2,
@@ -560,7 +558,7 @@ describe('useAutoLayoutOrchestrator', () => {
   // TC-AL-O-16 — onAfterLayout NOT called on layout error, persist failure, or auth error
   it('TC-AL-O-16: onAfterLayout is not called when layout/persist/auth fails', async () => {
     ;(
-      updateTablePositionsBulk as unknown as ReturnType<typeof vi.fn>
+      updateTablePositionsBulk as unknown as Mock<(...args: Array<any>) => any>
     ).mockReset()
     const mockOnAfterLayout = vi.fn()
 
@@ -580,7 +578,7 @@ describe('useAutoLayoutOrchestrator', () => {
     // Persist throws
     mockRunD3ForceLayout.mockResolvedValueOnce(LAYOUT_RESULT)
     ;(
-      updateTablePositionsBulk as unknown as ReturnType<typeof vi.fn>
+      updateTablePositionsBulk as unknown as Mock<(...args: Array<any>) => any>
     ).mockRejectedValueOnce(new Error('DB error'))
     const { result: r2 } = renderHook(() =>
       useAutoLayoutOrchestrator({
@@ -596,7 +594,7 @@ describe('useAutoLayoutOrchestrator', () => {
     // Auth error
     mockRunD3ForceLayout.mockResolvedValueOnce(LAYOUT_RESULT)
     ;(
-      updateTablePositionsBulk as unknown as ReturnType<typeof vi.fn>
+      updateTablePositionsBulk as unknown as Mock<(...args: Array<any>) => any>
     ).mockResolvedValueOnce(AUTH_ERROR_RESPONSE)
     const { result: r3 } = renderHook(() =>
       useAutoLayoutOrchestrator({
@@ -613,11 +611,11 @@ describe('useAutoLayoutOrchestrator', () => {
   // TC-AL-O-17 — onAfterLayout called after a successful retry
   it('TC-AL-O-17: onAfterLayout is called after a successful retry', async () => {
     ;(
-      updateTablePositionsBulk as unknown as ReturnType<typeof vi.fn>
+      updateTablePositionsBulk as unknown as Mock<(...args: Array<any>) => any>
     ).mockReset()
     const mockOnAfterLayout = vi.fn()
     mockRunD3ForceLayout.mockResolvedValueOnce(LAYOUT_RESULT)
-    ;(updateTablePositionsBulk as unknown as ReturnType<typeof vi.fn>)
+    ;(updateTablePositionsBulk as unknown as Mock<(...args: Array<any>) => any>)
       .mockRejectedValueOnce(new Error('DB error'))
       .mockResolvedValueOnce({ success: true, count: 2 })
 
@@ -649,7 +647,7 @@ describe('useAutoLayoutOrchestrator', () => {
   // must exclude 'comment' nodes just like it excludes 'area' nodes).
   it('TC-AL-O-18: comment-pin nodes are excluded from layout input and bulk persist payload', async () => {
     ;(
-      updateTablePositionsBulk as unknown as ReturnType<typeof vi.fn>
+      updateTablePositionsBulk as unknown as Mock<(...args: Array<any>) => any>
     ).mockReset()
 
     const tableNode = { id: 'table-1', type: 'table', position: { x: 0, y: 0 } }
@@ -659,11 +657,7 @@ describe('useAutoLayoutOrchestrator', () => {
       type: 'comment',
       position: { x: 0, y: 0 },
     }
-    mockGetNodes.mockReturnValueOnce([
-      tableNode,
-      areaNode,
-      commentNode,
-    ] as any)
+    mockGetNodes.mockReturnValueOnce([tableNode, areaNode, commentNode] as any)
 
     // Layout result only contains the table node's position — mirrors what
     // the real d3-force layout would produce once comment/area nodes are
@@ -674,7 +668,7 @@ describe('useAutoLayoutOrchestrator', () => {
     }
     mockRunD3ForceLayout.mockResolvedValueOnce(tableOnlyLayoutResult)
     ;(
-      updateTablePositionsBulk as unknown as ReturnType<typeof vi.fn>
+      updateTablePositionsBulk as unknown as Mock<(...args: Array<any>) => any>
     ).mockResolvedValueOnce({
       success: true,
       count: 1,

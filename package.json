@@ -7,7 +7,7 @@
     "dev": "concurrently --kill-others-on-fail \"vite dev --host 0.0.0.0 --port 3000\" \"dotenv -e .env.local -- bun run server.dev.ts\"",
     "dev:server": "dotenv -e .env.local -- bun run server.dev.ts",
     "build": "vite build",
-    "serve": "vite preview",
+    "serve": "dotenv -e .env.local -- bun run server.prod.ts",
     "test": "vitest run",
     "test:e2e": "playwright test",
     "test:e2e:prod": "playwright test --config=playwright.prod.config.ts",
@@ -111,7 +111,7 @@
     "ts-node": "^10.9.2",
     "typescript": "^5.7.2",
     "vite": "^7.1.7",
-    "vitest": "^4.0.4",
+    "vitest": "^4.0.8",
     "web-vitals": "^5.1.0"
   }
 }

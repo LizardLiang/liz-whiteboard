@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
 import { toast } from 'sonner'
 import { useTableMutations } from './use-table-mutations'
+import type { Mock } from 'vitest'
 import type {
   RelationshipEdgeType,
   TableNodeType,
@@ -72,9 +73,9 @@ const makeEdge = (
 })
 
 describe('useTableMutations', () => {
-  let setNodes: ReturnType<typeof vi.fn>
-  let setEdges: ReturnType<typeof vi.fn>
-  let emitTableDelete: ReturnType<typeof vi.fn>
+  let setNodes: Mock<(...args: Array<any>) => any>
+  let setEdges: Mock<(...args: Array<any>) => any>
+  let emitTableDelete: Mock<(...args: Array<any>) => any>
   let nodes: Array<TableNodeType>
   let edges: Array<RelationshipEdgeType>
 
@@ -276,7 +277,8 @@ describe('useTableMutations', () => {
 
     expect(toast.error).toHaveBeenCalled()
     // Toast message should contain failure language
-    const callArgs = (toast.error as ReturnType<typeof vi.fn>).mock.calls[0]
+    const callArgs = (toast.error as Mock<(...args: Array<any>) => any>).mock
+      .calls[0]
     expect(typeof callArgs[0] === 'string' && callArgs[0].length > 0).toBe(true)
   })
 
@@ -373,7 +375,7 @@ describe('useTableMutations', () => {
   // useColumnMutations.updateColumn.
   // -------------------------------------------------------------------------
   describe('updateTable', () => {
-    let emitTableUpdate: ReturnType<typeof vi.fn>
+    let emitTableUpdate: Mock<(...args: Array<any>) => any>
 
     beforeEach(() => {
       emitTableUpdate = vi.fn()
@@ -498,9 +500,9 @@ describe('useTableMutations', () => {
         result.current.updateTable('tbl-001', { description: 'new note' })
       })
 
-      expect(nodes.find((n) => n.id === 'tbl-001')?.data.table.description).toBe(
-        'new note',
-      )
+      expect(
+        nodes.find((n) => n.id === 'tbl-001')?.data.table.description,
+      ).toBe('new note')
 
       act(() => {
         result.current.onTableUpdateError({
@@ -606,9 +608,7 @@ describe('useTableMutations', () => {
         result.current.updateTable('tbl-001', { description: 'new note' })
       })
 
-      expect(result.current.pendingMutations.current.has('tbl-001')).toBe(
-        true,
-      )
+      expect(result.current.pendingMutations.current.has('tbl-001')).toBe(true)
 
       // Simulate the server ack succeeding — emitTableUpdate is called with
       // (tableId, data, ack); invoke the captured ack callback with ok=true.
@@ -619,9 +619,7 @@ describe('useTableMutations', () => {
         ackCallback(true)
       })
 
-      expect(result.current.pendingMutations.current.has('tbl-001')).toBe(
-        false,
-      )
+      expect(result.current.pendingMutations.current.has('tbl-001')).toBe(false)
     })
   })
 })

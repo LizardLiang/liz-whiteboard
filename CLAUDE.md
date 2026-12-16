@@ -86,7 +86,7 @@ bun run test         # Run tests
 
 # Build
 bun run build        # Production build
-bun run serve        # Preview production build
+bun run serve        # Serve the production build (server.prod.ts; needs APP_BASE_URL in .env.local)
 
 # Add shadcn/ui components
 bunx shadcn@latest add <component-name>
