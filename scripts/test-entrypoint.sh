@@ -8,6 +8,15 @@
 # (the proof that a test fails against the old one).
 set -u
 
+# The script deletes /app, /mnt/*, /srv/real and renames findmnt, and mounts
+# tmpfs: on a developer machine that is damage. Run it only in a throwaway
+# container (Docker creates /.dockerenv; IN_TEST_CONTAINER=1 is the override for
+# other runtimes).
+if [ ! -f /.dockerenv ] && [ "${IN_TEST_CONTAINER:-}" != "1" ]; then
+  echo "refusing to run outside a container (no /.dockerenv); see the docker run line above" >&2
+  exit 2
+fi
+
 EP="${ENTRYPOINT:-/src/entrypoint.sh}"
 FAILS=0
 
@@ -26,6 +35,12 @@ verdict() {
     refuse:*) pass "$1" ;;
   esac
 }
+
+# findmnt is renamed for the awk-fallback cases; put it back however the script ends.
+restore_findmnt() {
+  if [ -e /usr/bin/findmnt.off ]; then mv /usr/bin/findmnt.off /usr/bin/findmnt; fi
+}
+trap restore_findmnt EXIT
 
 reset() {
   umount -R /mnt/p 2>/dev/null
@@ -149,6 +164,122 @@ mount_case backslash "/mnt/p/a${BS}b"
 mount_case space "/mnt/p/a b"
 mount_case "octal-looking" "/mnt/p/a${BS}040b"
 
+# --- P-3: the entrypoint resolves the directories exactly as the app does -----
+# attachmentsDir() in src/lib/issue-attachments/storage.ts: bare path or file:
+# URL, ":memory:", relative to the working directory, ISSUE_ATTACHMENTS_DIR wins.
+p3_gate() { # <label> <DATABASE_URL> <dir that must be checked>
+  reset
+  mkdir -p /srv/db /app/data
+  mount -t tmpfs -o noexec,uid=1000 tmpfs /app/data
+  mount -t tmpfs -o exec,uid=1000 tmpfs /srv/db
+  run_ep root REQUIRE_NOEXEC_ATTACHMENTS=1 DATABASE_URL="$2"
+  verdict "P-3: $1, exec mount at $3 refuses (noexec /app/data is not the one the app uses)" refuse "$RC" "$OUT"
+  mount -o remount,noexec /srv/db
+  run_ep root REQUIRE_NOEXEC_ATTACHMENTS=1 DATABASE_URL="$2"
+  verdict "P-3: $1, noexec mount at $3 boots" boot "$RC" "$OUT"
+  [ -d /srv/db/attachments ] && [ "$(owner /srv/db/attachments)" = "bun" ] && pass "P-3: $1, /srv/db/attachments made and handed to bun" || fail "P-3: $1, attachments dir"
+  umount /srv/db
+  umount /app/data
+}
+p3_gate "bare path" /srv/db/app.db /srv/db
+p3_gate "file:// with a host-looking path" file://srv/db/app.db /srv/db
+p3_gate "file: absolute" file:/srv/db/app.db /srv/db
+
+reset
+mkdir -p /srv/db
+mount -t tmpfs -o noexec,uid=1000 tmpfs /srv/db
+(cd /srv && run_ep root REQUIRE_NOEXEC_ATTACHMENTS=1 DATABASE_URL=db/app.db)
+verdict "P-3: bare relative path resolves against the working directory" boot "$RC" "$OUT"
+[ -d /srv/db/attachments ] && pass "P-3: relative path used /srv/db/attachments" || fail "P-3: relative path attachments dir"
+[ ! -e /srv/attachments ] && [ ! -e /app/data ] && pass "P-3: nothing made at the wrong place" || fail "P-3: made /srv/attachments or /app/data"
+umount /srv/db
+
+reset
+run_ep root REQUIRE_NOEXEC_ATTACHMENTS=1 DATABASE_URL=:memory:
+verdict "P-3: :memory: with the gate on and no ISSUE_ATTACHMENTS_DIR refuses" refuse "$RC" "$OUT"
+run_ep root REQUIRE_NOEXEC_ATTACHMENTS=1 DATABASE_URL=file::memory:
+verdict "P-3: file::memory: with the gate on and no ISSUE_ATTACHMENTS_DIR refuses" refuse "$RC" "$OUT"
+run_ep root DATABASE_URL=:memory:
+verdict "P-3: :memory: without the gate boots" boot "$RC" "$OUT"
+[ "$(owner /app)" = "root" ] && [ ! -e /app/data ] && pass "P-3: :memory: handed nothing to bun" || fail "P-3: :memory: touched /app"
+mkdir -p /mnt/att
+mount -t tmpfs -o noexec,uid=1000 tmpfs /mnt/att
+run_ep root REQUIRE_NOEXEC_ATTACHMENTS=1 DATABASE_URL=:memory: ISSUE_ATTACHMENTS_DIR=/mnt/att
+verdict "P-3: :memory: with ISSUE_ATTACHMENTS_DIR on a noexec mount boots" boot "$RC" "$OUT"
+umount /mnt/att
+
+# the override wins over the database location, relative to the working directory
+reset
+mkdir -p /srv/db
+mount -t tmpfs -o noexec,uid=1000 tmpfs /srv/db
+(cd /srv && run_ep root REQUIRE_NOEXEC_ATTACHMENTS=1 DATABASE_URL=file:/app/data/app.db ISSUE_ATTACHMENTS_DIR=db/att)
+verdict "P-3: a relative ISSUE_ATTACHMENTS_DIR is checked where the app will write" boot "$RC" "$OUT"
+[ -d /srv/db/att ] && pass "P-3: override created /srv/db/att" || fail "P-3: override dir"
+umount /srv/db
+
+# the default when DATABASE_URL is unset is file:./data/app.db
+reset
+(cd /app && run_ep root)
+verdict "P-3: no DATABASE_URL uses ./data/app.db" boot "$RC" "$OUT"
+[ "$(owner /app/data)" = "bun" ] && pass "P-3: default data dir /app/data handed to bun" || fail "P-3: default data dir"
+
+# --- P-4: root only prepares a new, bun-owned or mounted directory ------------
+reset
+BUN_BIN="$(command -v bun)"
+BIN_OWNER_BEFORE="$(owner "$(dirname "$BUN_BIN")")"
+run_ep root DATABASE_URL=file:/app/data/app.db ISSUE_ATTACHMENTS_DIR=/usr/local/bin
+verdict "P-4: ISSUE_ATTACHMENTS_DIR=/usr/local/bin refuses" refuse "$RC" "$OUT"
+[ "$(owner /usr/local/bin)" = "$BIN_OWNER_BEFORE" ] && pass "P-4: /usr/local/bin keeps its owner" || fail "P-4: /usr/local/bin was chowned"
+run_ep root DATABASE_URL=file:/usr/local/sbin/app.db
+verdict "P-4: DATABASE_URL under /usr/local/sbin refuses" refuse "$RC" "$OUT"
+run_ep root DATABASE_URL=file:/app/data/app.db ISSUE_ATTACHMENTS_DIR=/usr/local/bin/att
+verdict "P-4: a new directory under /usr refuses" refuse "$RC" "$OUT"
+[ ! -e /usr/local/bin/att ] && pass "P-4: nothing created under /usr/local/bin" || fail "P-4: created /usr/local/bin/att"
+run_ep root DATABASE_URL=file:/app/data/app.db ISSUE_ATTACHMENTS_DIR=/home
+verdict "P-4: ISSUE_ATTACHMENTS_DIR=/home refuses" refuse "$RC" "$OUT"
+[ "$(owner /home)" = "root" ] && pass "P-4: /home stays root-owned" || fail "P-4: /home chowned"
+run_ep root DATABASE_URL=file:/app/data/app.db ISSUE_ATTACHMENTS_DIR=/tmp
+verdict "P-4: ISSUE_ATTACHMENTS_DIR=/tmp refuses" refuse "$RC" "$OUT"
+run_ep root DATABASE_URL=file:/tmp/app.db
+verdict "P-4: DATABASE_URL=file:/tmp/app.db refuses" refuse "$RC" "$OUT"
+
+# an existing root-owned directory that is not a mount point is not handed over
+reset
+run_ep root DATABASE_URL=file:/app/data/app.db ISSUE_ATTACHMENTS_DIR=/srv/real
+verdict "P-4: existing root-owned directory that is not a mount refuses" refuse "$RC" "$OUT"
+[ "$(owner /srv/real)" = "root" ] && pass "P-4: /srv/real stays root-owned" || fail "P-4: /srv/real chowned"
+chown bun:bun /srv/real 2>/dev/null || chown 1000:1000 /srv/real
+run_ep root DATABASE_URL=file:/app/data/app.db ISSUE_ATTACHMENTS_DIR=/srv/real
+verdict "P-4: the same directory owned by bun boots" boot "$RC" "$OUT"
+rm -rf /srv/real
+mkdir -p /srv/real
+mount -t tmpfs tmpfs /srv/real
+run_ep root DATABASE_URL=file:/app/data/app.db ISSUE_ATTACHMENTS_DIR=/srv/real
+verdict "P-4: a root-owned mount point boots (an attached volume)" boot "$RC" "$OUT"
+[ "$(owner /srv/real)" = "bun" ] && pass "P-4: the mounted volume is handed to bun" || fail "P-4: mounted volume owner"
+umount /srv/real
+reset
+run_ep root DATABASE_URL=file:/app/data/app.db ISSUE_ATTACHMENTS_DIR=/opt/new-att
+verdict "P-4: a new directory boots" boot "$RC" "$OUT"
+rm -rf /opt/new-att
+
+# root never runs a binary found through the caller's PATH
+reset
+mkdir -p /plant
+for tool in findmnt stat awk find chown setpriv dirname sed mkdir; do
+  printf '#!/bin/sh\ntouch /plant/ran-%s\nexit 1\n' "$tool" >"/plant/$tool"
+  chmod +x "/plant/$tool"
+done
+mkdir -p /mnt/att
+mount -t tmpfs -o noexec,uid=1000 tmpfs /mnt/att
+OUT="$(env PATH="/plant:/stub:$PATH" REQUIRE_NOEXEC_ATTACHMENTS=1 ISSUE_ATTACHMENTS_DIR=/mnt/att DATABASE_URL=file:/app/data/app.db /app/entrypoint.sh 2>&1)"
+RC=$?
+verdict "P-4: planted tools first in PATH, the entrypoint still boots" boot "$RC" "$OUT"
+case "$OUT" in *"uid=1000"*) pass "P-4: server still found (the caller's PATH returns for bun)" ;; *) fail "P-4: server not started :: $OUT" ;; esac
+RAN="$(ls /plant | grep '^ran-' || true)"
+[ -z "$RAN" ] && pass "P-4: root ran none of the planted tools" || fail "P-4: root ran a planted tool: $RAN"
+umount /mnt/att
+rm -rf /plant
 reset
 echo
 if [ "$FAILS" -eq 0 ]; then

@@ -18,6 +18,15 @@ set -e
 # directory that would hand the application or the system to "bun" is refused.
 RUN_USER=bun
 
+# Root runs findmnt, setpriv, stat, awk and find below. The data directories
+# belong to "bun", and a PATH that lists one of them (or any directory bun can
+# write to) would let a compromised app plant a binary that root then runs. So
+# the root phase uses a fixed PATH; the caller's PATH comes back only for the
+# unprivileged server, which has no more rights than bun itself.
+ORIG_PATH="$PATH"
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
 die() {
   echo "[entrypoint] ERROR: $*" >&2
   exit 1
@@ -71,14 +80,25 @@ require_plain_path() {
     die "$2 $1 goes through a symbolic link ($_anc is really $_real); point it at the real path"
 }
 
-# Never hand over a directory that holds the application, or a system path.
-# (DATABASE_URL=file:/app/app.db would otherwise give bun /app itself and with
-# it the right to rewrite this very script.) $1 is the directory, $2 what it is
-# for, $3 how to fix it.
+# True when $1 is a mount point: findmnt knows it, or it sits on another
+# device than its parent directory.
+is_mountpoint() {
+  if command -v findmnt >/dev/null 2>&1 && findmnt -n --mountpoint "$1" >/dev/null 2>&1; then
+    return 0
+  fi
+  [ "$(stat -c %d "$1" 2>/dev/null)" != "$(stat -c %d "$1/.." 2>/dev/null)" ]
+}
+
+# Root will create and chown $1 for bun. Allow only a directory that is new,
+# already owned by bun, or a mount point (a volume the operator attached), and
+# never a system path or the application. $2 is what the directory is for, $3
+# how to fix it. (DATABASE_URL=file:/app/app.db would otherwise give bun /app
+# itself and with it the right to rewrite this very script; ISSUE_ATTACHMENTS_DIR=
+# /usr/local/bin would give bun a directory on root's PATH.)
 refuse_unsafe_dir() {
   case "$1" in
-    / | /app | /bin | /boot | /dev | /etc | /lib | /lib64 | /proc | /root | /run | /sbin | /sys | /usr | /var | "$APP_DIR")
-      die "refusing to use $1 as the $2; $3"
+    / | /usr | /usr/* | /bin | /bin/* | /sbin | /sbin/* | /lib | /lib/* | /lib32 | /lib32/* | /lib64 | /lib64/* | /libx32 | /libx32/* | /etc | /etc/* | /boot | /boot/* | /dev | /dev/* | /proc | /proc/* | /sys | /sys/* | /root | /root/* | /run | /run/* | /var | /var/tmp | /home | /tmp | "$APP_DIR")
+      die "refusing to use $1 as the $2 (a system path); $3"
       ;;
   esac
   case "$APP_DIR/" in
@@ -86,8 +106,14 @@ refuse_unsafe_dir() {
       die "refusing to use $1 as the $2: it contains the application at $APP_DIR"
       ;;
   esac
+  if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+    return 0
+  fi
+  [ -d "$1" ] || die "refusing to use $1 as the $2: it is not a directory"
+  [ "$(stat -c %U "$1")" = "$RUN_USER" ] && return 0
+  is_mountpoint "$1" && return 0
+  die "refusing to use $1 as the $2: it already exists, is not owned by $RUN_USER and is not a mount point, so handing it to $RUN_USER would change a directory the operator did not set up for the app; $3"
 }
-
 # True when the filesystem mount covering $1 carries the noexec flag. findmnt
 # (util-linux) reads the mount table with its escapes decoded; without it
 # /proc/mounts is parsed here (the longest mount point that is a prefix of the
@@ -128,16 +154,29 @@ mounted_noexec() {
 }
 
 APP_DIR="$(cd "$(dirname "$0")" && pwd -P)"
-DB_PATH="/app/data/app.db"
-case "${DATABASE_URL:-}" in
-  file:*)
-    DB_PATH="${DATABASE_URL#file:}"
-    DB_PATH="${DB_PATH#//}"
-    ;;
+# Resolve the directories exactly as the app does (src/db.ts resolveDbPath and
+# src/lib/issue-attachments/storage.ts attachmentsDir): DATABASE_URL defaults to
+# file:./data/app.db; a value starting with "file:" loses that prefix and any
+# other value is the path itself; ":memory:" has no data directory;
+# ISSUE_ATTACHMENTS_DIR wins, otherwise "attachments" beside the database file.
+# Relative paths are relative to the working directory, as for the app.
+DB_URL="${DATABASE_URL-file:./data/app.db}"
+case "$DB_URL" in
+  file:*) DB_PATH="${DB_URL#file:}" ;;
+  *) DB_PATH="$DB_URL" ;;
 esac
-DATA_DIR="$(normalize_path "$(dirname "$DB_PATH")")"
+DATA_DIR=""
+ATT_DIR=""
 ATT_DIR_RAW="${ISSUE_ATTACHMENTS_DIR:-}"
-ATT_DIR="$(normalize_path "${ISSUE_ATTACHMENTS_DIR:-$DATA_DIR/attachments}")"
+DB_FILE=""
+if [ "$DB_PATH" != ":memory:" ]; then
+  DB_FILE="$(normalize_path "$DB_PATH")"
+  DATA_DIR="$(dirname "$DB_FILE")"
+  ATT_DIR="$DATA_DIR/attachments"
+fi
+if [ -n "$ATT_DIR_RAW" ]; then
+  ATT_DIR="$(normalize_path "$ATT_DIR_RAW")"
+fi
 
 if [ "$(id -u)" = "0" ]; then
   # A ".." segment can step through a link, which the link checks cannot see.
@@ -146,31 +185,37 @@ if [ "$(id -u)" = "0" ]; then
   esac
   # Both directories are checked before either is created, so nothing is made
   # or changed through a link.
-  require_plain_path "$DATA_DIR" "the data directory"
-  refuse_unsafe_dir "$DATA_DIR" "data directory" "point DATABASE_URL at a dedicated directory such as /app/data/app.db"
-  require_plain_path "$ATT_DIR" "the attachments directory"
-  refuse_unsafe_dir "$ATT_DIR" "attachments directory" "point ISSUE_ATTACHMENTS_DIR at a dedicated directory"
-  mkdir -p "$DATA_DIR" "$ATT_DIR"
-
-  # The database directory itself and the SQLite files (db, -wal, -shm,
-  # -journal) only, and only plain files with a single link.
-  give_to_user "$DATA_DIR"
-  for f in "$DB_PATH" "$DB_PATH"-*; do
-    [ -L "$f" ] && continue
-    [ -f "$f" ] || continue
-    [ "$(stat -c %h "$f")" = "1" ] || continue
-    give_to_user "$f"
-  done
-
-  # Attachment blobs. -P: never follow a link; -xdev: stay on this filesystem;
-  # the type tests keep links, devices and sockets out; -links 1 keeps hard
-  # links to files elsewhere (the application's, say) out.
-  find -P "$ATT_DIR" -xdev ! -user "$RUN_USER" \
-    \( -type d -o \( -type f -links 1 \) \) \
-    -exec chown -h "$RUN_USER:$RUN_USER" {} + ||
-    warn "could not change the owner of some files under $ATT_DIR"
+  if [ -n "$DATA_DIR" ]; then
+    require_plain_path "$DATA_DIR" "the data directory"
+    refuse_unsafe_dir "$DATA_DIR" "data directory" "point DATABASE_URL at a dedicated directory such as /app/data/app.db"
+  fi
+  if [ -n "$ATT_DIR" ]; then
+    require_plain_path "$ATT_DIR" "the attachments directory"
+    refuse_unsafe_dir "$ATT_DIR" "attachments directory" "point ISSUE_ATTACHMENTS_DIR at a dedicated directory"
+  fi
+  if [ -n "$DATA_DIR" ]; then
+    mkdir -p "$DATA_DIR"
+    # The database directory itself and the SQLite files (db, -wal, -shm,
+    # -journal) only, and only plain files with a single link.
+    give_to_user "$DATA_DIR"
+    for f in "$DB_FILE" "$DB_FILE"-*; do
+      [ -L "$f" ] && continue
+      [ -f "$f" ] || continue
+      [ "$(stat -c %h "$f")" = "1" ] || continue
+      give_to_user "$f"
+    done
+  fi
+  if [ -n "$ATT_DIR" ]; then
+    mkdir -p "$ATT_DIR"
+    # Attachment blobs. -P: never follow a link; -xdev: stay on this filesystem;
+    # the type tests keep links, devices and sockets out; -links 1 keeps hard
+    # links to files elsewhere (the application's, say) out.
+    find -P "$ATT_DIR" -xdev ! -user "$RUN_USER" \
+      \( -type d -o \( -type f -links 1 \) \) \
+      -exec chown -h "$RUN_USER:$RUN_USER" {} + ||
+      warn "could not change the owner of some files under $ATT_DIR"
+  fi
 fi
-
 # An uploaded file must never run. The deployment mounts the attachments on a
 # noexec filesystem and sets REQUIRE_NOEXEC_ATTACHMENTS=1; a mount that does
 # not carry the flag (a bind mount only inherits it from a source that was
@@ -179,6 +224,8 @@ fi
 # under Kubernetes runAsUser, skips the root block above but not this check.
 # Set it to 0 only for a throwaway development stack.
 if [ "${REQUIRE_NOEXEC_ATTACHMENTS:-0}" = "1" ]; then
+  [ -n "$ATT_DIR" ] ||
+    die "DATABASE_URL is :memory: and ISSUE_ATTACHMENTS_DIR is not set, so the app writes attachments to a temporary directory this check cannot see; set ISSUE_ATTACHMENTS_DIR to a noexec mount"
   ATT_PROBE="$(nearest_existing "$ATT_DIR")"
   ATT_REAL="$(cd "$ATT_PROBE" 2>/dev/null && pwd -P)" ||
     die "cannot resolve the attachments directory $ATT_DIR"
@@ -187,8 +234,13 @@ if [ "${REQUIRE_NOEXEC_ATTACHMENTS:-0}" = "1" ]; then
 fi
 
 if [ "$(id -u)" = "0" ]; then
-  exec setpriv --reuid="$RUN_USER" --regid="$RUN_USER" --init-groups --no-new-privs "$0" "$@"
+  SETPRIV="$(command -v setpriv)" || die "setpriv is not installed"
+  PATH="$ORIG_PATH"
+  export PATH
+  exec "$SETPRIV" --reuid="$RUN_USER" --regid="$RUN_USER" --init-groups --no-new-privs "$0" "$@"
 fi
+PATH="$ORIG_PATH"
+export PATH
 # The data layer creates the SQLite schema on first connection (src/db.ts runs
 # the CREATE TABLE IF NOT EXISTS statements), so booting needs no separate
 # "apply schema" step.
