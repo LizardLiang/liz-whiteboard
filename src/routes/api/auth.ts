@@ -182,7 +182,15 @@ export const logoutUser = createServerFn({ method: 'POST' }).handler(
     const token = parseSessionCookie(cookieHeader)
 
     if (token) {
-      const userId = await endSessionByToken(token)
+      let userId: string | null
+      try {
+        userId = await endSessionByToken(token)
+      } catch (error) {
+        // The session row survives, so the token still works: keep the cookie
+        // and answer an error instead of "logged out".
+        console.error('[auth] Logout failed, session not deleted:', error)
+        throw new Error('Logout failed. Please try again.')
+      }
       if (userId) console.log(`[auth] User logged out: ${userId}`)
     }
 

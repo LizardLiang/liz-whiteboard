@@ -5,6 +5,7 @@ import { Link, useRouter } from '@tanstack/react-router'
 import { LogOut, Moon, Settings, Sun } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
 import { useTheme } from '../../hooks/use-theme'
 import { Switch } from '@/components/ui/switch'
 import { Button } from '@/components/ui/button'
@@ -37,9 +38,8 @@ export function Header() {
       queryClient.clear()
       router.navigate({ to: '/login' })
     } catch {
-      // Swallow logout errors — navigate to login regardless
-      queryClient.clear()
-      router.navigate({ to: '/login' })
+      // The session was not ended on the server: stay signed in and say so.
+      toast.error('Logout failed. You are still signed in; please try again.')
     } finally {
       setIsLoggingOut(false)
     }

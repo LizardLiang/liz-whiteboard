@@ -1,10 +1,10 @@
 // @vitest-environment node
 // Logout cuts the sockets opened with the session it ends.
-import { beforeEach, describe, expect, it } from 'vitest'
-import { createAuthSession } from '@/data/session'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createAuthSession, deleteAuthSession } from '@/data/session'
 import { db } from '@/db'
 import { endSessionByToken } from '@/lib/auth/logout'
-import { hashToken } from '@/lib/auth/session'
+import { hashToken, validateSessionToken } from '@/lib/auth/session'
 import { trackSocket } from '@/lib/auth/socket-guard'
 import { makeUser, resetDb } from '@/test/db-helpers'
 
@@ -52,6 +52,61 @@ describe('endSessionByToken', () => {
     expect(
       db.prepare('SELECT 1 FROM "Session" WHERE "id" = ?').get(session.id),
     ).toBeUndefined()
+  })
+
+  describe('when the session row cannot be deleted (P-5)', () => {
+    afterEach(() => {
+      db.exec('DROP TRIGGER IF EXISTS block_session_delete')
+    })
+
+    async function sessionWithBlockedDelete() {
+      const user = makeUser()
+      const session = await createAuthSession({
+        tokenHash: hashToken('tok'),
+        userId: user.id,
+        expiresAt: new Date(Date.now() + 60_000),
+      })
+      db.exec(
+        `CREATE TRIGGER block_session_delete BEFORE DELETE ON "Session"
+         BEGIN SELECT RAISE(ABORT, 'database is locked'); END`,
+      )
+      return session
+    }
+
+    it('throws, keeps the row, and still cuts the sockets', async () => {
+      const session = await sessionWithBlockedDelete()
+      const mine = fakeSocket(session.id)
+      trackSocket(mine)
+
+      await expect(endSessionByToken('tok')).rejects.toThrow()
+
+      expect(
+        db.prepare('SELECT 1 FROM "Session" WHERE "id" = ?').get(session.id),
+      ).toBeDefined()
+      expect(mine.disconnected).toBe(true)
+    })
+
+    it('the best-effort delete used for lazy expiry still swallows the failure', async () => {
+      const session = await sessionWithBlockedDelete()
+      await expect(deleteAuthSession(session.id)).resolves.toBeUndefined()
+      expect(
+        db.prepare('SELECT 1 FROM "Session" WHERE "id" = ?').get(session.id),
+      ).toBeDefined()
+    })
+
+    it('an expired token answers null, not an error, while the delete fails', async () => {
+      const user = makeUser()
+      await createAuthSession({
+        tokenHash: hashToken('old'),
+        userId: user.id,
+        expiresAt: new Date(Date.now() - 60_000),
+      })
+      db.exec(
+        `CREATE TRIGGER block_session_delete BEFORE DELETE ON "Session"
+         BEGIN SELECT RAISE(ABORT, 'database is locked'); END`,
+      )
+      await expect(validateSessionToken('old')).resolves.toBeNull()
+    })
   })
 
   it('does nothing for an unknown token', async () => {

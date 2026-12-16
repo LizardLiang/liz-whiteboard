@@ -65,7 +65,9 @@ export async function findAuthSessionByTokenHash(
 }
 
 /**
- * Delete an auth session by ID
+ * Delete an auth session by ID, best effort: a failure is ignored. Only for
+ * the lazy delete of an expired session, where a busy database must not turn an
+ * expired token into a server error. Logout uses deleteAuthSessionStrict.
  * @param id - Session UUID
  */
 export async function deleteAuthSession(id: string): Promise<void> {
@@ -73,6 +75,20 @@ export async function deleteAuthSession(id: string): Promise<void> {
     db.prepare('DELETE FROM "Session" WHERE "id" = ?').run(id)
   } catch {
     // ignore
+  }
+}
+
+/**
+ * Delete an auth session by ID and prove it is gone. Unlike deleteAuthSession
+ * this throws when the DELETE fails (a locked or read-only database) or the row
+ * is still there afterwards. Logout uses it: a token that stays valid must
+ * never be reported as logged out.
+ * @param id - Session UUID
+ */
+export async function deleteAuthSessionStrict(id: string): Promise<void> {
+  db.prepare('DELETE FROM "Session" WHERE "id" = ?').run(id)
+  if (db.prepare('SELECT 1 FROM "Session" WHERE "id" = ?').get(id)) {
+    throw new Error(`session ${id} was not deleted`)
   }
 }
 
