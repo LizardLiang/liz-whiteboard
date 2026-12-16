@@ -124,6 +124,37 @@ test.describe('Issue attachments', () => {
     expect(got.headers()['content-type']).toBe('image/png')
   })
 
+  test('A remote image in the notes is shown as a link and never fetched; pages carry an img-src policy', async ({
+    page,
+  }) => {
+    const remote: Array<string> = []
+    await page.route('https://tracker.invalid/**', async (route) => {
+      remote.push(route.request().url())
+      await route.abort()
+    })
+    await createBoard(page)
+    await page.getByRole('button', { name: /^New issue/ }).click()
+    await page.getByLabel('Title').fill('Has a remote image')
+    await page.locator('.cm-content').first().click()
+    await page.keyboard.type('![tracker](https://tracker.invalid/p.png)')
+    await page.keyboard.press('Enter')
+    await expect(page.locator('.cm-md-image img')).toHaveCount(0)
+    await expect(
+      page.locator('.cm-md-link', { hasText: 'tracker' }),
+    ).toBeVisible()
+    expect(remote).toEqual([])
+
+    const home = await page.request.get('/')
+    expect(home.headers()['content-security-policy']).toContain(
+      "img-src 'self'",
+    )
+    // The canvas and ERD pages still load: the policy only limits images.
+    await page.goto('/')
+    await expect(
+      page.getByRole('button', { name: /toggle e2e project tree/i }),
+    ).toBeVisible()
+  })
+
   test('Uploaded file has no execute permission: a script attaches and downloads as attachment', async ({
     page,
   }) => {

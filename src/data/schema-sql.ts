@@ -567,6 +567,7 @@ CREATE TABLE IF NOT EXISTS "Issue" (
 CREATE UNIQUE INDEX IF NOT EXISTS "Issue_boardId_number_key" ON "Issue"("boardId", "number");
 CREATE INDEX IF NOT EXISTS "Issue_boardId_stateId_idx" ON "Issue"("boardId", "stateId");
 CREATE INDEX IF NOT EXISTS "Issue_parentId_idx" ON "Issue"("parentId");
+CREATE INDEX IF NOT EXISTS "Issue_createdById_idx" ON "Issue"("createdById");
 
 CREATE TABLE IF NOT EXISTS "IssueLabelLink" (
     "issueId" TEXT NOT NULL,
@@ -603,4 +604,5 @@ CREATE TABLE IF NOT EXISTS "IssueAttachment" (
 CREATE UNIQUE INDEX IF NOT EXISTS "IssueAttachment_issueId_sha256_key" ON "IssueAttachment"("issueId", "sha256");
 CREATE INDEX IF NOT EXISTS "IssueAttachment_boardId_idx" ON "IssueAttachment"("boardId");
 CREATE INDEX IF NOT EXISTS "IssueAttachment_sha256_idx" ON "IssueAttachment"("sha256");
+CREATE INDEX IF NOT EXISTS "IssueAttachment_createdById_idx" ON "IssueAttachment"("createdById");
 `

@@ -85,6 +85,7 @@ function tanstackStartClientVirtualModules(): Plugin {
 const SOCKET_IO_DEV_PORT = 3010
 
 const APP_IMG_CSP = "img-src 'self' data: blob:"
+const ATTACHMENT_CSP = "sandbox; default-src 'none'"
 
 const config = defineConfig({
   define: {
@@ -118,6 +119,10 @@ const config = defineConfig({
       // so a remote image in a note cannot reach out to a third-party host.
       routeRules: {
         '/**': { headers: { 'Content-Security-Policy': APP_IMG_CSP } },
+        // An attachment download keeps its own, stricter policy (DOWNLOAD_SECURITY_HEADERS).
+        '/api/issue-attachments/**': {
+          headers: { 'Content-Security-Policy': ATTACHMENT_CSP },
+        },
       },
       // OAuth AS: serve /.well-known/* endpoints via Nitro before TanStack
       // Start handles requests. TanStack Router file scanner excludes dotfiles

@@ -115,17 +115,18 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
     () => visibleIssueIds(groups, view === 'board' ? new Set() : collapsed),
     [groups, collapsed, view],
   )
+  const visibleSet = useMemo(() => new Set(visibleIds), [visibleIds])
   const selected = useMemo(
     () =>
       pruneSelection(
         selectedRaw,
-        issues.filter((i) => visibleIds.includes(i.id)),
+        issues.filter((i) => visibleSet.has(i.id)),
       ),
-    [selectedRaw, issues, visibleIds],
+    [selectedRaw, issues, visibleSet],
   )
   // A collapse, filter or delete can take the cursor's row away.
   const focusedId =
-    focusedRaw !== null && visibleIds.includes(focusedRaw) ? focusedRaw : null
+    focusedRaw !== null && visibleSet.has(focusedRaw) ? focusedRaw : null
   const focusedIssue = useMemo(
     () => issues.find((i) => i.id === focusedId) ?? null,
     [issues, focusedId],
