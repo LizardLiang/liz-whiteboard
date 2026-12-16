@@ -39,6 +39,7 @@
 import { execFileSync } from 'node:child_process'
 import { expect, test } from '@playwright/test'
 import { BASE_URL, E2E_VIEWER_USER, IDS } from './fixtures'
+import { signIn } from './helpers'
 import type { Browser, Page } from '@playwright/test'
 
 const BOARD_URL = `/canvas/${IDS.canvasBoard}`
@@ -234,17 +235,7 @@ async function loginAsViewer(browser: Browser): Promise<Page> {
   })
   const page = await context.newPage()
 
-  await page.goto('/login')
-  await page.waitForLoadState('networkidle')
-  const email = page.getByRole('textbox', { name: 'Email' })
-  const password = page.getByRole('textbox', { name: 'Password' })
-  const signIn = page.getByRole('button', { name: 'Sign in' })
-  await email.click()
-  await email.pressSequentially(E2E_VIEWER_USER.email)
-  await password.click()
-  await password.pressSequentially(E2E_VIEWER_USER.password)
-  await expect(signIn).toBeEnabled({ timeout: 10_000 })
-  await signIn.click()
+  await signIn(page, E2E_VIEWER_USER)
 
   const deadline = Date.now() + 15_000
   while (Date.now() < deadline) {

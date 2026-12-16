@@ -30,6 +30,7 @@
 import { execFileSync } from 'node:child_process'
 import { expect, test } from '@playwright/test'
 import { BASE_URL, E2E_VIEWER_USER, IDS } from './fixtures'
+import { signIn } from './helpers'
 import type { Browser, Page } from '@playwright/test'
 
 const BOARD_URL = `/canvas/${IDS.canvasBoard}`
@@ -90,7 +91,10 @@ interface EngineState {
   /** Whose creation handles are showing, or null when none are. */
   creationHandleTargetId: string | null
   /** Canvas-relative screen rects — the ones the renderer actually drew. */
-  creationHandles: Record<'top' | 'right' | 'bottom' | 'left', ScreenRect> | null
+  creationHandles: Record<
+    'top' | 'right' | 'bottom' | 'left',
+    ScreenRect
+  > | null
 }
 
 async function engine(page: Page): Promise<EngineState> {
@@ -169,17 +173,7 @@ async function loginAsViewer(browser: Browser): Promise<Page> {
   })
   const page = await context.newPage()
 
-  await page.goto('/login')
-  await page.waitForLoadState('networkidle')
-  const email = page.getByRole('textbox', { name: 'Email' })
-  const password = page.getByRole('textbox', { name: 'Password' })
-  const signIn = page.getByRole('button', { name: 'Sign in' })
-  await email.click()
-  await email.pressSequentially(E2E_VIEWER_USER.email)
-  await password.click()
-  await password.pressSequentially(E2E_VIEWER_USER.password)
-  await expect(signIn).toBeEnabled({ timeout: 10_000 })
-  await signIn.click()
+  await signIn(page, E2E_VIEWER_USER)
 
   const deadline = Date.now() + 15_000
   while (Date.now() < deadline) {
@@ -212,7 +206,9 @@ async function drawEllipse(page: Page, at = SHAPE_RECT) {
   })
   await dragMouse(page, from, to)
   await expect
-    .poll(async () => ellipsesOf(await engine(page)).length, { timeout: 10_000 })
+    .poll(async () => ellipsesOf(await engine(page)).length, {
+      timeout: 10_000,
+    })
     .toBe(before + 1)
   await settle(page)
 }
@@ -251,7 +247,9 @@ test.describe('paste', () => {
     await chord(page, 'v')
 
     await expect
-      .poll(async () => ellipsesOf(await engine(page)).length, { timeout: 10_000 })
+      .poll(async () => ellipsesOf(await engine(page)).length, {
+        timeout: 10_000,
+      })
       .toBe(2)
 
     const after = ellipsesOf(await engine(page))
@@ -271,7 +269,9 @@ test.describe('paste', () => {
     await page.reload()
     await waitForBoard(page)
     await expect
-      .poll(async () => ellipsesOf(await engine(page)).length, { timeout: 10_000 })
+      .poll(async () => ellipsesOf(await engine(page)).length, {
+        timeout: 10_000,
+      })
       .toBe(2)
   })
 
@@ -301,7 +301,9 @@ test.describe('paste', () => {
     await chord(page, 'v')
 
     await expect
-      .poll(async () => ellipsesOf(await engine(page)).length, { timeout: 15_000 })
+      .poll(async () => ellipsesOf(await engine(page)).length, {
+        timeout: 15_000,
+      })
       .toBe(4)
 
     const xs = ellipsesOf(await engine(page))
@@ -315,7 +317,9 @@ test.describe('paste', () => {
     ])
   })
 
-  test('the copy lands IN FRONT of what it was copied from', async ({ page }) => {
+  test('the copy lands IN FRONT of what it was copied from', async ({
+    page,
+  }) => {
     // Otherwise the copy hides behind the original and paste reads as a no-op.
     await openBoard(page)
     await drawEllipse(page)
@@ -349,7 +353,9 @@ test.describe('duplicate', () => {
 
     await chord(page, 'd')
     await expect
-      .poll(async () => ellipsesOf(await engine(page)).length, { timeout: 10_000 })
+      .poll(async () => ellipsesOf(await engine(page)).length, {
+        timeout: 10_000,
+      })
       .toBe(2)
     const copy = ellipsesOf(await engine(page)).find(
       (element) => element.id !== original.id,
@@ -368,7 +374,9 @@ test.describe('duplicate', () => {
     await settle(page)
 
     await expect
-      .poll(async () => ellipsesOf(await engine(page)).length, { timeout: 10_000 })
+      .poll(async () => ellipsesOf(await engine(page)).length, {
+        timeout: 10_000,
+      })
       .toBe(2)
   })
 
@@ -383,7 +391,9 @@ test.describe('duplicate', () => {
     await chord(page, 'd')
 
     await expect
-      .poll(async () => ellipsesOf(await engine(page)).length, { timeout: 15_000 })
+      .poll(async () => ellipsesOf(await engine(page)).length, {
+        timeout: 15_000,
+      })
       .toBe(3)
     const xs = ellipsesOf(await engine(page))
       .map((element) => element.x)
@@ -429,13 +439,17 @@ test.describe('cut', () => {
 
     await chord(page, 'x')
     await expect
-      .poll(async () => ellipsesOf(await engine(page)).length, { timeout: 10_000 })
+      .poll(async () => ellipsesOf(await engine(page)).length, {
+        timeout: 10_000,
+      })
       .toBe(0)
 
     await focusBoard(page)
     await chord(page, 'v')
     await expect
-      .poll(async () => ellipsesOf(await engine(page)).length, { timeout: 10_000 })
+      .poll(async () => ellipsesOf(await engine(page)).length, {
+        timeout: 10_000,
+      })
       .toBe(1)
     expect(ellipsesOf(await engine(page))[0].x).toBe(original.x + CLONE_OFFSET)
   })
@@ -448,7 +462,9 @@ test.describe('cut', () => {
 
     await chord(page, 'x')
     await expect
-      .poll(async () => ellipsesOf(await engine(page)).length, { timeout: 10_000 })
+      .poll(async () => ellipsesOf(await engine(page)).length, {
+        timeout: 10_000,
+      })
       .toBe(0)
 
     await focusBoard(page)
@@ -459,7 +475,9 @@ test.describe('cut', () => {
       timeout: 5_000,
     })
     await expect
-      .poll(async () => ellipsesOf(await engine(page)).length, { timeout: 10_000 })
+      .poll(async () => ellipsesOf(await engine(page)).length, {
+        timeout: 10_000,
+      })
       .toBe(1)
   })
 })
@@ -475,13 +493,17 @@ test.describe('undo', () => {
     const to = await worldToPage(page, { x: 1180, y: 600 })
     await dragMouse(page, from, to)
     await expect
-      .poll(async () => (await engine(page)).selectedIds.length, { timeout: 10_000 })
+      .poll(async () => (await engine(page)).selectedIds.length, {
+        timeout: 10_000,
+      })
       .toBe(2)
 
     await chord(page, 'c')
     await chord(page, 'v')
     await expect
-      .poll(async () => ellipsesOf(await engine(page)).length, { timeout: 15_000 })
+      .poll(async () => ellipsesOf(await engine(page)).length, {
+        timeout: 15_000,
+      })
       .toBe(4)
 
     await focusBoard(page)
@@ -491,7 +513,9 @@ test.describe('undo', () => {
     })
     // Both copies go together — one gesture, one entry.
     await expect
-      .poll(async () => ellipsesOf(await engine(page)).length, { timeout: 10_000 })
+      .poll(async () => ellipsesOf(await engine(page)).length, {
+        timeout: 10_000,
+      })
       .toBe(2)
   })
 
@@ -500,7 +524,9 @@ test.describe('undo', () => {
     await drawEllipse(page)
     await chord(page, 'd')
     await expect
-      .poll(async () => ellipsesOf(await engine(page)).length, { timeout: 10_000 })
+      .poll(async () => ellipsesOf(await engine(page)).length, {
+        timeout: 10_000,
+      })
       .toBe(2)
 
     await focusBoard(page)
@@ -543,7 +569,9 @@ test.describe('connectors travel with what they join', () => {
     // right one's handles and the drag starts from the wrong shape.
     await focusBoard(page)
     await expect
-      .poll(async () => (await engine(page)).selectedIds.length, { timeout: 5_000 })
+      .poll(async () => (await engine(page)).selectedIds.length, {
+        timeout: 5_000,
+      })
       .toBe(0)
 
     // Hover it and wait for the engine to report ITS handles. Moved away
@@ -574,7 +602,9 @@ test.describe('connectors travel with what they join', () => {
     })
     await dragMouse(page, handle, onto)
     await expect
-      .poll(async () => connectorsOf(await engine(page)).length, { timeout: 10_000 })
+      .poll(async () => connectorsOf(await engine(page)).length, {
+        timeout: 10_000,
+      })
       .toBe(1)
     await settle(page)
     return { left, right }
@@ -596,13 +626,17 @@ test.describe('connectors travel with what they join', () => {
     })
     await dragMouse(page, from, to)
     await expect
-      .poll(async () => (await engine(page)).selectedIds.length, { timeout: 10_000 })
+      .poll(async () => (await engine(page)).selectedIds.length, {
+        timeout: 10_000,
+      })
       .toBeGreaterThanOrEqual(3)
 
     await chord(page, 'c')
     await chord(page, 'v')
     await expect
-      .poll(async () => connectorsOf(await engine(page)).length, { timeout: 15_000 })
+      .poll(async () => connectorsOf(await engine(page)).length, {
+        timeout: 15_000,
+      })
       .toBe(2)
 
     // THE ASSERTION THIS SUITE EXISTS FOR: after a reload — i.e. read back
@@ -653,13 +687,17 @@ test.describe('connectors travel with what they join', () => {
       y: left.y + left.height / 2,
     })
     await expect
-      .poll(async () => (await engine(page)).selectedIds.length, { timeout: 10_000 })
+      .poll(async () => (await engine(page)).selectedIds.length, {
+        timeout: 10_000,
+      })
       .toBe(1)
 
     await chord(page, 'c')
     await chord(page, 'v')
     await expect
-      .poll(async () => ellipsesOf(await engine(page)).length, { timeout: 10_000 })
+      .poll(async () => ellipsesOf(await engine(page)).length, {
+        timeout: 10_000,
+      })
       .toBe(3)
 
     // The shape came across; the connector did not.
@@ -688,14 +726,18 @@ test.describe('copying an element whose create is still in flight', () => {
     await settle(page)
 
     await expect
-      .poll(async () => ellipsesOf(await engine(page)).length, { timeout: 10_000 })
+      .poll(async () => ellipsesOf(await engine(page)).length, {
+        timeout: 10_000,
+      })
       .toBe(2)
 
     // Both survive a reload, so both are real rows with server ids.
     await page.reload()
     await waitForBoard(page)
     await expect
-      .poll(async () => ellipsesOf(await engine(page)).length, { timeout: 10_000 })
+      .poll(async () => ellipsesOf(await engine(page)).length, {
+        timeout: 10_000,
+      })
       .toBe(2)
   })
 })

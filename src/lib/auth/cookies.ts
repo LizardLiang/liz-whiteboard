@@ -60,9 +60,11 @@ function scanSessionCookies(cookieHeader: string | null): {
  *   http: only `session_token`, and only one of them (two means one was planted
  *     by a cookie-tossing sibling, so the request is unauthenticated).
  *   unknown (no Origin and no trusted forwarded proto, e.g. a page GET with no
- *     TRUST_PROXY): `__Host-` when present, else a single plain cookie. The
- *     response never sets a cookie from this read, and every POST carries an
- *     Origin, so a plain cookie reaches no write on an https site.
+ *     TRUST_PROXY): `__Host-` when present, else a single plain cookie. This
+ *     read sets no cookie, and every HTTP POST carries an Origin, so no POST is
+ *     authenticated by a plain cookie on an https site. A socket handshake that
+ *     sends no Origin (polling-first, no TRUST_PROXY) can still be read this
+ *     way; set TRUST_PROXY behind a proxy to close it.
  * Every reader of the session token goes through this function.
  *
  * @param cookieHeader - Value of the Cookie request header (or null)

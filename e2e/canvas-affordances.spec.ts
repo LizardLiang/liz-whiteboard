@@ -33,6 +33,7 @@
 import { execFileSync } from 'node:child_process'
 import { expect, test } from '@playwright/test'
 import { E2E_VIEWER_USER, IDS } from './fixtures'
+import { signIn } from './helpers'
 import type { Browser, BrowserContext, Locator, Page } from '@playwright/test'
 
 const STRESS_TABLE_COUNT = 12
@@ -172,19 +173,7 @@ async function loginAsViewer(browser: Browser): Promise<Page> {
   const context: BrowserContext = await browser.newContext()
   const page = await context.newPage()
 
-  await page.goto('/login')
-  await page.waitForLoadState('networkidle')
-
-  const email = page.getByRole('textbox', { name: 'Email' })
-  const password = page.getByRole('textbox', { name: 'Password' })
-  const signIn = page.getByRole('button', { name: 'Sign in' })
-
-  await email.click()
-  await email.pressSequentially(E2E_VIEWER_USER.email)
-  await password.click()
-  await password.pressSequentially(E2E_VIEWER_USER.password)
-  await expect(signIn).toBeEnabled({ timeout: 10_000 })
-  await signIn.click()
+  await signIn(page, E2E_VIEWER_USER)
 
   // Wait for the session cookie rather than any redirect (see
   // global-setup.ts's identical rationale: the app's post-login client
@@ -193,9 +182,7 @@ async function loginAsViewer(browser: Browser): Promise<Page> {
   let authenticated = false
   while (Date.now() < deadline) {
     const cookies = await context.cookies()
-    if (
-      cookies.some((c) => c.name === 'session_token' && c.value.length > 0)
-    ) {
+    if (cookies.some((c) => c.name === 'session_token' && c.value.length > 0)) {
       authenticated = true
       break
     }

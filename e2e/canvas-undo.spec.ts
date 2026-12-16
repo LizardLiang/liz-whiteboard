@@ -75,6 +75,7 @@
 import { execFileSync } from 'node:child_process'
 import { expect, test } from '@playwright/test'
 import { BASE_URL, E2E_VIEWER_USER, IDS, STORAGE_STATE } from './fixtures'
+import { signIn } from './helpers'
 import type { Browser, Page } from '@playwright/test'
 
 const BOARD_URL = `/canvas/${IDS.canvasBoard}`
@@ -289,17 +290,7 @@ async function loginAsViewer(browser: Browser): Promise<Page> {
   })
   const page = await context.newPage()
 
-  await page.goto('/login')
-  await page.waitForLoadState('networkidle')
-  const email = page.getByRole('textbox', { name: 'Email' })
-  const password = page.getByRole('textbox', { name: 'Password' })
-  const signIn = page.getByRole('button', { name: 'Sign in' })
-  await email.click()
-  await email.pressSequentially(E2E_VIEWER_USER.email)
-  await password.click()
-  await password.pressSequentially(E2E_VIEWER_USER.password)
-  await expect(signIn).toBeEnabled({ timeout: 10_000 })
-  await signIn.click()
+  await signIn(page, E2E_VIEWER_USER)
 
   const deadline = Date.now() + 15_000
   while (Date.now() < deadline) {
@@ -765,10 +756,9 @@ test.describe('contested undo across two clients', () => {
       // it again — this is what makes B's drag start from the rect's ACTUAL
       // current position rather than a stale local copy.
       await expect
-        .poll(
-          async () => byId(await engine(pageB), IDS.canvasRect)?.x ?? 0,
-          { timeout: 15_000 },
-        )
+        .poll(async () => byId(await engine(pageB), IDS.canvasRect)?.x ?? 0, {
+          timeout: 15_000,
+        })
         .toBeCloseTo(600, 0)
 
       // B moves the SAME rectangle again, advancing its revision past what
@@ -785,10 +775,9 @@ test.describe('contested undo across two clients', () => {
       // client-side (this hook's own revisionsRef), not merely as a
       // server-side race.
       await expect
-        .poll(
-          async () => byId(await engine(page), IDS.canvasRect)?.x ?? 0,
-          { timeout: 15_000 },
-        )
+        .poll(async () => byId(await engine(page), IDS.canvasRect)?.x ?? 0, {
+          timeout: 15_000,
+        })
         .toBeCloseTo(850, 0)
       await settle(page)
 

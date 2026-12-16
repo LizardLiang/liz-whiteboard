@@ -49,6 +49,7 @@
 import { execFileSync } from 'node:child_process'
 import { expect, test } from '@playwright/test'
 import { BASE_URL, E2E_VIEWER_USER, IDS, STORAGE_STATE } from './fixtures'
+import { signIn } from './helpers'
 import type { Browser, Page } from '@playwright/test'
 
 const BOARD_URL = `/canvas/${IDS.canvasBoard}`
@@ -232,17 +233,7 @@ async function loginAsViewer(browser: Browser): Promise<Page> {
   })
   const page = await context.newPage()
 
-  await page.goto('/login')
-  await page.waitForLoadState('networkidle')
-  const email = page.getByRole('textbox', { name: 'Email' })
-  const password = page.getByRole('textbox', { name: 'Password' })
-  const signIn = page.getByRole('button', { name: 'Sign in' })
-  await email.click()
-  await email.pressSequentially(E2E_VIEWER_USER.email)
-  await password.click()
-  await password.pressSequentially(E2E_VIEWER_USER.password)
-  await expect(signIn).toBeEnabled({ timeout: 10_000 })
-  await signIn.click()
+  await signIn(page, E2E_VIEWER_USER)
 
   // Wait for the session cookie rather than any redirect — global-setup.ts
   // records the same rationale: the post-login client redirect can bounce, so
@@ -667,9 +658,9 @@ test.describe('permissions', () => {
         viewerPage.locator('[role="toolbar"][aria-label="Canvas tools"]'),
       ).toHaveCount(0)
       for (const label of ['Select (V)', 'Rectangle (R)', 'Text (T)']) {
-        await expect(
-          viewerPage.locator(`[aria-label="${label}"]`),
-        ).toHaveCount(0)
+        await expect(viewerPage.locator(`[aria-label="${label}"]`)).toHaveCount(
+          0,
+        )
       }
 
       // The board still renders for them.
@@ -906,8 +897,9 @@ test.describe('public share links', () => {
       await visitor.waitForSelector('canvas')
 
       await page.getByRole('button', { name: 'Revoke' }).first().click()
-      await expect(page.getByRole('button', { name: 'Revoke' }).first())
-        .toBeDisabled({ timeout: 10_000 })
+      await expect(
+        page.getByRole('button', { name: 'Revoke' }).first(),
+      ).toBeDisabled({ timeout: 10_000 })
 
       // The already-issued URL must stop working — a revoke that only hid the
       // link from the list would leave every copy of it live.
