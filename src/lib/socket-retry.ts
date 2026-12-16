@@ -14,6 +14,13 @@
 // refused again and a session that ended answers UNAUTHORIZED (which the hook
 // handles by cancelling the retry).
 
+import {
+  CONNECTED_EVENT,
+  SERVER_ERROR_EVENT,
+  SERVER_ERROR_HANDSHAKE,
+  UNAUTHORIZED_HANDSHAKE,
+} from '@/lib/socket-protocol'
+
 export const SERVER_ERROR_BASE_DELAY_MS = 1_000
 export const SERVER_ERROR_MAX_DELAY_MS = 15_000
 /** Attempts after which the caller is told the outage is long. */
@@ -117,4 +124,79 @@ export function createServerErrorRetry(
     cancel,
     announced: () => announced,
   }
+}
+
+interface WiredSocket extends RetrySocket {
+  on: (event: string, handler: (...args: Array<any>) => void) => unknown
+}
+
+export interface ServerErrorWiringOptions {
+  /** The outage became long: show the disconnected state. */
+  onLongOutage: () => void
+  /** The server admitted the socket (its handlers exist). */
+  onAdmitted?: () => void
+  /** The server could not check the session, by handshake or by cutting the socket. */
+  onServerFault?: () => void
+  /** The server refused the socket on purpose (access removed): nothing to retry. */
+  onRefused?: () => void
+  /** The handshake said the session is gone. */
+  onUnauthorized?: () => void
+}
+
+export interface ServerErrorWiring {
+  retry: ServerErrorRetry
+  /** True from a server fault until the next transport connect. */
+  cutByServerError: () => boolean
+}
+
+/**
+ * The retry glue every socket hook needs, in one place: when the server could
+ * not check the session (handshake SERVER_ERROR, or a server_error event
+ * before it cuts the socket) the retry is scheduled; an admission resets it;
+ * a refusal or a gone session cancels it, so an armed retry from an earlier
+ * fault never reconnects a socket the server turned away. A transport close
+ * is socket.io's own to reconnect and leaves the retry alone.
+ */
+export function wireServerErrorRetry(
+  socket: WiredSocket,
+  options: ServerErrorWiringOptions,
+  random?: () => number,
+): ServerErrorWiring {
+  const retry = createServerErrorRetry(socket, options.onLongOutage, random)
+  let cut = false
+
+  socket.on('connect', () => {
+    cut = false
+  })
+  // Only an admitted socket proves the server works: a connect that is then
+  // cut with server_error keeps the backoff.
+  socket.on(CONNECTED_EVENT, () => {
+    retry.reset()
+    options.onAdmitted?.()
+  })
+  socket.on(SERVER_ERROR_EVENT, () => {
+    cut = true
+    options.onServerFault?.()
+  })
+  socket.on('disconnect', (reason: string) => {
+    if (reason !== 'io server disconnect') return
+    if (cut) {
+      retry.schedule()
+    } else {
+      retry.cancel()
+      options.onRefused?.()
+    }
+  })
+  socket.on('connect_error', (error: { message?: string }) => {
+    if (error.message === SERVER_ERROR_HANDSHAKE) {
+      cut = true
+      options.onServerFault?.()
+      retry.schedule()
+    } else if (error.message === UNAUTHORIZED_HANDSHAKE) {
+      retry.cancel()
+      options.onUnauthorized?.()
+    }
+  })
+
+  return { retry, cutByServerError: () => cut }
 }

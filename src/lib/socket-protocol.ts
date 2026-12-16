@@ -12,3 +12,5 @@ export const UNAUTHORIZED_HANDSHAKE = 'UNAUTHORIZED'
 export const SERVER_ERROR_EVENT = 'server_error'
 /** The event the server sends before it cuts a socket whose session ended. */
 export const SESSION_EXPIRED_EVENT = 'session_expired'
+/** The event the server sends once the socket is admitted and its handlers exist. */
+export const CONNECTED_EVENT = 'connected'

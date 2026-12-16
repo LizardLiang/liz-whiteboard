@@ -17,6 +17,14 @@ describe('.dockerignore', () => {
     expect(lines[0]).toBe('*')
   })
 
+  it('keeps what the build and the entrypoint read by path', () => {
+    // .gitignore: Tailwind skips git-ignored build output only when it exists.
+    // seed.ts: entrypoint.sh runs it for SEED_ON_START=true.
+    for (const path of ['!.gitignore', '!seed.ts', '!server.prod.ts']) {
+      expect(lines).toContain(path)
+    }
+  })
+
   it('never re-includes local state', () => {
     const included = lines
       .filter((l) => l.startsWith('!'))

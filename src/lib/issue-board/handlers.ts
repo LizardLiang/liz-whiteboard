@@ -10,6 +10,7 @@ import { authenticateSocketHandshake } from '@/lib/auth/socket-handshake'
 import { ISSUE_VIEWERS_ROOM } from '@/lib/issue-board/emit'
 import { issueBoardProjectIfRole } from '@/lib/auth/require-role'
 import { admitSocket, boardNamespaceRegex } from '@/lib/auth/socket-guard'
+import { CONNECTED_EVENT } from '@/lib/socket-protocol'
 
 export function setupIssueNamespace(ioServer: SocketIOServer): void {
   const issueNsp = ioServer.of(boardNamespaceRegex('issues'))
@@ -32,6 +33,6 @@ export function setupIssueNamespace(ioServer: SocketIOServer): void {
     if (!admitted) return
 
     await socket.join(ISSUE_VIEWERS_ROOM)
-    socket.emit('connected', { boardId })
+    socket.emit(CONNECTED_EVENT, { boardId })
   })
 }

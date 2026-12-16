@@ -1,10 +1,18 @@
 #!/bin/sh
-# Fails when a built app image carries local state: any SQLite database file,
-# a populated data/ or attachments directory, an .env file or a .git directory.
-# `COPY . .` once shipped the developer's data/app.db (password hashes, live
-# sessions) into the image, and Docker seeds an empty named volume from it.
+# Checks a built app image on two counts.
 #
-#   docker build -t liz-whiteboard:test . && sh scripts/check-image-clean.sh liz-whiteboard:test
+# 1. It carries no local state: any SQLite database file, a populated data/ or
+#    attachments directory, an .env file or a .git directory. `COPY . .` once
+#    shipped the developer's data/app.db (password hashes, live sessions) into
+#    the image, and Docker seeds an empty named volume from it.
+#
+# 2. It still works with the allow-list `.dockerignore`: it boots, every CSS and
+#    JS asset the server-rendered /login page links exists and is served with
+#    the right content type (a build that lost .gitignore once linked a
+#    stylesheet that was never emitted), and SEED_ON_START=true finds seed.ts.
+#
+#   bun run docker:build && bun run docker:check liz-whiteboard:test
+#   sh scripts/check-image-clean.sh <image>
 set -eu
 
 IMAGE="${1:?usage: check-image-clean.sh <image>}"
@@ -24,3 +32,62 @@ if [ -n "$FOUND" ]; then
   exit 1
 fi
 echo "PASS  $IMAGE carries no database, attachment, .env or .git"
+
+# Runs inside the container (bun is in the image, curl may not be), so no host
+# port is published and nothing on the host can collide with the check.
+PROBE='
+const base = "http://127.0.0.1:3000"
+let html = ""
+for (let i = 0; i < 90; i++) {
+  try {
+    const res = await fetch(base + "/login")
+    if (res.status === 200) { html = await res.text(); break }
+  } catch {}
+  await Bun.sleep(1000)
+}
+if (!html) { console.log("no 200 from /login within 90 s"); process.exit(1) }
+const assets = [...new Set([...html.matchAll(/(?:href|src)="(\/assets\/[^"?#]+\.(?:css|js))"/g)].map((m) => m[1]))]
+if (!assets.some((a) => a.endsWith(".css"))) { console.log("/login links no stylesheet"); process.exit(1) }
+let bad = 0
+for (const asset of assets) {
+  const res = await fetch(base + asset, { redirect: "manual" })
+  const type = res.headers.get("content-type") ?? ""
+  const want = asset.endsWith(".css") ? /text\/css/ : /javascript/
+  if (res.status !== 200 || !want.test(type)) { console.log(asset + " -> " + res.status + " " + type); bad++ }
+}
+if (bad) process.exit(1)
+console.log(assets.length + " assets")
+'
+
+CONTAINERS=""
+cleanup() {
+  [ -z "$CONTAINERS" ] || docker rm -f $CONTAINERS >/dev/null 2>&1 || true
+}
+trap cleanup EXIT INT TERM
+
+# boot <label> [docker run args...]: start the image detached, run the probe.
+boot_and_probe() {
+  label="$1"
+  shift
+  id="$(docker run -d "$@" "$IMAGE")"
+  CONTAINERS="$CONTAINERS $id"
+  if ! OUT="$(docker exec "$id" bun -e "$PROBE" 2>&1)"; then
+    echo "FAIL  $label: $OUT" >&2
+    docker logs "$id" 2>&1 | tail -n 20 >&2
+    exit 1
+  fi
+  if [ "$(docker inspect -f '{{.State.Running}}' "$id")" != "true" ]; then
+    echo "FAIL  $label: the container stopped" >&2
+    docker logs "$id" 2>&1 | tail -n 20 >&2
+    exit 1
+  fi
+  echo "PASS  $label ($OUT, every one answers 200 with the right content type)"
+}
+
+boot_and_probe "SSR assets of /login exist"
+boot_and_probe "SEED_ON_START=true boots (seed.ts is in the image)" \
+  -e SEED_ON_START=true
+if ! docker logs "${CONTAINERS##* }" 2>&1 | grep -q 'Created project'; then
+  echo 'FAIL  SEED_ON_START=true did not seed the database' >&2
+  exit 1
+fi

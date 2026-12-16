@@ -44,7 +44,7 @@ import {
   requireCanvasBoardRole,
 } from '@/lib/auth/require-role'
 import { admitSocket, boardNamespaceRegex } from '@/lib/auth/socket-guard'
-import { SESSION_EXPIRED_EVENT } from '@/lib/socket-protocol'
+import { CONNECTED_EVENT, SESSION_EXPIRED_EVENT } from '@/lib/socket-protocol'
 
 /**
  * Ack payload for canvas mutations. Structurally the same union
@@ -423,15 +423,16 @@ export function setupCanvasNamespace(ioServer: SocketIOServer): void {
     )
     if (!admitted) return
 
-    // No CollaborationSession row and no active-user list: that table
-    // foreign-keys Whiteboard, and presence is out of scope (plan E2). The
-    // event is still emitted so the client's connection state settles.
-    socket.emit('connected', { sessionId: null, activeUsers: [] })
-
     registerCanvasElementHandlers(
       socket as unknown as CanvasSocket,
       boardId,
       userId,
     )
+
+    // No CollaborationSession row and no active-user list: that table
+    // foreign-keys Whiteboard, and presence is out of scope (plan E2). The
+    // event is emitted last, once every handler exists, because the client
+    // flushes its queued writes on it; it also settles the connection state.
+    socket.emit(CONNECTED_EVENT, { sessionId: null, activeUsers: [] })
   })
 }

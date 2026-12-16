@@ -22,7 +22,9 @@ const GENERIC_AUTH_ERROR = 'Invalid email or password'
 export const registerUser = createServerFn({ method: 'POST' })
   .inputValidator((data: unknown) => registerInputSchema.parse(data))
   .handler(async ({ data }) => {
-    const { setResponseHeader } = await import('@tanstack/react-start/server')
+    const { getRequest, setResponseHeader } = await import(
+      '@tanstack/react-start/server'
+    )
     const { transaction, db, genId, nowMs, mapUser } = await import('@/db')
     const { hashPassword } = await import('@/lib/auth/password')
     const { createUserSession } = await import('@/lib/auth/session')
@@ -80,7 +82,10 @@ export const registerUser = createServerFn({ method: 'POST' })
     // Create session and set cookie
     const { token } = await createUserSession(user.id, false)
 
-    setResponseHeader('Set-Cookie', buildSetCookieHeader(token, false))
+    setResponseHeader(
+      'Set-Cookie',
+      buildSetCookieHeader(token, false, getRequest()),
+    )
 
     console.log(`[auth] User registered: ${user.id}`)
 
@@ -101,7 +106,9 @@ export const registerUser = createServerFn({ method: 'POST' })
 export const loginUser = createServerFn({ method: 'POST' })
   .inputValidator((data: unknown) => loginInputSchema.parse(data))
   .handler(async ({ data }) => {
-    const { setResponseHeader } = await import('@tanstack/react-start/server')
+    const { getRequest, setResponseHeader } = await import(
+      '@tanstack/react-start/server'
+    )
     const { createUserSession } = await import('@/lib/auth/session')
     const { buildSetCookieHeader } = await import('@/lib/auth/cookies')
     const { checkLockout, recordFailedLogin, clearLockout } = await import(
@@ -154,7 +161,7 @@ export const loginUser = createServerFn({ method: 'POST' })
 
     setResponseHeader(
       'Set-Cookie',
-      buildSetCookieHeader(token, data.rememberMe),
+      buildSetCookieHeader(token, data.rememberMe, getRequest()),
     )
 
     console.log(`[auth] User logged in: ${user.id}`)
@@ -178,7 +185,7 @@ export const logoutUser = createServerFn({ method: 'POST' }).handler(
     // Throws when the session row survives: no Set-Cookie then, the user is
     // still signed in and the Header says so.
     await endSessionFromCookie(getRequest().headers.get('cookie'))
-    setResponseHeader('Set-Cookie', buildClearCookieHeader())
+    setResponseHeader('Set-Cookie', buildClearCookieHeader(getRequest()))
     return { success: true, redirect: '/login' }
   },
 )

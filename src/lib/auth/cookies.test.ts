@@ -1,7 +1,7 @@
 // src/lib/auth/cookies.test.ts
 // Unit tests for cookie utilities (TC-P2-11 through TC-P2-13)
 
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import {
   buildClearCookieHeader,
   buildSetCookieHeader,
@@ -90,5 +90,64 @@ describe('buildClearCookieHeader', () => {
       const header = buildClearCookieHeader()
       expect(header).not.toContain('Secure')
     })
+  })
+})
+
+describe('Secure flag follows how the browser reached the app (P-8)', () => {
+  const saved = { ...process.env }
+  afterEach(() => {
+    process.env = { ...saved }
+  })
+  const req = (url: string, headers: Record<string, string> = {}) =>
+    new Request(url, { headers })
+
+  it('sets Secure when the public origin is https', () => {
+    process.env.APP_BASE_URL = 'https://board.example.com'
+    delete process.env.TRUST_PROXY
+    const request = req('http://app:3000/')
+    expect(buildSetCookieHeader('t', false, request)).toContain('; Secure')
+    expect(buildClearCookieHeader(request)).toContain('; Secure')
+  })
+
+  it('sets Secure when CLIENT_URL is https and APP_BASE_URL is unset', () => {
+    delete process.env.APP_BASE_URL
+    process.env.CLIENT_URL = 'https://board.example.com'
+    expect(buildSetCookieHeader('t', false)).toContain('; Secure')
+  })
+
+  it('sets Secure for a trusted proxy that says https', () => {
+    delete process.env.APP_BASE_URL
+    delete process.env.CLIENT_URL
+    process.env.TRUST_PROXY = '1'
+    const request = req('http://app:3000/', { 'x-forwarded-proto': 'https' })
+    expect(buildSetCookieHeader('t', false, request)).toContain('; Secure')
+  })
+
+  it('ignores x-forwarded-proto when no proxy is trusted', () => {
+    delete process.env.APP_BASE_URL
+    delete process.env.CLIENT_URL
+    delete process.env.TRUST_PROXY
+    const request = req('http://app:3000/', { 'x-forwarded-proto': 'https' })
+    expect(buildSetCookieHeader('t', false, request)).not.toContain('Secure')
+  })
+
+  it('reads the proxy-written (last) x-forwarded-proto entry', () => {
+    delete process.env.APP_BASE_URL
+    process.env.TRUST_PROXY = '1'
+    const spoofed = req('http://app:3000/', {
+      'x-forwarded-proto': 'https, http',
+    })
+    expect(buildSetCookieHeader('t', false, spoofed)).not.toContain('Secure')
+  })
+
+  it('keeps plain-http LAN and localhost working', () => {
+    delete process.env.APP_BASE_URL
+    delete process.env.CLIENT_URL
+    delete process.env.TRUST_PROXY
+    for (const url of ['http://localhost:4300/', 'http://192.168.1.20:4300/']) {
+      expect(buildSetCookieHeader('t', false, req(url))).not.toContain('Secure')
+    }
+    process.env.APP_BASE_URL = 'http://192.168.1.20:4300'
+    expect(buildSetCookieHeader('t', false)).not.toContain('Secure')
   })
 })

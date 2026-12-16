@@ -6,12 +6,12 @@ import { io } from 'socket.io-client'
 import type { Socket } from 'socket.io-client'
 import type { CursorPosition } from '@/data/schema'
 import {
-  SERVER_ERROR_EVENT,
+  CONNECTED_EVENT,
   SERVER_ERROR_HANDSHAKE,
   SESSION_EXPIRED_EVENT,
   UNAUTHORIZED_HANDSHAKE,
 } from '@/lib/socket-protocol'
-import { createServerErrorRetry } from '@/lib/socket-retry'
+import { wireServerErrorRetry } from '@/lib/socket-retry'
 
 /**
  * How long a write made before the socket finished connecting waits for that
@@ -29,6 +29,19 @@ import { createServerErrorRetry } from '@/lib/socket-retry'
  * on a dead connection is told promptly rather than watching a change hang.
  */
 const PENDING_EMIT_TIMEOUT_MS = 5_000
+
+/**
+ * The most writes held while the socket connects. A burst past this (a long drag
+ * made during the handshake) is refused with a visible error instead of being
+ * flushed to the server as one flood.
+ */
+const MAX_PENDING_EMITS = 100
+
+const NOT_CONNECTED_RESULT = {
+  ok: false,
+  code: 'DISCONNECTED',
+  message: 'Not connected. Your change was not saved.',
+} as const
 
 /**
  * Active collaborator data
@@ -126,6 +139,11 @@ export function useCollaboration(
   const onSessionExpiredRef = useRef(onSessionExpired)
   onSessionExpiredRef.current = onSessionExpired
 
+  // True from the transport connect until the server's connected: the socket
+  // is up but the server has not registered its handlers yet, so a packet sent
+  // now is dropped. Writes in this window wait in the queue too.
+  const awaitingAdmissionRef = useRef(false)
+
   /**
    * Edits made while the socket is still HANDSHAKING, waiting for the
    * connection that is already on its way.
@@ -141,15 +159,11 @@ export function useCollaboration(
    * Queued rather than dropped, and queued HERE rather than left to
    * socket.io's own send buffer. Its buffer also flushes after a long outage,
    * which is exactly the stale replay the fail-fast rule was written to
-   * prevent; this one is bounded by `PENDING_EMIT_TIMEOUT_MS` and only ever
-   * holds writes made while the socket has never yet connected or is actively
-   * reconnecting.
+   * prevent; this one is bounded by `PENDING_EMIT_TIMEOUT_MS` and
+   * `MAX_PENDING_EMITS` and only ever holds writes made while the socket has
+   * never yet connected, is actively reconnecting, or is connected but not yet
+   * admitted (`awaitingAdmissionRef`).
    */
-  // True from the transport connect until the server's connected: the socket
-  // is up but the server has not registered its handlers yet, so a packet sent
-  // now is dropped. Writes in this window wait in the queue too.
-  const awaitingAdmissionRef = useRef(false)
-
   const pendingEmitsRef = useRef<
     Array<{
       event: string
@@ -173,11 +187,7 @@ export function useCollaboration(
     pendingEmitsRef.current = []
     for (const entry of queued) {
       clearTimeout(entry.timer)
-      entry.ack?.({
-        ok: false,
-        code: 'DISCONNECTED',
-        message: 'Not connected. Your change was not saved.',
-      })
+      entry.ack?.(NOT_CONNECTED_RESULT)
     }
   }, [])
 
@@ -212,18 +222,6 @@ export function useCollaboration(
 
     socketRef.current = socket
 
-    // Set when the server cut this socket over its own fault, so the disconnect
-    // that follows reads as connecting (the amber banner), not a lost
-    // connection. Cleared by the next connect.
-    let serverErrorCut = false
-    // Reconnects after a server fault, with capped, jittered backoff, for as
-    // long as it takes. Once the outage is long (`announced`) the banner turns
-    // to disconnected and stays so between attempts, until a connect succeeds.
-    const serverErrorRetry = createServerErrorRetry(socket, () => {
-      console.error('Server still cannot verify the connection - retrying')
-      setConnectionState('disconnected')
-    })
-
     // The session ended: the banner turns to disconnected and the sign-in modal
     // shows.
     const expireSession = () => {
@@ -242,6 +240,25 @@ export function useCollaboration(
       }
     }
 
+    // Reconnects after a server fault, with capped, jittered backoff, for as
+    // long as it takes. A server fault reads as connecting (the amber banner)
+    // until the outage is long (`announced`); then the banner turns to
+    // disconnected and stays so between attempts, until a connect succeeds.
+    const { retry: serverErrorRetry, cutByServerError } = wireServerErrorRetry(
+      socket,
+      {
+        onLongOutage: () => {
+          console.error('Server still cannot verify the connection - retrying')
+          setConnectionState('disconnected')
+        },
+        onServerFault: () => {
+          console.warn('Server could not verify the connection - reconnecting')
+          if (!serverErrorRetry.announced()) setConnectionState('connecting')
+        },
+        onUnauthorized: expireSession,
+      },
+    )
+
     // Connection handlers
     socket.on('connect', () => {
       awaitingAdmissionRef.current = true
@@ -249,18 +266,13 @@ export function useCollaboration(
       setConnectionState('connected')
       // A denial from a connection before this one must not outlive it.
       setIsUnauthorized(false)
-      serverErrorCut = false
       reconnectionAttempts.current = 0
     })
 
     socket.on(
-      'connected',
+      CONNECTED_EVENT,
       (data: { sessionId: string; activeUsers: Array<ActiveUser> }) => {
         console.log('Collaboration session established:', data.sessionId)
-        // Admitted: only now is the server known to work. A connect that the
-        // server then cuts with server_error (its role lookup failed) must keep
-        // the backoff, so the retry does not restart at one second each time.
-        serverErrorRetry.reset()
         awaitingAdmissionRef.current = false
         setSessionId(data.sessionId)
         setActiveUsers(data.activeUsers)
@@ -285,38 +297,21 @@ export function useCollaboration(
       awaitingAdmissionRef.current = false
       console.log('Disconnected from whiteboard:', reason)
       setConnectionState(
-        serverErrorCut && !serverErrorRetry.announced()
+        cutByServerError() && !serverErrorRetry.announced()
           ? 'connecting'
           : 'disconnected',
       )
-      if (reason === 'io server disconnect') {
-        // The server cut this socket. With a server_error it is a fault that a
-        // fresh handshake may clear: retry. Without one the server refused the
-        // connection on purpose (access removed, setup refused): an armed retry
-        // from an earlier fault must not keep reconnecting on every focus.
-        // socket.io reconnects a transport close or ping timeout by itself, and
-        // those leave the retry alone.
-        if (serverErrorCut) serverErrorRetry.schedule()
-        else serverErrorRetry.cancel()
-      }
       setSessionId(null)
     })
 
     socket.on('connect_error', (error) => {
       console.error('Connection error:', error)
-      // The handshake says why it refused. SERVER_ERROR: the server could not
-      // check the session, so try again later (socket.io never retries a
-      // refused handshake itself). UNAUTHORIZED: the session is gone, so show
-      // the sign-in modal instead of waiting on a connection that cannot come.
-      if (error.message === SERVER_ERROR_HANDSHAKE) {
-        serverErrorCut = true
-        if (!serverErrorRetry.announced()) setConnectionState('connecting')
-        serverErrorRetry.schedule()
-        return
-      }
-      if (error.message === UNAUTHORIZED_HANDSHAKE) {
-        serverErrorRetry.cancel()
-        expireSession()
+      // SERVER_ERROR (retry) and UNAUTHORIZED (sign-in modal) are handled by
+      // wireServerErrorRetry; anything else counts toward giving up.
+      if (
+        error.message === SERVER_ERROR_HANDSHAKE ||
+        error.message === UNAUTHORIZED_HANDSHAKE
+      ) {
         return
       }
       reconnectionAttempts.current += 1
@@ -394,16 +389,6 @@ export function useCollaboration(
     // (or the handshake refused it, see connect_error above).
     socket.on(SESSION_EXPIRED_EVENT, expireSession)
 
-    // The server cut this socket because it could not check the session (a
-    // database fault), not because the session ended. socket.io reconnects a
-    // transport close by itself; `io server disconnect` (a DISCONNECT packet)
-    // it does not, so the disconnect handler above asks for that one.
-    socket.on(SERVER_ERROR_EVENT, () => {
-      console.warn('Server could not verify the connection - reconnecting')
-      serverErrorCut = true
-      if (!serverErrorRetry.announced()) setConnectionState('connecting')
-    })
-
     // Error handler
     socket.on(
       'error',
@@ -456,6 +441,7 @@ export function useCollaboration(
     return () => {
       clearInterval(heartbeatInterval)
       serverErrorRetry.cancel()
+      awaitingAdmissionRef.current = false
       console.log('Cleaning up collaboration connection')
       // Before the socket goes, so anything still waiting for a connection
       // that will now never arrive gets its ack and rolls back, rather than
@@ -489,6 +475,14 @@ export function useCollaboration(
       // refusing it — see `pendingEmitsRef` for why this is not socket.io's
       // send buffer.
       if (socketRef.current?.active || awaitingAdmissionRef.current) {
+        if (pendingEmitsRef.current.length >= MAX_PENDING_EMITS) {
+          console.warn(`Cannot emit ${event}: too many changes waiting`)
+          ack?.({
+            ...NOT_CONNECTED_RESULT,
+            message: 'Too many changes are waiting for the connection.',
+          })
+          return
+        }
         const entry = {
           event,
           data,
@@ -499,11 +493,7 @@ export function useCollaboration(
             if (index === -1) return
             queued.splice(index, 1)
             console.warn(`Cannot emit ${event}: socket never connected`)
-            ack?.({
-              ok: false,
-              code: 'DISCONNECTED',
-              message: 'Not connected. Your change was not saved.',
-            })
+            ack?.(NOT_CONNECTED_RESULT)
           }, PENDING_EMIT_TIMEOUT_MS),
         }
         pendingEmitsRef.current.push(entry)
@@ -519,11 +509,7 @@ export function useCollaboration(
       // caller (shapes, areas, comments, area:move) already branches on
       // `!res.ok` by rolling back and toasting, so a failure result is the
       // shape they are all written to handle.
-      ack?.({
-        ok: false,
-        code: 'DISCONNECTED',
-        message: 'Not connected. Your change was not saved.',
-      })
+      ack?.(NOT_CONNECTED_RESULT)
     },
     [],
   )

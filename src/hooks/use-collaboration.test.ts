@@ -701,4 +701,49 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
     })
     Object.assign(mockSocket, { active: undefined })
   })
+  it('refuses a write past the queue cap with a visible error (R7-13)', () => {
+    const { result } = renderHook(() =>
+      useCollaboration('wb-test', 'user-test', vi.fn()),
+    )
+    mockSocket.connected = false
+    Object.assign(mockSocket, { active: true })
+    const acks: Array<ReturnType<typeof vi.fn>> = []
+    act(() => {
+      for (let i = 0; i < 101; i++) {
+        const ack = vi.fn()
+        acks.push(ack)
+        result.current.emit('shape:update', { i }, ack)
+      }
+    })
+    expect(acks[99]).not.toHaveBeenCalled()
+    expect(acks[100]).toHaveBeenCalledWith(
+      expect.objectContaining({ ok: false, code: 'DISCONNECTED' }),
+    )
+
+    act(() => {
+      simulateSocketEvent('connected', { sessionId: 's', activeUsers: [] })
+    })
+    expect(mockSocket.emit).toHaveBeenCalledTimes(100)
+    Object.assign(mockSocket, { active: undefined })
+    mockSocket.connected = true
+  })
+
+  it('a teardown mid-handshake fails a later write at once, not after 5 s (R7-8)', () => {
+    const { result, unmount } = renderHook(() =>
+      useCollaboration('wb-test', 'user-test', vi.fn()),
+    )
+    act(() => {
+      simulateSocketEvent('connect')
+    })
+    unmount()
+    mockSocket.connected = false
+    Object.assign(mockSocket, { active: false })
+    const ack = vi.fn()
+    result.current.emit('shape:update', { shapeId: 's1' }, ack)
+    expect(ack).toHaveBeenCalledWith(
+      expect.objectContaining({ ok: false, code: 'DISCONNECTED' }),
+    )
+    Object.assign(mockSocket, { active: undefined })
+    mockSocket.connected = true
+  })
 })

@@ -6,6 +6,17 @@
 @import '@xyflow/react/dist/style.css';
 @import './styles/react-flow-theme.css';
 
+/* Tailwind scans every file under the project root that git does not ignore.
+   The Docker build context has no .gitignore, so without these lines the SSR
+   build would scan the client bundle in .output/ and emit a different
+   stylesheet than the one the browser is given. */
+@source not '../.output';
+@source not '../dist';
+@source not '../.vinxi';
+@source not '../.nitro';
+@source not '../.tanstack';
+@source not '../coverage';
+
 @custom-variant dark (&:is(.dark *));
 
 body {

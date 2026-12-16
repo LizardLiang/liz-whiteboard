@@ -54,15 +54,26 @@ describe('extractClientIp: a client keyed by an address inside the stack (R6-2)'
     expect(warn).not.toHaveBeenCalled()
   })
 
-  it('stays quiet when no subnet is configured or the value is not a subnet', () => {
+  it('stays quiet when no subnet is configured', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     delete process.env.STACK_SUBNET
     extractClientIp(via('10.89.0.1'))
-    process.env.STACK_SUBNET = 'garbage'
-    extractClientIp(via('10.89.0.1'))
-    process.env.STACK_SUBNET = '10.89.0.0/99'
-    extractClientIp(via('10.89.0.1'))
     expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('says once that an unusable STACK_SUBNET turns the check off (R7-6)', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    for (const bad of ['garbage', '10.89.0.0/99', '10.89.0.0', 'fd00::/64']) {
+      process.env.STACK_SUBNET = bad
+      resetSharedEdgeWarning()
+      extractClientIp(via('10.89.0.1'))
+      extractClientIp(via('10.89.0.2'))
+    }
+    expect(warn).toHaveBeenCalledTimes(4)
+    const text = String(warn.mock.calls[0][0])
+    expect(text).toContain('STACK_SUBNET')
+    expect(text).toContain('check is off')
+    expect(text).not.toContain('EDGE_TRUSTED_PROXY')
   })
 })
 

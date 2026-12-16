@@ -5,6 +5,7 @@ import {
   SERVER_ERROR_MAX_DELAY_MS,
   createServerErrorRetry,
   serverErrorDelayMs,
+  wireServerErrorRetry,
 } from './socket-retry'
 
 describe('serverErrorDelayMs', () => {
@@ -171,5 +172,81 @@ describe('createServerErrorRetry', () => {
       window.dispatchEvent(new Event('online'))
       expect(socket.connect).not.toHaveBeenCalled()
     })
+  })
+})
+
+describe('wireServerErrorRetry (the glue both socket hooks share)', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  function fakeSocket() {
+    const handlers = new Map<string, Array<(...args: Array<any>) => void>>()
+    const socket = {
+      connected: false,
+      connect: vi.fn(),
+      on: (event: string, handler: (...args: Array<any>) => void) => {
+        handlers.set(event, [...(handlers.get(event) ?? []), handler])
+      },
+    }
+    const fire = (event: string, ...args: Array<unknown>) =>
+      handlers.get(event)?.forEach((h) => h(...args))
+    return { socket, fire }
+  }
+
+  it('retries after a handshake SERVER_ERROR and resets on admission', () => {
+    const { socket, fire } = fakeSocket()
+    const onServerFault = vi.fn()
+    const onAdmitted = vi.fn()
+    const wiring = wireServerErrorRetry(
+      socket,
+      { onLongOutage: vi.fn(), onServerFault, onAdmitted },
+      () => 0,
+    )
+    fire('connect_error', new Error('SERVER_ERROR'))
+    expect(onServerFault).toHaveBeenCalledTimes(1)
+    expect(wiring.cutByServerError()).toBe(true)
+    vi.advanceTimersByTime(1000)
+    expect(socket.connect).toHaveBeenCalledTimes(1)
+
+    fire('connect')
+    expect(wiring.cutByServerError()).toBe(false)
+    fire('connected', {})
+    expect(onAdmitted).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries after server_error then a server disconnect, but not after a refusal', () => {
+    const { socket, fire } = fakeSocket()
+    const onRefused = vi.fn()
+    wireServerErrorRetry(socket, { onLongOutage: vi.fn(), onRefused }, () => 0)
+    fire('server_error')
+    fire('disconnect', 'io server disconnect')
+    vi.advanceTimersByTime(2000)
+    expect(socket.connect).toHaveBeenCalledTimes(1)
+
+    fire('connect')
+    fire('disconnect', 'io server disconnect')
+    expect(onRefused).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(60_000)
+    expect(socket.connect).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels the retry on UNAUTHORIZED and leaves it alone on a transport close', () => {
+    const { socket, fire } = fakeSocket()
+    const onUnauthorized = vi.fn()
+    wireServerErrorRetry(
+      socket,
+      { onLongOutage: vi.fn(), onUnauthorized },
+      () => 0,
+    )
+    fire('connect_error', new Error('SERVER_ERROR'))
+    fire('disconnect', 'transport close')
+    vi.advanceTimersByTime(1000)
+    expect(socket.connect).toHaveBeenCalledTimes(1)
+
+    fire('connect_error', new Error('SERVER_ERROR'))
+    fire('connect_error', new Error('UNAUTHORIZED'))
+    expect(onUnauthorized).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(60_000)
+    expect(socket.connect).toHaveBeenCalledTimes(1)
   })
 })

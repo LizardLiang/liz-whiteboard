@@ -88,7 +88,7 @@ The image bundles the web app, the OAuth Authorization Server, and the real-time
 
 ### Check that the image carries no local data
 
-`.dockerignore` is an allow-list: only the source the build needs enters the image. `bun run docker:check` (after `bun run docker:build`) fails when the image holds a SQLite file, a populated `/app/data`, an `.env` file or a `.git` directory.
+`.dockerignore` is an allow-list: only the source the build needs enters the image. `bun run docker:check <image>` (for example `liz-whiteboard:test` after `bun run docker:build`) fails when the image holds a SQLite file, a populated `/app/data`, an `.env` file or a `.git` directory, or when it does not boot with its server-rendered pages linking stylesheets and scripts that exist, or with `SEED_ON_START=true`.
 
 **If you deployed from an image built on a development machine before this check existed**, that image carried the developer's `data/` (users with password hashes, live sessions, attachments), and Docker seeds an empty named volume from the image on its first start. Check the volume, without changing it:
 

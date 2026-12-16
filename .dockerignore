@@ -9,6 +9,8 @@
 !vite.config.ts
 !server.prod.ts
 !entrypoint.sh
+!seed.ts
+!.gitignore
 !src
 !public
 

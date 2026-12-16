@@ -102,6 +102,7 @@ import { setupIssueNamespace } from '@/lib/issue-board/handlers'
 import { startAttachmentSweep } from '@/lib/issue-attachments/sweep'
 import { db } from '@/db'
 import {
+  CONNECTED_EVENT,
   SERVER_ERROR_EVENT,
   SESSION_EXPIRED_EVENT,
 } from '@/lib/socket-protocol'
@@ -328,18 +329,6 @@ function setupWhiteboardNamespace(ioServer: SocketIOServer): void {
       // Get active collaborators
       const activeUsers = await findActiveCollaborators(whiteboardId)
 
-      // Send connection acknowledgment with active users
-      socket.emit('connected', {
-        sessionId: session.id,
-        activeUsers: activeUsers
-          .filter((s) => s.socketId !== socket.id)
-          .map((s) => ({
-            userId: s.userId,
-            cursor: s.cursor as CursorPosition | null,
-            lastActivityAt: s.lastActivityAt.toISOString(),
-          })),
-      })
-
       // Notify other users of new connection
       socket.broadcast.emit('user:connected', {
         userId,
@@ -361,6 +350,20 @@ function setupWhiteboardNamespace(ioServer: SocketIOServer): void {
         } catch (error) {
           console.error('Failed to cleanup session on disconnect:', error)
         }
+      })
+
+      // Last: the client flushes the writes it queued on this event, so every
+      // handler must exist and everything that can throw must have run.
+      // Packets sent earlier have no listener and are dropped.
+      socket.emit(CONNECTED_EVENT, {
+        sessionId: session.id,
+        activeUsers: activeUsers
+          .filter((s) => s.socketId !== socket.id)
+          .map((s) => ({
+            userId: s.userId,
+            cursor: s.cursor as CursorPosition | null,
+            lastActivityAt: s.lastActivityAt.toISOString(),
+          })),
       })
     } catch (error) {
       console.error('Failed to setup collaboration session:', error)

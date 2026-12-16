@@ -23,6 +23,8 @@
 //
 // This is the only place a client IP is derived.
 
+import { ipv4ToInt } from '@/lib/oauth/ssrf-guard'
+
 /** Trusted proxy hop count from a TRUST_PROXY value; 0 means untrusted. */
 export function parseTrustedHops(value: string | undefined): number {
   const flag = (value ?? '').trim().toLowerCase()
@@ -32,41 +34,29 @@ export function parseTrustedHops(value: string | undefined): number {
 }
 
 let warnedSharedEdgeAddress = false
+let warnedUnusableSubnet = false
 
-/** Test seam: lets the one-time warning fire again. */
+/** Test seam: lets the one-time warnings fire again. */
 export function resetSharedEdgeWarning(): void {
   warnedSharedEdgeAddress = false
+  warnedUnusableSubnet = false
 }
 
-/** The address as a 32-bit number, or null when it is not a dotted IPv4. */
-function ipv4ToInt(address: string): number | null {
-  const match =
-    /^(?:::ffff:)?(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i.exec(
-      address.trim(),
-    )
-  if (!match) return null
-  const octets = match.slice(1).map(Number)
-  if (octets.some((octet) => octet > 255)) return null
-  return (
-    ((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>> 0
-  )
+/** The address as a 32-bit number; an IPv4-mapped IPv6 form counts as IPv4. */
+function clientIpv4(address: string): number | null {
+  return ipv4ToInt(address.trim().replace(/^::ffff:/i, ''))
 }
 
-function ipv4InSubnet(address: string, subnet: string): boolean {
+/** The subnet's first address and mask, or null when it is not `a.b.c.d/n`. */
+function parseSubnet(subnet: string): { start: number; mask: number } | null {
   const [base, bits, ...rest] = subnet.trim().split('/')
-  const prefix = Number(bits)
   const start = ipv4ToInt(base)
-  const ip = ipv4ToInt(address)
-  if (
-    rest.length > 0 ||
-    start === null ||
-    ip === null ||
-    !/^\d{1,2}$/.test(bits) ||
-    prefix > 32
-  )
-    return false
-  const mask = prefix === 0 ? 0 : (~0 << (32 - prefix)) >>> 0
-  return (ip & mask) === (start & mask)
+  if (rest.length > 0 || start === null || !/^\d{1,2}$/.test(bits)) {
+    return null
+  }
+  const prefix = Number(bits)
+  if (prefix > 32) return null
+  return { start, mask: prefix === 0 ? 0 : (~0 << (32 - prefix)) >>> 0 }
 }
 
 // STACK_SUBNET is the compose network the app and the proxy share. A real
@@ -75,9 +65,26 @@ function ipv4InSubnet(address: string, subnet: string): boolean {
 // and every client behind it shares one bucket. This holds for any edge
 // topology, so it is checked here instead of listing the topologies; say so once.
 function warnWhenKeyIsInsideStack(ip: string): void {
-  if (warnedSharedEdgeAddress) return
   const subnet = (process.env.STACK_SUBNET ?? '').trim()
-  if (!subnet || !ipv4InSubnet(ip, subnet)) return
+  if (!subnet) return
+  const range = parseSubnet(subnet)
+  if (!range) {
+    if (warnedUnusableSubnet) return
+    warnedUnusableSubnet = true
+    console.warn(
+      `[rate-limit] STACK_SUBNET "${subnet}" is not an IPv4 subnet such as ` +
+        '10.231.9.0/24, so the shared-edge-address check is off.',
+    )
+    return
+  }
+  if (warnedSharedEdgeAddress) return
+  const address = clientIpv4(ip)
+  if (
+    address === null ||
+    (address & range.mask) >>> 0 !== (range.start & range.mask) >>> 0
+  ) {
+    return
+  }
   warnedSharedEdgeAddress = true
   console.warn(
     `[rate-limit] a client is keyed by ${ip}, an address inside the stack ` +
@@ -88,6 +95,7 @@ function warnWhenKeyIsInsideStack(ip: string): void {
       '"Edge nginx"). Ignore this when you are testing from the host.',
   )
 }
+
 export function extractClientIp(request: Request): string {
   const hopCount = parseTrustedHops(process.env.TRUST_PROXY)
   if (hopCount === 0) return 'unknown'
