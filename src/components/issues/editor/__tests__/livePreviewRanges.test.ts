@@ -49,11 +49,11 @@ interface Analysis {
 
 function analyse(
   doc: string,
-  selection: ReadonlyArray<SelectionRange>,
+  selected: ReadonlyArray<SelectionRange>,
   visible?: ReadonlyArray<DocRange>,
 ): Analysis {
   const state = stateOf(doc)
-  const ranges = livePreviewRanges(state, selection, visible)
+  const ranges = livePreviewRanges(state, selected, visible)
   return {
     ranges,
     hidden: ranges
@@ -187,10 +187,10 @@ describe('livePreviewRanges', () => {
       expect(analyse(doc, parked(doc)).marked).toEqual(['cm-md-link:mail'])
     })
 
-    it('renders an app-media: link', () => {
+    it('does not render an app-media: link', () => {
       const doc = '[file](app-media://attachments/a.pdf)\n\ntail'
 
-      expect(analyse(doc, parked(doc)).marked).toEqual(['cm-md-link:file'])
+      expect(analyse(doc, parked(doc)).ranges).toEqual([])
     })
   })
 
@@ -271,7 +271,8 @@ describe('livePreviewRanges', () => {
 
   describe('images', () => {
     it('replaces the whole image with an image widget when the cursor is off its line', () => {
-      const doc = '![shot](app-media://attachments/a.png)\n\ntail'
+      const doc =
+        '![shot](/api/issue-attachments/00000000-0000-4000-8000-000000000001)\n\ntail'
 
       const out = analyse(doc, parked(doc))
 
@@ -282,40 +283,59 @@ describe('livePreviewRanges', () => {
           kind: 'widget',
           markClass: 'cm-md-image',
           widgetText: 'shot',
-          widgetSrc: 'app-media://attachments/a.png',
+          widgetSrc:
+            '/api/issue-attachments/00000000-0000-4000-8000-000000000001',
         },
       ])
     })
 
     it('reveals the raw source when the cursor is on the image line', () => {
-      const doc = '![shot](app-media://attachments/a.png)\n\ntail'
+      const doc =
+        '![shot](/api/issue-attachments/00000000-0000-4000-8000-000000000001)\n\ntail'
 
       expect(analyse(doc, cursor(3)).ranges).toEqual([])
     })
 
-    it('renders an https image', () => {
-      const doc = '![shot](https://example.com/a.png)\n\ntail'
+    it('renders an attachment image', () => {
+      const doc =
+        '![shot](/api/issue-attachments/00000000-0000-4000-8000-000000000001)\n\ntail'
 
       expect(analyse(doc, parked(doc)).images).toEqual([
-        'https://example.com/a.png|shot',
+        '/api/issue-attachments/00000000-0000-4000-8000-000000000001|shot',
       ])
     })
 
+    it('shows a remote image as a plain link and builds no image', () => {
+      const doc = '![shot](https://tracker.example/p.png)\n\ntail'
+      const out = analyse(doc, parked(doc))
+
+      expect(out.images).toEqual([])
+      expect(out.hidden).toEqual(['![', '](https://tracker.example/p.png)'])
+      expect(out.marked).toEqual(['cm-md-link:shot'])
+    })
+
+    it('builds no image for a backslash protocol-relative destination', () => {
+      const doc = '![x](\\\\evil.example/p.png)\n\ntail'
+
+      expect(analyse(doc, parked(doc)).ranges).toEqual([])
+    })
+
     it('renders an image with no alt text', () => {
-      const doc = '![](app-media://attachments/a.png)\n\ntail'
+      const doc =
+        '![](/api/issue-attachments/00000000-0000-4000-8000-000000000001)\n\ntail'
 
       expect(analyse(doc, parked(doc)).images).toEqual([
-        'app-media://attachments/a.png|',
+        '/api/issue-attachments/00000000-0000-4000-8000-000000000001|',
       ])
     })
 
     it('renders every image on a line', () => {
       const doc =
-        '![a](https://x.com/1.png) and ![b](https://x.com/2.png)\n\ntail'
+        '![a](/api/issue-attachments/00000000-0000-4000-8000-000000000001) and ![b](/api/issue-attachments/00000000-0000-4000-8000-000000000002)\n\ntail'
 
       expect(analyse(doc, parked(doc)).images).toEqual([
-        'https://x.com/1.png|a',
-        'https://x.com/2.png|b',
+        '/api/issue-attachments/00000000-0000-4000-8000-000000000001|a',
+        '/api/issue-attachments/00000000-0000-4000-8000-000000000002|b',
       ])
     })
 
@@ -349,49 +369,58 @@ describe('livePreviewRanges', () => {
     })
 
     it('keeps the title out of the source', () => {
-      const doc = '![shot](https://x.com/a.png "a title")\n\ntail'
+      const doc =
+        '![shot](/api/issue-attachments/00000000-0000-4000-8000-000000000001 "a title")\n\ntail'
 
       expect(analyse(doc, parked(doc)).images).toEqual([
-        'https://x.com/a.png|shot',
+        '/api/issue-attachments/00000000-0000-4000-8000-000000000001|shot',
       ])
     })
 
     it('strips the angle brackets of a bracketed destination', () => {
       // lezer keeps `<>` inside the URL node, and they are not part of the address.
-      const doc = '![shot](<https://x.com/a b.png>)\n\ntail'
+      const doc =
+        '![shot](</api/issue-attachments/00000000-0000-4000-8000-000000000001>)\n\ntail'
 
       expect(analyse(doc, parked(doc)).images).toEqual([
-        'https://x.com/a b.png|shot',
+        '/api/issue-attachments/00000000-0000-4000-8000-000000000001|shot',
       ])
     })
 
     it('does not decorate markdown inside the alt text', () => {
       // Descending into the image would hide the emphasis marks of text that is about to be
       // replaced wholesale, and would hand the image's own `](url)` tail to the link handler.
-      const doc = '![a **b**](https://x.com/a.png)\n\ntail'
+      const doc =
+        '![a **b**](/api/issue-attachments/00000000-0000-4000-8000-000000000001)\n\ntail'
       const out = analyse(doc, parked(doc))
 
       expect(out.hidden).toEqual([])
       expect(out.marked).toEqual([])
-      expect(out.images).toEqual(['https://x.com/a.png|a **b**'])
+      expect(out.images).toEqual([
+        '/api/issue-attachments/00000000-0000-4000-8000-000000000001|a **b**',
+      ])
     })
 
     it('leaves an image whose destination is on the next line as raw source', () => {
       // `![alt](\nurl)` is legal CommonMark. A replace decoration may not span a line break,
       // and CodeMirror throws rather than dropping it, so this must produce nothing at all.
-      const doc = '![shot](\nhttps://x.com/a.png)\n\ntail'
+      const doc =
+        '![shot](\n/api/issue-attachments/00000000-0000-4000-8000-000000000001)\n\ntail'
 
       expect(analyse(doc, parked(doc)).ranges).toEqual([])
     })
 
     it('renders an image inside a list item next to its bullet', () => {
-      const doc = '- ![shot](https://x.com/a.png)\n\ntail'
+      const doc =
+        '- ![shot](/api/issue-attachments/00000000-0000-4000-8000-000000000001)\n\ntail'
       const out = analyse(doc, parked(doc))
 
-      expect(out.images).toEqual(['https://x.com/a.png|shot'])
+      expect(out.images).toEqual([
+        '/api/issue-attachments/00000000-0000-4000-8000-000000000001|shot',
+      ])
       expect(out.widgets).toEqual([
         'cm-md-bullet:•@-',
-        'cm-md-image:shot@![shot](https://x.com/a.png)',
+        'cm-md-image:shot@![shot](/api/issue-attachments/00000000-0000-4000-8000-000000000001)',
       ])
     })
   })

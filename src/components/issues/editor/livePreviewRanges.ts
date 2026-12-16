@@ -9,7 +9,7 @@
 // descriptors below into CodeMirror decorations and nothing more.
 
 import { syntaxTree } from '@codemirror/language'
-import { isAllowedUrl } from './urlSchemes.ts'
+import { isAllowedUrl, isAttachmentImageUrl } from './urlSchemes.ts'
 import type { EditorState, SelectionRange } from '@codemirror/state'
 import type { SyntaxNode, SyntaxNodeRef } from '@lezer/common'
 
@@ -305,7 +305,11 @@ function link(ctx: WalkContext, node: SyntaxNode): void {
   const url = childrenNamed(node, 'URL')[0]
   if (url === undefined) return
   if (!isAllowedUrl(ctx.state.doc.sliceString(url.from, url.to))) return
+  linkMarks(ctx, node)
+}
 
+/** Hides the `[`/`![` and the `](url)` tail around the label, which becomes link text. */
+function linkMarks(ctx: WalkContext, node: SyntaxNode): void {
   const marks = childrenNamed(node, 'LinkMark')
   const open = marks[0]
   const close = marks[1]
@@ -384,6 +388,12 @@ function image(ctx: WalkContext, node: SyntaxNode): void {
 
   const destination = destinationOf(ctx.state, url)
   if (!isAllowedUrl(destination)) return
+  // A remote image would be fetched by every viewer's browser, so only this app's own
+  // attachments become an <img>. Any other allowed destination shows as a plain link.
+  if (!isAttachmentImageUrl(destination)) {
+    linkMarks(ctx, node)
+    return
+  }
 
   // Everything between `![` and `]`. Taken as raw source rather than from the child nodes,
   // because `![a **b**](url)` has an alt of `a **b**` and an `<img alt>` is plain text.

@@ -14,7 +14,7 @@ import {
   ImageWidget,
 } from '../ImageWidget.ts'
 
-const SRC = 'app-media://attachments/0123456789abcdef.png'
+const SRC = '/api/issue-attachments/00000000-0000-4000-8000-000000000001'
 
 function imageIn(dom: HTMLElement): HTMLImageElement | null {
   return dom.querySelector('img')

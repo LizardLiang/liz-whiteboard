@@ -5,8 +5,7 @@
 // This is the one widget in live preview that edits the document. Every other widget only
 // reflects state that already exists in the text; clicking this one writes back to it.
 
-import { WidgetType } from '@codemirror/view'
-import type { EditorView } from '@codemirror/view'
+import { EditorView, WidgetType } from '@codemirror/view'
 
 export const TASK_CHECKBOX_CLASS = 'cm-md-task'
 
@@ -81,6 +80,9 @@ function wireToggle(input: HTMLInputElement, view: EditorView): void {
   })
 
   input.addEventListener('click', () => {
+    // A read-only editor (a VIEWER) must not change the document: the edit would autosave
+    // and the server would refuse it.
+    if (!view.state.facet(EditorView.editable)) return
     const pos = view.posAtDOM(input)
     if (
       !Number.isInteger(pos) ||

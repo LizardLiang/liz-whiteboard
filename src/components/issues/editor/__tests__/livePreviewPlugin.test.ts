@@ -47,9 +47,9 @@ const KITCHEN_SINK = [
   '| - | - |',
   '| 1 | 2 |',
   '',
-  '![alt](app-media://attachments/a.png)',
+  '![alt](/api/issue-attachments/00000000-0000-4000-8000-000000000001)',
   '',
-  '[![alt](app-media://attachments/b.png)](https://example.com)',
+  '[![alt](/api/issue-attachments/00000000-0000-4000-8000-000000000003)](https://example.com)',
   '',
   '[unsafe](javascript:alert(1))',
   '',
@@ -138,14 +138,19 @@ function widgetsOf(state: EditorState): Array<unknown> {
 
 describe('image decorations', () => {
   it('builds an image widget for an allowed destination', () => {
-    const state = stateOf('![shot](app-media://attachments/a.png)\n\ntail')
+    const state = stateOf(
+      '![shot](/api/issue-attachments/00000000-0000-4000-8000-000000000001)\n\ntail',
+    )
 
     const images = widgetsOf(state).filter(
       (widget) => widget instanceof ImageWidget,
     )
 
     expect(images).toEqual([
-      new ImageWidget('app-media://attachments/a.png', 'shot'),
+      new ImageWidget(
+        '/api/issue-attachments/00000000-0000-4000-8000-000000000001',
+        'shot',
+      ),
     ])
   })
 
@@ -156,7 +161,9 @@ describe('image decorations', () => {
   })
 
   it('puts the image widget in the atomic set so an arrow key steps over it', () => {
-    const state = stateOf('![shot](app-media://attachments/a.png)\n\ntail')
+    const state = stateOf(
+      '![shot](/api/issue-attachments/00000000-0000-4000-8000-000000000001)\n\ntail',
+    )
 
     const built = previewDecorations(state, [
       EditorSelection.cursor(state.doc.length),
@@ -169,7 +176,7 @@ describe('image decorations', () => {
     // The nesting hazard this file exists for: the link's `mark` and the image's `replace`
     // cover the same range, and an out-of-order set throws inside `Decoration.set`.
     const state = stateOf(
-      '[![shot](app-media://attachments/a.png)](https://example.com)\n\ntail',
+      '[![shot](/api/issue-attachments/00000000-0000-4000-8000-000000000001)](https://example.com)\n\ntail',
     )
 
     expect(() =>

@@ -3,7 +3,9 @@
 // The click-to-toggle path needs a real `EditorView` to dispatch into, so that half is covered
 // in `MarkdownEditor.test.tsx` instead, where a whole editor is already standing up.
 
-import { describe, expect, it } from 'vitest'
+import { EditorState } from '@codemirror/state'
+import { EditorView } from '@codemirror/view'
+import { describe, expect, it, vi } from 'vitest'
 import {
   TASK_CHECKBOX_CLASS,
   TaskCheckboxWidget,
@@ -53,5 +55,32 @@ describe('TaskCheckboxWidget.ignoreEvent', () => {
     // False would leave the click racing CodeMirror's own cursor-placement handling, which
     // would land the cursor on the item's line and reveal its raw source mid-click.
     expect(new TaskCheckboxWidget(true).ignoreEvent()).toBe(true)
+  })
+})
+
+describe('TaskCheckboxWidget click', () => {
+  function clickIn(editable: boolean): { dispatch: ReturnType<typeof vi.fn> } {
+    const dispatch = vi.fn()
+    const view = {
+      state: EditorState.create({
+        doc: '- [ ] todo',
+        extensions: [EditorView.editable.of(editable)],
+      }),
+      posAtDOM: () => 2,
+      dispatch,
+    } as unknown as EditorView
+    const input = new TaskCheckboxWidget(false).toDOM(view) as HTMLInputElement
+    input.click()
+    return { dispatch }
+  }
+
+  it('toggles the marker in an editable editor', () => {
+    expect(clickIn(true).dispatch).toHaveBeenCalledWith({
+      changes: { from: 2, to: 5, insert: '[x]' },
+    })
+  })
+
+  it('leaves the document alone in a read-only editor', () => {
+    expect(clickIn(false).dispatch).not.toHaveBeenCalled()
   })
 })

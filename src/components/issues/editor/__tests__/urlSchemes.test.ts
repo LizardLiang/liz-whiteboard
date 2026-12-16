@@ -3,7 +3,7 @@
 // through `livePreviewRanges`.
 
 import { describe, expect, it } from 'vitest'
-import { isAllowedUrl } from '../urlSchemes.ts'
+import { isAllowedUrl, isAttachmentImageUrl } from '../urlSchemes.ts'
 
 describe('isAllowedUrl', () => {
   it.each([
@@ -11,7 +11,6 @@ describe('isAllowedUrl', () => {
     'https://example.com/a?b=c#d',
     'HTTPS://EXAMPLE.COM',
     'mailto:someone@example.com',
-    'app-media://attachments/0123456789abcdef.png',
   ])('allows %s', (url) => {
     expect(isAllowedUrl(url)).toBe(true)
   })
@@ -24,6 +23,7 @@ describe('isAllowedUrl', () => {
     'file:///C:/Windows/System32/drivers/etc/hosts',
     'blob:https://example.com/uuid',
     'C:/Users/someone/secret.txt',
+    'app-media://attachments/0123456789abcdef.png',
   ])('rejects %s', (url) => {
     expect(isAllowedUrl(url)).toBe(false)
   })
@@ -46,6 +46,17 @@ describe('isAllowedUrl', () => {
     expect(isAllowedUrl('//example.com/a.png')).toBe(false)
   })
 
+  it.each([
+    '\\\\evil.example/p.png',
+    '/\\evil.example/p.png',
+    '\\/evil.example/p.png',
+  ])(
+    'rejects the backslash form of a protocol-relative reference: %s',
+    (url) => {
+      expect(isAllowedUrl(url)).toBe(false)
+    },
+  )
+
   it('rejects an empty destination', () => {
     expect(isAllowedUrl('')).toBe(false)
     expect(isAllowedUrl('   ')).toBe(false)
@@ -54,5 +65,32 @@ describe('isAllowedUrl', () => {
   it('reads the scheme inside CommonMark angle brackets', () => {
     expect(isAllowedUrl('<https://example.com/a b>')).toBe(true)
     expect(isAllowedUrl('<javascript:alert(1)>')).toBe(false)
+  })
+})
+
+describe('isAttachmentImageUrl', () => {
+  const ID = '00000000-0000-4000-8000-000000000001'
+
+  it('allows only the app attachment route', () => {
+    expect(isAttachmentImageUrl('/api/issue-attachments/' + ID)).toBe(true)
+    expect(isAttachmentImageUrl('</api/issue-attachments/' + ID + '>')).toBe(
+      true,
+    )
+  })
+
+  it.each([
+    'https://tracker.example/p.png',
+    'http://localhost/api/issue-attachments/00000000-0000-4000-8000-000000000001',
+    '//evil.example/p.png',
+    '\\\\evil.example/p.png',
+    '/\\evil.example/p.png',
+    '/api/issue-attachments/not-a-uuid',
+    '/api/issue-attachments/00000000-0000-4000-8000-000000000001/../x',
+    '/api/issue-attachments/00000000-0000-4000-8000-000000000001?x=1',
+    'images/a.png',
+    'app-media://attachments/a.png',
+    'data:image/png;base64,AAAA',
+  ])('refuses %s', (url) => {
+    expect(isAttachmentImageUrl(url)).toBe(false)
   })
 })

@@ -84,6 +84,8 @@ function tanstackStartClientVirtualModules(): Plugin {
 
 const SOCKET_IO_DEV_PORT = 3010
 
+const APP_IMG_CSP = "img-src 'self' data: blob:"
+
 const config = defineConfig({
   define: {
     __APP_VERSION__: JSON.stringify(version),
@@ -112,6 +114,11 @@ const config = defineConfig({
     }),
     nitro({
       preset: 'node_middleware',
+      // Images may only come from this site (or data:/blob: URLs the canvas and ERD pages make),
+      // so a remote image in a note cannot reach out to a third-party host.
+      routeRules: {
+        '/**': { headers: { 'Content-Security-Policy': APP_IMG_CSP } },
+      },
       // OAuth AS: serve /.well-known/* endpoints via Nitro before TanStack
       // Start handles requests. TanStack Router file scanner excludes dotfiles
       // so these paths cannot be TanStack Router routes.
