@@ -15,8 +15,7 @@ type EnvValues = Record<string, string | undefined>
  * dotenv-cli expands them. A file that cannot be read (a directory made by a
  * Docker bind mount of a missing file, a permission error) is skipped with a
  * warning: it must not stop `vite build` or `vite dev`. The warning starts
- * with `[tag]` (the caller's name). A `${...}` inside a shell value is not
- * expanded again, so a nested reference there is kept as written.
+ * with `[tag]` (the caller's name). A `${...}` in a shell value is expanded too, as dotenv-cli does.
  */
 export function readDevEnv(
   file: string,

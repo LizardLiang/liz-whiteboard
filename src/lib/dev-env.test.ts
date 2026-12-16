@@ -42,6 +42,16 @@ describe('readDevEnv', () => {
     expect(socketIoDevPort(readDevEnv(file, { FROM_SHELL: '4100' }))).toBe(4100)
   })
 
+  it('expands a ${...} in a shell value too', () => {
+    const file = join(tempDir(), '.env.local')
+    writeFileSync(file, '')
+    const env = readDevEnv(file, {
+      OTHER: '4000',
+      SOCKET_IO_DEV_PORT: '${OTHER}',
+    })
+    expect(socketIoDevPort(env)).toBe(4000)
+  })
+
   it('stays silent when the file does not exist', () => {
     const warn = vi.fn()
     const env = readDevEnv(join(tempDir(), 'missing'), { X: '1' }, { warn })
