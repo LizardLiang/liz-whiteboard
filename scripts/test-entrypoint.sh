@@ -278,6 +278,91 @@ mkdir -p /srv/real/att
 run_ep root DATABASE_URL=file:/app/data/app.db ISSUE_ATTACHMENTS_DIR=/srv/real/att
 verdict "P-4: a root-owned directory under a root-owned plain directory still refuses" refuse "$RC" "$OUT"
 rm -rf /srv/real
+
+# --- R5-1: a top-level directory is not a mount point, and "/" is not a volume --
+# Top-level directories sit directly under "/" (itself a mount point in a
+# container) and must never be handed to bun, nor anything inside them.
+for top in /opt /srv /mnt /media; do
+  reset
+  mkdir -p "$top/vendor/bin"
+  echo tool >"$top/vendor/bin/tool"
+  run_ep root DATABASE_URL=file:/app/data/app.db ISSUE_ATTACHMENTS_DIR="$top"
+  verdict "R5-1: ISSUE_ATTACHMENTS_DIR=$top refuses" refuse "$RC" "$OUT"
+  [ "$(owner "$top")" = "root" ] && [ "$(owner "$top/vendor/bin/tool")" = "root" ] && pass "R5-1: nothing under $top was chowned" || fail "R5-1: $top or its content was chowned"
+  run_ep root DATABASE_URL="file:$top/app.db"
+  verdict "R5-1: DATABASE_URL=file:$top/app.db refuses" refuse "$RC" "$OUT"
+  [ "$(owner "$top")" = "root" ] && [ "$(owner "$top/vendor/bin/tool")" = "root" ] && pass "R5-1: nothing under $top was chowned (database)" || fail "R5-1: $top chowned through DATABASE_URL"
+  rm -rf "$top/vendor"
+done
+reset
+mkdir -p /opt/vendor/bin
+echo tool >/opt/vendor/bin/tool
+run_ep root REQUIRE_NOEXEC_ATTACHMENTS=1 DATABASE_URL=file:/opt/app.db
+verdict "R5-1: gate on, DATABASE_URL=file:/opt/app.db refuses" refuse "$RC" "$OUT"
+[ "$(owner /opt/vendor/bin/tool)" = "root" ] && [ "$(owner /opt)" = "root" ] && pass "R5-1: gate on, /opt untouched" || fail "R5-1: gate on, /opt chowned"
+rm -rf /opt/vendor
+# the noexec gate runs before any chown: an exec volume that the gate refuses stays root-owned
+reset
+mkdir -p /mnt/att
+mount -t tmpfs -o exec tmpfs /mnt/att
+run_ep root REQUIRE_NOEXEC_ATTACHMENTS=1 ISSUE_ATTACHMENTS_DIR=/mnt/att DATABASE_URL=file:/app/data/app.db
+verdict "R5-1: an exec volume under the gate refuses" refuse "$RC" "$OUT"
+[ "$(owner /mnt/att)" = "root" ] && [ ! -e /app/data ] && pass "R5-1: the gate refused before any chown or mkdir" || fail "R5-1: chown or mkdir ran before the gate"
+umount /mnt/att
+# an existing sub-directory of a mounted volume that the operator did not name is not handed over
+reset
+mkdir -p /srv/vol
+mount -t tmpfs -o mode=755 tmpfs /srv/vol
+mkdir -p /srv/vol/sub/att
+run_ep root DATABASE_URL=file:/app/data/app.db ISSUE_ATTACHMENTS_DIR=/srv/vol/sub/att
+verdict "R5-1: a root-owned directory inside a volume (not the data volume) refuses" refuse "$RC" "$OUT"
+[ "$(owner /srv/vol/sub/att)" = "root" ] && pass "R5-1: /srv/vol/sub/att stays root-owned" || fail "R5-1: sub-directory chowned"
+run_ep root DATABASE_URL=file:/srv/vol/data/app.db ISSUE_ATTACHMENTS_DIR=/srv/vol/sub/att
+verdict "R5-1: a root-owned directory under a volume root refuses even with the data dir inside it" refuse "$RC" "$OUT"
+umount /srv/vol
+# an old root-owned data volume (from the pre-branch image): db, wal and attachments are handed over
+reset
+mkdir -p /srv/vol
+mount -t tmpfs -o mode=755 tmpfs /srv/vol
+mkdir -p /srv/vol/attachments/p1
+echo blob >/srv/vol/attachments/p1/f
+echo db >/srv/vol/app.db
+echo wal >/srv/vol/app.db-wal
+run_ep root DATABASE_URL=file:/srv/vol/app.db
+verdict "R5-1: old root-owned volume boots" boot "$RC" "$OUT"
+[ "$(owner /srv/vol)" = "bun" ] && [ "$(owner /srv/vol/app.db)" = "bun" ] && [ "$(owner /srv/vol/app.db-wal)" = "bun" ] && [ "$(owner /srv/vol/attachments/p1/f)" = "bun" ] && pass "R5-1: old volume fully handed to bun" || fail "R5-1: old volume owners"
+run_ep root DATABASE_URL=file:/srv/vol/app.db
+verdict "R5-1: old volume, second boot" boot "$RC" "$OUT"
+umount /srv/vol
+# a bind mount of a host directory
+reset
+mkdir -p /srv/host-dir /srv/bound
+mount --bind /srv/host-dir /srv/bound
+run_ep root DATABASE_URL=file:/srv/bound/app.db
+verdict "R5-1: bind-mounted data directory boots" boot "$RC" "$OUT"
+[ "$(owner /srv/bound)" = "bun" ] && pass "R5-1: bind mount handed to bun" || fail "R5-1: bind mount owner"
+umount /srv/bound
+rm -rf /srv/host-dir /srv/bound
+# the shipped compose layout: a data volume plus a noexec attachments volume, gate on
+reset
+mkdir -p /app/data /app/attachments
+mount -t tmpfs -o mode=755 tmpfs /app/data
+mount -t tmpfs -o noexec,mode=755 tmpfs /app/attachments
+run_ep root REQUIRE_NOEXEC_ATTACHMENTS=1 DATABASE_URL=file:/app/data/app.db ISSUE_ATTACHMENTS_DIR=/app/attachments
+verdict "R5-1: shipped compose layout boots" boot "$RC" "$OUT"
+[ "$(owner /app/data)" = "bun" ] && [ "$(owner /app/attachments)" = "bun" ] && pass "R5-1: both volumes handed to bun" || fail "R5-1: shipped layout owners"
+umount /app/attachments
+umount /app/data
+# no volume at all: the image ships /app/data owned by bun; a first boot creates it, a restart reuses it
+reset
+mkdir -p /app/data
+chown bun:bun /app/data 2>/dev/null || chown 1000:1000 /app/data
+run_ep root DATABASE_URL=file:/app/data/app.db
+verdict "R5-1: no volume, first boot (image-owned /app/data)" boot "$RC" "$OUT"
+run_ep root DATABASE_URL=file:/app/data/app.db
+verdict "R5-1: no volume, restart" boot "$RC" "$OUT"
+[ "$(owner /app/data/attachments)" = "bun" ] && pass "R5-1: no volume, attachments created for bun" || fail "R5-1: no volume attachments owner"
+
 # root never runs a binary found through the caller's PATH
 reset
 mkdir -p /plant

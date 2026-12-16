@@ -14,8 +14,12 @@ set -e
 # The data directory is writable by "bun", so everything in it is attacker-
 # controlled if the app is ever compromised. This script therefore never lets a
 # path in there steer a root chown: symbolic links, hard-linked files and
-# anything that is not a plain file or directory are skipped, and a data
-# directory that would hand the application or the system to "bun" is refused.
+# anything that is not a plain file or directory are skipped. Root hands a
+# directory to "bun" only when it created it just now, when it is a mount point
+# other than "/", or when it is the attachments directory directly inside a data
+# volume. An existing directory that is not one of these is refused (or, when
+# "bun" already owns it, left alone), so /opt, /srv or the application are never
+# handed over.
 RUN_USER=bun
 
 # Root runs findmnt, setpriv, stat, awk and find below. The data directories
@@ -89,15 +93,25 @@ is_mountpoint() {
   [ "$(stat -c %d "$1" 2>/dev/null)" != "$(stat -c %d "$1/.." 2>/dev/null)" ]
 }
 
-# Root will create and chown $1 for bun. Allow only a directory that is new,
-# already owned by bun, or a mount point (a volume the operator attached), and
-# never a system path or the application. $2 is what the directory is for, $3
+# Decide what root may do with the directory $1, and leave the answer in
+# DIR_MODE. Root hands a directory to bun only when:
+#   new     it does not exist yet, so root creates it;
+#   mount   it is itself a mount point other than "/" (a volume the operator
+#           attached), or $4 is "yes": its parent is the data volume's mount point;
+# a directory already owned by bun is "owned" and left alone. Anything else (an
+# existing directory the operator did not set up for the app) is refused, and so
+# is a system path or the application. "Inside a mount point" is not enough: "/"
+# is one, so /opt, /srv and /mnt would pass. $2 is what the directory is for, $3
 # how to fix it. (DATABASE_URL=file:/app/app.db would otherwise give bun /app
 # itself and with it the right to rewrite this very script; ISSUE_ATTACHMENTS_DIR=
 # /usr/local/bin would give bun a directory on root's PATH.)
-refuse_unsafe_dir() {
+classify_dir() {
   case "$1" in
-    / | /usr | /usr/* | /bin | /bin/* | /sbin | /sbin/* | /lib | /lib/* | /lib32 | /lib32/* | /lib64 | /lib64/* | /libx32 | /libx32/* | /etc | /etc/* | /boot | /boot/* | /dev | /dev/* | /proc | /proc/* | /sys | /sys/* | /root | /root/* | /run | /run/* | /var | /var/tmp | /home | /tmp | "$APP_DIR")
+    / | /usr | /usr/* | /bin | /bin/* | /sbin | /sbin/* | /lib | /lib/* | \
+      /lib32 | /lib32/* | /lib64 | /lib64/* | /libx32 | /libx32/* | \
+      /etc | /etc/* | /boot | /boot/* | /dev | /dev/* | /proc | /proc/* | \
+      /sys | /sys/* | /root | /root/* | /run | /run/* | /var | /var/tmp | \
+      /home | /tmp | "$APP_DIR")
       die "refusing to use $1 as the $2 (a system path); $3"
       ;;
   esac
@@ -107,20 +121,21 @@ refuse_unsafe_dir() {
       ;;
   esac
   if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+    DIR_MODE=new
     return 0
   fi
   [ -d "$1" ] || die "refusing to use $1 as the $2: it is not a directory"
-  [ "$(stat -c %U "$1")" = "$RUN_USER" ] && return 0
-  is_mountpoint "$1" && return 0
-  # A directory inside one the app already controls (a bun-owned directory, or a
-  # volume root) gains nothing from the hand-over: bun could replace it anyway.
-  # A sticky parent (/tmp) does not give that control.
-  _parent="$(dirname "$1")"
-  if [ ! -k "$_parent" ] && { [ "$(stat -c %U "$_parent")" = "$RUN_USER" ] || is_mountpoint "$_parent"; }; then
+  if is_mountpoint "$1" || [ "$4" = "yes" ]; then
+    DIR_MODE=mount
+    return 0
+  fi
+  if [ "$(stat -c %U "$1")" = "$RUN_USER" ]; then
+    DIR_MODE=owned
     return 0
   fi
   die "refusing to use $1 as the $2: it already exists, is not owned by $RUN_USER and is not a mount point, so handing it to $RUN_USER would change a directory the operator did not set up for the app; $3"
 }
+
 # True when the filesystem mount covering $1 carries the noexec flag. findmnt
 # (util-linux) reads the mount table with its escapes decoded; without it
 # /proc/mounts is parsed here (the longest mount point that is a prefix of the
@@ -185,44 +200,33 @@ if [ -n "$ATT_DIR_RAW" ]; then
   ATT_DIR="$(normalize_path "$ATT_DIR_RAW")"
 fi
 
+DATA_MODE=""
+ATT_MODE=""
 if [ "$(id -u)" = "0" ]; then
   # A ".." segment can step through a link, which the link checks cannot see.
   case "/$DB_PATH/$ATT_DIR_RAW/" in
     */../*) die "refusing a path with a '..' segment: $DB_PATH, $ATT_DIR_RAW" ;;
   esac
   # Both directories are checked before either is created, so nothing is made
-  # or changed through a link.
+  # or changed through a link, and before anything is chowned.
+  DATA_IS_VOLUME=no
   if [ -n "$DATA_DIR" ]; then
     require_plain_path "$DATA_DIR" "the data directory"
-    refuse_unsafe_dir "$DATA_DIR" "data directory" "point DATABASE_URL at a dedicated directory such as /app/data/app.db"
+    classify_dir "$DATA_DIR" "data directory" "point DATABASE_URL at a dedicated directory such as /app/data/app.db" no
+    DATA_MODE="$DIR_MODE"
+    [ "$DATA_MODE" = "mount" ] && DATA_IS_VOLUME=yes
   fi
   if [ -n "$ATT_DIR" ]; then
     require_plain_path "$ATT_DIR" "the attachments directory"
-    refuse_unsafe_dir "$ATT_DIR" "attachments directory" "point ISSUE_ATTACHMENTS_DIR at a dedicated directory"
-  fi
-  if [ -n "$DATA_DIR" ]; then
-    mkdir -p "$DATA_DIR"
-    # The database directory itself and the SQLite files (db, -wal, -shm,
-    # -journal) only, and only plain files with a single link.
-    give_to_user "$DATA_DIR"
-    for f in "$DB_FILE" "$DB_FILE"-*; do
-      [ -L "$f" ] && continue
-      [ -f "$f" ] || continue
-      [ "$(stat -c %h "$f")" = "1" ] || continue
-      give_to_user "$f"
-    done
-  fi
-  if [ -n "$ATT_DIR" ]; then
-    mkdir -p "$ATT_DIR"
-    # Attachment blobs. -P: never follow a link; -xdev: stay on this filesystem;
-    # the type tests keep links, devices and sockets out; -links 1 keeps hard
-    # links to files elsewhere (the application's, say) out.
-    find -P "$ATT_DIR" -xdev ! -user "$RUN_USER" \
-      \( -type d -o \( -type f -links 1 \) \) \
-      -exec chown -h "$RUN_USER:$RUN_USER" {} + ||
-      warn "could not change the owner of some files under $ATT_DIR"
+    # An old volume holds a root-owned attachments directory directly inside the
+    # data volume; that one is repaired too.
+    ATT_IN_VOLUME=no
+    [ "$DATA_IS_VOLUME" = "yes" ] && [ "$(dirname "$ATT_DIR")" = "$DATA_DIR" ] && ATT_IN_VOLUME=yes
+    classify_dir "$ATT_DIR" "attachments directory" "point ISSUE_ATTACHMENTS_DIR at a dedicated directory" "$ATT_IN_VOLUME"
+    ATT_MODE="$DIR_MODE"
   fi
 fi
+
 # An uploaded file must never run. The deployment mounts the attachments on a
 # noexec filesystem and sets REQUIRE_NOEXEC_ATTACHMENTS=1; a mount that does
 # not carry the flag (a bind mount only inherits it from a source that was
@@ -241,6 +245,38 @@ if [ "${REQUIRE_NOEXEC_ATTACHMENTS:-0}" = "1" ]; then
 fi
 
 if [ "$(id -u)" = "0" ]; then
+  # Ownership is repaired only after every refusal above, and only for a
+  # directory classified as new (just created) or mount (a volume).
+  if [ -n "$DATA_DIR" ]; then
+    mkdir -p "$DATA_DIR"
+    if [ "$DATA_MODE" != "owned" ]; then
+      give_to_user "$DATA_DIR"
+    fi
+    if [ "$DATA_MODE" = "mount" ]; then
+      # The SQLite files (db, -wal, -shm, -journal) only, and only plain files
+      # with a single link.
+      for f in "$DB_FILE" "$DB_FILE"-*; do
+        [ -L "$f" ] && continue
+        [ -f "$f" ] || continue
+        [ "$(stat -c %h "$f")" = "1" ] || continue
+        give_to_user "$f"
+      done
+    fi
+  fi
+  if [ -n "$ATT_DIR" ]; then
+    mkdir -p "$ATT_DIR"
+    if [ "$ATT_MODE" = "new" ]; then
+      give_to_user "$ATT_DIR"
+    elif [ "$ATT_MODE" = "mount" ]; then
+      # Attachment blobs. -P: never follow a link; -xdev: stay on this
+      # filesystem; the type tests keep links, devices and sockets out; -links 1
+      # keeps hard links to files elsewhere (the application's, say) out.
+      find -P "$ATT_DIR" -xdev ! -user "$RUN_USER" \
+        \( -type d -o \( -type f -links 1 \) \) \
+        -exec chown -h "$RUN_USER:$RUN_USER" {} + ||
+        warn "could not change the owner of some files under $ATT_DIR"
+    fi
+  fi
   SETPRIV="$(command -v setpriv)" || die "setpriv is not installed"
   PATH="$ORIG_PATH"
   export PATH
