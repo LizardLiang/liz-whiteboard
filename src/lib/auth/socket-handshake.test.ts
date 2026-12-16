@@ -11,13 +11,26 @@
 // the bottom of this file for why that gap is recorded rather than papered
 // over.
 
-import { describe, expect, it } from 'vitest'
-import { isSocketSessionExpired } from './socket-handshake'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  authenticateSocketHandshake,
+  isSocketSessionExpired,
+} from './socket-handshake'
+import { validateSessionToken } from '@/lib/auth/session'
+import { validateCollabToken } from '@/lib/oauth/collab-verify'
+
+vi.mock('@/lib/auth/session', () => ({ validateSessionToken: vi.fn() }))
+vi.mock('@/lib/oauth/collab-verify', () => ({ validateCollabToken: vi.fn() }))
+vi.mock('@/lib/auth/cookies', () => ({
+  parseSessionCookie: (cookie: string) => (cookie ? 'tok' : null),
+}))
 
 describe('isSocketSessionExpired', () => {
   it('is false for an expiry in the future', () => {
     expect(
-      isSocketSessionExpired({ data: { sessionExpiresAt: Date.now() + 60_000 } }),
+      isSocketSessionExpired({
+        data: { sessionExpiresAt: Date.now() + 60_000 },
+      }),
     ).toBe(false)
   })
 
@@ -49,10 +62,55 @@ describe('isSocketSessionExpired', () => {
   })
 })
 
-// NOT COVERED HERE: `authenticateSocketHandshake`. `src/server/socket.test.ts`
-// exercises a REIMPLEMENTATION of that middleware rather than the real
-// function — a suite that stays green when the copy and the source disagree.
-// Extracting the middleware into this module made a real test possible;
-// writing one was out of scope for the review round that created this file,
-// and it is recorded as debt in the implementation notes rather than implied
-// to be covered.
+describe('authenticateSocketHandshake: what the client is told', () => {
+  beforeEach(() => {
+    vi.mocked(validateSessionToken).mockReset()
+    vi.mocked(validateCollabToken).mockReset()
+  })
+
+  function handshake(cookie = 'session_token=tok', token?: string) {
+    return {
+      handshake: { auth: token ? { token } : {}, headers: { cookie } },
+      data: {} as Record<string, unknown>,
+    }
+  }
+
+  it('admits a live session and records it', async () => {
+    vi.mocked(validateSessionToken).mockResolvedValue({
+      user: { id: 'u1' },
+      session: { id: 's1', expiresAt: new Date(1_000) },
+    } as never)
+    const socket = handshake()
+    const next = vi.fn()
+    await authenticateSocketHandshake(socket, next)
+    expect(next).toHaveBeenCalledWith()
+    expect(socket.data).toMatchObject({ userId: 'u1', sessionId: 's1' })
+  })
+
+  it('says UNAUTHORIZED for a session that is gone', async () => {
+    vi.mocked(validateSessionToken).mockResolvedValue(null)
+    const next = vi.fn()
+    await authenticateSocketHandshake(handshake(), next)
+    expect(next.mock.calls[0][0]).toMatchObject({ message: 'UNAUTHORIZED' })
+  })
+
+  it('says UNAUTHORIZED when there is no cookie', async () => {
+    const next = vi.fn()
+    await authenticateSocketHandshake(handshake(''), next)
+    expect(next.mock.calls[0][0]).toMatchObject({ message: 'UNAUTHORIZED' })
+  })
+
+  it('says SERVER_ERROR, not UNAUTHORIZED, when the session lookup throws', async () => {
+    vi.mocked(validateSessionToken).mockRejectedValue(new Error('db locked'))
+    const next = vi.fn()
+    await authenticateSocketHandshake(handshake(), next)
+    expect(next.mock.calls[0][0]).toMatchObject({ message: 'SERVER_ERROR' })
+  })
+
+  it('still says UNAUTHORIZED for an invalid collab token', async () => {
+    vi.mocked(validateCollabToken).mockRejectedValue(new Error('bad jwt'))
+    const next = vi.fn()
+    await authenticateSocketHandshake(handshake('', 'jwt'), next)
+    expect(next.mock.calls[0][0]).toMatchObject({ message: 'UNAUTHORIZED' })
+  })
+})

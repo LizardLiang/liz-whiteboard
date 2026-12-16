@@ -10,6 +10,10 @@ import { useQueryClient } from '@tanstack/react-query'
 import { io } from 'socket.io-client'
 import type { QueryClient } from '@tanstack/react-query'
 import { issueAttachmentsKey } from '@/hooks/use-issue-upload'
+import {
+  SERVER_ERROR_HANDSHAKE,
+  createServerErrorRetry,
+} from '@/lib/socket-retry'
 
 /** Refetch what a push event made stale. Exported for tests. */
 export function applyIssueBoardEvent(
@@ -62,7 +66,28 @@ export function useIssueBoardSync(boardId: string, enabled = true): void {
     socket.on('connected', catchUp)
     socket.io.on('reconnect', catchUp)
 
+    // The server could not check the session (a database fault): it refuses the
+    // handshake with SERVER_ERROR or cuts the socket with server_error.
+    // socket.io does not retry either by itself, so retry here; past the cap the
+    // page keeps working on its normal reads until it is reloaded.
+    const retry = createServerErrorRetry(socket, () => {})
+    let serverErrorCut = false
+    socket.on('connect', () => retry.reset())
+    socket.on('server_error', () => {
+      serverErrorCut = true
+    })
+    socket.on('disconnect', (reason) => {
+      if (reason === 'io server disconnect' && serverErrorCut) {
+        serverErrorCut = false
+        retry.schedule()
+      }
+    })
+    socket.on('connect_error', (error) => {
+      if (error.message === SERVER_ERROR_HANDSHAKE) retry.schedule()
+    })
+
     return () => {
+      retry.cancel()
       socket.disconnect()
     }
   }, [boardId, enabled, queryClient])

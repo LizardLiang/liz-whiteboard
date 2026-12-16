@@ -85,7 +85,16 @@ export async function authenticateSocketHandshake(
       return next(new Error('UNAUTHORIZED'))
     }
 
-    const authResult = await validateSessionToken(token)
+    // A failed lookup (the database is unreachable) says nothing about the
+    // session. SERVER_ERROR lets the client retry; UNAUTHORIZED is final and
+    // shows the sign-in modal.
+    let authResult: Awaited<ReturnType<typeof validateSessionToken>>
+    try {
+      authResult = await validateSessionToken(token)
+    } catch (lookupErr) {
+      console.warn('[collab] session lookup failed:', lookupErr)
+      return next(new Error('SERVER_ERROR'))
+    }
     if (!authResult) {
       return next(new Error('UNAUTHORIZED'))
     }

@@ -3,9 +3,27 @@
 // the production server (`io` is null under the dev Vite process); the e2e
 // asserts persistence through reload for the same reason.
 
-import { describe, expect, it, vi } from 'vitest'
-import { applyIssueBoardEvent } from './use-issue-board-sync'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { renderHook } from '@testing-library/react'
+import { applyIssueBoardEvent, useIssueBoardSync } from './use-issue-board-sync'
 import type { QueryClient } from '@tanstack/react-query'
+
+type Handler = (...args: Array<unknown>) => void
+const handlers = new Map<string, Handler>()
+const mockSocket = {
+  connected: false,
+  on: vi.fn((event: string, handler: Handler) => {
+    handlers.set(event, handler)
+  }),
+  io: { on: vi.fn() },
+  connect: vi.fn(),
+  disconnect: vi.fn(),
+}
+
+vi.mock('socket.io-client', () => ({ io: vi.fn(() => mockSocket) }))
+vi.mock('@tanstack/react-query', () => ({
+  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
+}))
 
 function fakeClient() {
   const invalidateQueries = vi.fn().mockResolvedValue(undefined)
@@ -32,5 +50,46 @@ describe('applyIssueBoardEvent', () => {
     expect(invalidateQueries.mock.calls.map((c) => c[0].queryKey)).toEqual([
       ['issue-board', 'b1'],
     ])
+  })
+})
+
+describe('useIssueBoardSync: a server_error cut or refused handshake is retried', () => {
+  beforeEach(() => {
+    handlers.clear()
+    vi.clearAllMocks()
+    vi.useFakeTimers()
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it('reconnects after a SERVER_ERROR handshake, with backoff', () => {
+    renderHook(() => useIssueBoardSync('b1'))
+    handlers.get('connect_error')!(new Error('SERVER_ERROR'))
+    expect(mockSocket.connect).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1000)
+    expect(mockSocket.connect).toHaveBeenCalledTimes(1)
+  })
+
+  it('reconnects after a server_error cut, but not after a cut with no event', () => {
+    renderHook(() => useIssueBoardSync('b1'))
+    handlers.get('disconnect')!('io server disconnect')
+    vi.advanceTimersByTime(60_000)
+    expect(mockSocket.connect).not.toHaveBeenCalled()
+
+    handlers.get('server_error')!()
+    handlers.get('disconnect')!('io server disconnect')
+    vi.advanceTimersByTime(60_000)
+    expect(mockSocket.connect).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not retry an UNAUTHORIZED handshake, and stops retrying on unmount', () => {
+    const { unmount } = renderHook(() => useIssueBoardSync('b1'))
+    handlers.get('connect_error')!(new Error('UNAUTHORIZED'))
+    vi.advanceTimersByTime(60_000)
+    expect(mockSocket.connect).not.toHaveBeenCalled()
+
+    handlers.get('connect_error')!(new Error('SERVER_ERROR'))
+    unmount()
+    vi.advanceTimersByTime(60_000)
+    expect(mockSocket.connect).not.toHaveBeenCalled()
   })
 })

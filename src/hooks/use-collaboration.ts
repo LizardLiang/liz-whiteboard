@@ -5,6 +5,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { io } from 'socket.io-client'
 import type { Socket } from 'socket.io-client'
 import type { CursorPosition } from '@/data/schema'
+import {
+  SERVER_ERROR_HANDSHAKE,
+  UNAUTHORIZED_HANDSHAKE,
+  createServerErrorRetry,
+} from '@/lib/socket-retry'
 
 /**
  * How long a write made before the socket finished connecting waits for that
@@ -35,9 +40,6 @@ export interface ActiveUser {
 /**
  * Connection state
  */
-/** How long after a server_error cut the client waits before reconnecting. */
-const SERVER_ERROR_RECONNECT_MS = 3000
-
 export type ConnectionState = 'disconnected' | 'connecting' | 'connected'
 
 /**
@@ -207,13 +209,38 @@ export function useCollaboration(
     // that follows reads as connecting (the amber banner), not a lost
     // connection. Cleared by the next connect.
     let serverErrorCut = false
-    let serverErrorTimer: ReturnType<typeof setTimeout> | null = null
+    // Reconnects after a server fault, with capped, jittered backoff; past the
+    // attempt cap the banner turns to disconnected.
+    const serverErrorRetry = createServerErrorRetry(socket, () => {
+      console.error('Server still cannot verify the connection - giving up')
+      serverErrorCut = false
+      setConnectionState('disconnected')
+    })
+
+    // The session ended: the banner turns to disconnected and the sign-in modal
+    // shows.
+    const expireSession = () => {
+      console.warn('Session expired — WebSocket connection closed')
+      setConnectionState('disconnected')
+      try {
+        onSessionExpiredRef.current()
+      } catch {
+        // TC-MODAL-04: if triggerSessionExpired throws, fall back to hard navigation
+        // so the UI is never stuck in a broken state.
+        if (typeof window !== 'undefined') {
+          window.location.assign(
+            `/login?redirect=${encodeURIComponent(window.location.pathname)}`,
+          )
+        }
+      }
+    }
 
     // Connection handlers
     socket.on('connect', () => {
       console.log('Connected to whiteboard collaboration')
       setConnectionState('connected')
       serverErrorCut = false
+      serverErrorRetry.reset()
       reconnectionAttempts.current = 0
 
       // Flush anything written while this connection was still being made, in
@@ -242,15 +269,28 @@ export function useCollaboration(
       console.log('Disconnected from whiteboard:', reason)
       setConnectionState(serverErrorCut ? 'connecting' : 'disconnected')
       if (reason === 'io server disconnect' && serverErrorCut) {
-        serverErrorTimer = setTimeout(() => {
-          if (!socket.connected) socket.connect()
-        }, SERVER_ERROR_RECONNECT_MS)
+        serverErrorRetry.schedule()
       }
       setSessionId(null)
     })
 
     socket.on('connect_error', (error) => {
       console.error('Connection error:', error)
+      // The handshake says why it refused. SERVER_ERROR: the server could not
+      // check the session, so try again later (socket.io never retries a
+      // refused handshake itself). UNAUTHORIZED: the session is gone, so show
+      // the sign-in modal instead of waiting on a connection that cannot come.
+      if (error.message === SERVER_ERROR_HANDSHAKE) {
+        serverErrorCut = true
+        setConnectionState('connecting')
+        serverErrorRetry.schedule()
+        return
+      }
+      if (error.message === UNAUTHORIZED_HANDSHAKE) {
+        serverErrorRetry.cancel()
+        expireSession()
+        return
+      }
       reconnectionAttempts.current += 1
 
       if (reconnectionAttempts.current >= maxReconnectionAttempts) {
@@ -322,28 +362,14 @@ export function useCollaboration(
       },
     )
 
-    // Session expired: server signals that the session token is no longer valid.
-    // The onSessionExpired callback (if provided) will trigger the SessionExpiredModal.
-    socket.on('session_expired', () => {
-      console.warn('Session expired — WebSocket connection closed')
-      setConnectionState('disconnected')
-      try {
-        onSessionExpiredRef.current()
-      } catch {
-        // TC-MODAL-04: if triggerSessionExpired throws, fall back to hard navigation
-        // so the UI is never stuck in a broken state.
-        if (typeof window !== 'undefined') {
-          window.location.assign(
-            `/login?redirect=${encodeURIComponent(window.location.pathname)}`,
-          )
-        }
-      }
-    })
+    // Session expired: server signals that the session token is no longer valid
+    // (or the handshake refused it, see connect_error above).
+    socket.on('session_expired', expireSession)
 
     // The server cut this socket because it could not check the session (a
     // database fault), not because the session ended. socket.io reconnects a
     // transport close by itself; `io server disconnect` (a DISCONNECT packet)
-    // it does not, so the disconnect handler below asks for that one.
+    // it does not, so the disconnect handler above asks for that one.
     socket.on('server_error', () => {
       console.warn('Server could not verify the connection - reconnecting')
       serverErrorCut = true
@@ -401,7 +427,7 @@ export function useCollaboration(
     // Cleanup on unmount
     return () => {
       clearInterval(heartbeatInterval)
-      if (serverErrorTimer) clearTimeout(serverErrorTimer)
+      serverErrorRetry.cancel()
       console.log('Cleaning up collaboration connection')
       // Before the socket goes, so anything still waiting for a connection
       // that will now never arrive gets its ack and rolls back, rather than

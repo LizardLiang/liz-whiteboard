@@ -414,3 +414,161 @@ describe('server_error: reconnect instead of the session-expired modal', () => {
     expect(mockSocket.connect).toHaveBeenCalledTimes(1)
   })
 })
+
+// ─────────────────────────────────────────────────────────────────────────────
+// R4-2: the handshake says why it refused; each reason has its own outcome
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', () => {
+  beforeEach(() => {
+    registeredHandlers.clear()
+    vi.clearAllMocks()
+    vi.useFakeTimers()
+    mockSocket.connected = false
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    mockSocket.connected = true
+  })
+
+  it('retries a SERVER_ERROR handshake with backoff, shows connecting, never the modal', () => {
+    const onSessionExpired = vi.fn()
+    const { result } = renderHook(() =>
+      useCollaboration('wb-test', 'user-test', onSessionExpired),
+    )
+
+    act(() => {
+      simulateSocketEvent('connect_error', new Error('SERVER_ERROR'))
+    })
+    expect(result.current.connectionState).toBe('connecting')
+    expect(mockSocket.connect).not.toHaveBeenCalled()
+
+    act(() => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(mockSocket.connect).toHaveBeenCalledTimes(1)
+
+    // The retry is refused again: it backs off further and keeps trying.
+    act(() => {
+      simulateSocketEvent('connect_error', new Error('SERVER_ERROR'))
+      vi.advanceTimersByTime(2000)
+    })
+    expect(mockSocket.connect).toHaveBeenCalledTimes(2)
+    expect(onSessionExpired).not.toHaveBeenCalled()
+  })
+
+  it('goes to disconnected after the attempt cap, and stops retrying', () => {
+    const onSessionExpired = vi.fn()
+    const { result } = renderHook(() =>
+      useCollaboration('wb-test', 'user-test', onSessionExpired),
+    )
+
+    for (let i = 0; i < 6; i++) {
+      act(() => {
+        simulateSocketEvent('connect_error', new Error('SERVER_ERROR'))
+        vi.advanceTimersByTime(60_000)
+      })
+    }
+    expect(mockSocket.connect).toHaveBeenCalledTimes(6)
+    expect(result.current.connectionState).toBe('connecting')
+
+    act(() => {
+      simulateSocketEvent('connect_error', new Error('SERVER_ERROR'))
+      vi.advanceTimersByTime(60_000)
+    })
+    expect(result.current.connectionState).toBe('disconnected')
+    expect(mockSocket.connect).toHaveBeenCalledTimes(6)
+    expect(onSessionExpired).not.toHaveBeenCalled()
+  })
+
+  it('a retry that connects clears the count', () => {
+    const { result } = renderHook(() =>
+      useCollaboration('wb-test', 'user-test', vi.fn()),
+    )
+    for (let i = 0; i < 5; i++) {
+      act(() => {
+        simulateSocketEvent('connect_error', new Error('SERVER_ERROR'))
+        vi.advanceTimersByTime(60_000)
+      })
+    }
+    act(() => {
+      simulateSocketEvent('connect')
+    })
+    expect(result.current.connectionState).toBe('connected')
+
+    for (let i = 0; i < 6; i++) {
+      act(() => {
+        simulateSocketEvent('connect_error', new Error('SERVER_ERROR'))
+        vi.advanceTimersByTime(60_000)
+      })
+    }
+    expect(result.current.connectionState).toBe('connecting')
+  })
+
+  it('shows the sign-in modal once for an UNAUTHORIZED handshake and does not reconnect', () => {
+    const onSessionExpired = vi.fn()
+    const { result } = renderHook(() =>
+      useCollaboration('wb-test', 'user-test', onSessionExpired),
+    )
+
+    act(() => {
+      simulateSocketEvent('connect_error', new Error('UNAUTHORIZED'))
+      vi.advanceTimersByTime(60_000)
+    })
+
+    expect(onSessionExpired).toHaveBeenCalledTimes(1)
+    expect(result.current.connectionState).toBe('disconnected')
+    expect(mockSocket.connect).not.toHaveBeenCalled()
+  })
+
+  it('a session that expires while a server_error retry waits gets the modal, not "connecting"', () => {
+    const onSessionExpired = vi.fn()
+    renderHook(() => useCollaboration('wb-test', 'user-test', onSessionExpired))
+
+    act(() => {
+      simulateSocketEvent('server_error')
+      simulateSocketEvent('disconnect', 'io server disconnect')
+    })
+    act(() => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(mockSocket.connect).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      simulateSocketEvent('connect_error', new Error('UNAUTHORIZED'))
+      vi.advanceTimersByTime(60_000)
+    })
+    expect(onSessionExpired).toHaveBeenCalledTimes(1)
+    expect(mockSocket.connect).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not reconnect a socket cut with no event (a revoked user): it stays disconnected', () => {
+    const onSessionExpired = vi.fn()
+    const { result } = renderHook(() =>
+      useCollaboration('wb-test', 'user-test', onSessionExpired),
+    )
+
+    act(() => {
+      simulateSocketEvent('disconnect', 'io server disconnect')
+      vi.advanceTimersByTime(60_000)
+    })
+
+    expect(result.current.connectionState).toBe('disconnected')
+    expect(mockSocket.connect).not.toHaveBeenCalled()
+    expect(onSessionExpired).not.toHaveBeenCalled()
+  })
+
+  it('other connect errors still count towards the old cap and end disconnected', () => {
+    const { result } = renderHook(() =>
+      useCollaboration('wb-test', 'user-test', vi.fn()),
+    )
+    act(() => {
+      for (let i = 0; i < 5; i++) {
+        simulateSocketEvent('connect_error', new Error('xhr poll error'))
+      }
+    })
+    expect(result.current.connectionState).toBe('disconnected')
+    expect(mockSocket.connect).not.toHaveBeenCalled()
+  })
+})
