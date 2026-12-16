@@ -171,9 +171,16 @@ export function bindSocketProject(
   socket.data.projectId = projectId
 }
 
-/** Close a socket; a dead session also gets the client's session-expired event. */
-function cut(socket: GuardedSocket, sessionEnded: boolean): void {
-  if (sessionEnded) socket.emit('session_expired')
+/**
+ * Event a cut socket's client is told about first: session_expired when the
+ * session really ended (the client shows the sign-in modal), server_error
+ * when the server could not check it (the client reconnects).
+ */
+type CutEvent = 'session_expired' | 'server_error'
+
+/** Close a socket, first telling the client why when it is told at all. */
+function cut(socket: GuardedSocket, event?: CutEvent): void {
+  if (event) socket.emit(event)
   socket.disconnect(true)
 }
 
@@ -189,7 +196,7 @@ export function disconnectUserFromProject(
   let count = 0
   for (const socket of [...registry()]) {
     if (socket.data.userId === userId && socket.data.projectId === projectId) {
-      cut(socket, false)
+      cut(socket)
       count += 1
     }
   }
@@ -202,7 +209,7 @@ export function disconnectSession(sessionId: string): number {
   let count = 0
   for (const socket of [...registry()]) {
     if (socket.data.sessionId === sessionId) {
-      cut(socket, true)
+      cut(socket, 'session_expired')
       count += 1
     }
   }
@@ -260,7 +267,7 @@ export async function recheckTrackedSockets(): Promise<number> {
     let remaining: Array<GuardedSocket> = []
     for (const socket of [...registry()]) {
       if (isSocketSessionExpired(socket)) {
-        cut(socket, true)
+        cut(socket, 'session_expired')
         cutCount += 1
       } else {
         remaining.push(socket)
@@ -284,9 +291,13 @@ export async function recheckTrackedSockets(): Promise<number> {
       const stillOpen: Array<GuardedSocket> = []
       for (const socket of remaining) {
         const sid = socket.data.sessionId
-        const hasSession = typeof sid === 'string' && sid !== ''
-        if (hasSession && (live === null || !live.has(sid))) {
-          cut(socket, true)
+        if (typeof sid !== 'string' || sid === '') {
+          stillOpen.push(socket)
+        } else if (live === null) {
+          cut(socket, 'server_error')
+          cutCount += 1
+        } else if (!live.has(sid)) {
+          cut(socket, 'session_expired')
           cutCount += 1
         } else {
           stillOpen.push(socket)
@@ -295,26 +306,38 @@ export async function recheckTrackedSockets(): Promise<number> {
       remaining = stillOpen
     }
 
-    const roleOk = new Map<string, Promise<boolean>>()
-    const checkRole = (userId: string, projectId: string): Promise<boolean> => {
-      const key = `${userId}:${projectId}`
-      let pending = roleOk.get(key)
-      if (!pending) {
-        pending = withOneRetry(() => findEffectiveRole(userId, projectId))
-          .then((role) => hasMinimumRole(role, 'VIEWER'))
-          .catch((error) => {
+    // One lookup per (user, project) pair, all started together.
+    type RoleCheck = 'allowed' | 'denied' | 'failed'
+    const roleChecks = new Map<string, Promise<RoleCheck>>()
+    for (const socket of remaining) {
+      const projectId = socket.data.projectId
+      if (typeof projectId !== 'string') continue
+      const key = `${socket.data.userId}:${projectId}`
+      if (roleChecks.has(key)) continue
+      roleChecks.set(
+        key,
+        withOneRetry(() =>
+          findEffectiveRole(socket.data.userId as string, projectId),
+        )
+          .then(
+            (role): RoleCheck =>
+              hasMinimumRole(role, 'VIEWER') ? 'allowed' : 'denied',
+          )
+          .catch((error): RoleCheck => {
             console.error('[socket-guard] role recheck failed twice', error)
-            return false
-          })
-        roleOk.set(key, pending)
-      }
-      return pending
+            return 'failed'
+          }),
+      )
     }
     for (const socket of remaining) {
       const projectId = socket.data.projectId
       if (typeof projectId !== 'string') continue
-      if (!(await checkRole(socket.data.userId as string, projectId))) {
-        cut(socket, false)
+      const check = await roleChecks.get(`${socket.data.userId}:${projectId}`)
+      if (check === 'denied') {
+        cut(socket)
+        cutCount += 1
+      } else if (check === 'failed') {
+        cut(socket, 'server_error')
         cutCount += 1
       }
     }
@@ -336,7 +359,7 @@ export async function admitSocket(
   authorize: () => Promise<string | null>,
 ): Promise<string | null> {
   if (isSocketSessionExpired(socket)) {
-    cut(socket, true)
+    cut(socket, 'session_expired')
     return null
   }
   const projectId = await authorize()
@@ -348,6 +371,7 @@ export async function admitSocket(
   trackSocket(socket)
   return projectId
 }
+
 export const SOCKET_RECHECK_INTERVAL_MS = 60_000
 
 /** Start the periodic re-check. The timer never keeps the process alive. */

@@ -1,8 +1,13 @@
 // @vitest-environment node
 // The real grantPermission rules (not a mirror) against the in-memory database.
 import { beforeEach, describe, expect, it } from 'vitest'
-import { grantPermissionAs } from '@/lib/auth/grant-permission'
+import {
+  grantPermissionAs,
+  revokePermissionAs,
+  updatePermissionAs,
+} from '@/lib/auth/grant-permission'
 import { findEffectiveRole, upsertProjectMember } from '@/data/permission'
+import { trackSocket } from '@/lib/auth/socket-guard'
 import { makeProject, makeUser, resetDb } from '@/test/db-helpers'
 
 async function world() {
@@ -63,5 +68,107 @@ describe('grantPermission: only an OWNER may change an ADMIN', () => {
       role: 'EDITOR',
     })
     expect(result).toMatchObject({ success: true })
+  })
+})
+
+function fakeSocket(userId: string, projectId: string) {
+  const socket = {
+    connected: true,
+    data: {
+      userId,
+      projectId,
+      sessionId: '',
+      sessionExpiresAt: Date.now() + 1e6,
+    },
+    disconnected: false,
+    disconnect() {
+      socket.disconnected = true
+    },
+    emit() {},
+    on() {},
+  }
+  return socket
+}
+
+describe('updatePermission: the project owner is off limits (P-2)', () => {
+  beforeEach(() => resetDb())
+
+  it('refuses an ADMIN writing a member row for the owner, and cuts nothing', async () => {
+    const w = await world()
+    const ownerSocket = fakeSocket(w.owner.id, w.project.id)
+    trackSocket(ownerSocket)
+
+    const result = await updatePermissionAs('ADMIN', {
+      projectId: w.project.id,
+      userId: w.owner.id,
+      role: 'VIEWER',
+    })
+
+    expect(result).toMatchObject({ error: 'FORBIDDEN', status: 403 })
+    expect(await findEffectiveRole(w.owner.id, w.project.id)).toBe('OWNER')
+    const { db } = await import('@/db')
+    expect(
+      db
+        .prepare('SELECT COUNT(*) AS n FROM "ProjectMember" WHERE "userId" = ?')
+        .get(w.owner.id),
+    ).toMatchObject({ n: 0 })
+    expect(ownerSocket.disconnected).toBe(false)
+  })
+
+  it('refuses an ADMIN changing another ADMIN, lets the OWNER, and cuts the target sockets', async () => {
+    const w = await world()
+    expect(
+      await updatePermissionAs('ADMIN', {
+        projectId: w.project.id,
+        userId: w.adminB.id,
+        role: 'VIEWER',
+      }),
+    ).toMatchObject({ error: 'FORBIDDEN', status: 403 })
+
+    const socket = fakeSocket(w.adminB.id, w.project.id)
+    trackSocket(socket)
+    expect(
+      await updatePermissionAs('OWNER', {
+        projectId: w.project.id,
+        userId: w.adminB.id,
+        role: 'VIEWER',
+      }),
+    ).toMatchObject({ success: true })
+    expect(await findEffectiveRole(w.adminB.id, w.project.id)).toBe('VIEWER')
+    expect(socket.disconnected).toBe(true)
+  })
+})
+
+describe('revokePermission', () => {
+  beforeEach(() => resetDb())
+
+  it('refuses the owner and an ADMIN revoking an ADMIN', async () => {
+    const w = await world()
+    expect(
+      await revokePermissionAs('ADMIN', {
+        projectId: w.project.id,
+        userId: w.owner.id,
+      }),
+    ).toMatchObject({ error: 'FORBIDDEN', status: 403 })
+    expect(
+      await revokePermissionAs('ADMIN', {
+        projectId: w.project.id,
+        userId: w.adminB.id,
+      }),
+    ).toMatchObject({ error: 'FORBIDDEN', status: 403 })
+    expect(await findEffectiveRole(w.adminB.id, w.project.id)).toBe('ADMIN')
+  })
+
+  it('removes the role and cuts the removed user sockets', async () => {
+    const w = await world()
+    const socket = fakeSocket(w.adminB.id, w.project.id)
+    trackSocket(socket)
+    expect(
+      await revokePermissionAs('OWNER', {
+        projectId: w.project.id,
+        userId: w.adminB.id,
+      }),
+    ).toMatchObject({ success: true })
+    expect(socket.disconnected).toBe(true)
   })
 })

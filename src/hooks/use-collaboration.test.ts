@@ -30,6 +30,7 @@ const mockSocket = {
   }),
   off: vi.fn(),
   emit: vi.fn(),
+  connect: vi.fn(),
   disconnect: vi.fn(),
   removeAllListeners: vi.fn(() => {
     registeredHandlers.clear()
@@ -372,5 +373,44 @@ describe('W3: emit invokes the ack callback when the socket is disconnected', ()
       ack,
     )
     expect(ack).not.toHaveBeenCalled()
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// S-R3-10: a server-side fault cut is not a session expiry
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('server_error: reconnect instead of the session-expired modal', () => {
+  beforeEach(() => {
+    registeredHandlers.clear()
+    vi.clearAllMocks()
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    mockSocket.connected = true
+  })
+
+  it('shows connecting, never calls onSessionExpired, and reconnects', () => {
+    const onSessionExpired = vi.fn()
+    const { result } = renderHook(() =>
+      useCollaboration('wb-test', 'user-test', onSessionExpired),
+    )
+    mockSocket.connected = false
+
+    act(() => {
+      simulateSocketEvent('server_error')
+      simulateSocketEvent('disconnect', 'io server disconnect')
+    })
+
+    expect(onSessionExpired).not.toHaveBeenCalled()
+    expect(result.current.connectionState).toBe('connecting')
+    expect(mockSocket.connect).not.toHaveBeenCalled()
+
+    act(() => {
+      vi.advanceTimersByTime(3000)
+    })
+    expect(mockSocket.connect).toHaveBeenCalledTimes(1)
   })
 })

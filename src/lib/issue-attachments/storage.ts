@@ -88,14 +88,24 @@ export function writeBlob(bytes: Uint8Array): string {
   const sha = sha256Hex(bytes)
   const dir = ensureAttachmentsDir()
   const finalPath = join(dir, sha)
-  const existing = openRegularFile(finalPath, constants.O_RDWR)
+  const existing = openRegularFile(finalPath)
   if (existing !== null) {
     // Refresh the age so an orphan scan running in another process leaves it
     // alone while its new row is being inserted. Done on the descriptor that
     // was just checked, so the path cannot be swapped in between.
     try {
-      const now = new Date()
-      futimesSync(existing, now, now)
+      touchDescriptor(existing)
+    } catch (error) {
+      // A read-only descriptor cannot set times on every platform (Windows).
+      // Retry once on a descriptor opened for writing; a blob that cannot be
+      // opened that way fails with the original error.
+      const writable = openRegularFile(finalPath, constants.O_RDWR)
+      if (writable === null) throw error
+      try {
+        touchDescriptor(writable)
+      } finally {
+        closeSync(writable)
+      }
     } finally {
       closeSync(existing)
     }
@@ -117,12 +127,17 @@ export function writeBlob(bytes: Uint8Array): string {
   return sha
 }
 
+function touchDescriptor(fd: number): void {
+  const now = new Date()
+  futimesSync(fd, now, now)
+}
+
 /**
- * Open a path for reading without following a symlink and keep the handle
- * only when it is a regular file, judged by `fstat` on that handle. Returns
- * null when the path is missing, a link, or not a plain file. `access` is the
- * O_RDONLY/O_RDWR part of the open flags (a timestamp update needs write access
- * on some platforms). Where the platform
+ * Open a path without following a symlink and keep the handle only when it is
+ * a regular file, judged by `fstat` on that handle. Returns null when the
+ * path is missing, a link, or not a plain file. `access` is the
+ * O_RDONLY/O_RDWR part of the open flags; reading and (on Linux) refreshing a
+ * time need only O_RDONLY, so a read-only blob still opens. Where the platform
  * has no O_NOFOLLOW, an lstat check stands in.
  */
 function openRegularFile(

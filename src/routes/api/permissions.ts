@@ -3,15 +3,13 @@
 
 import { createServerFn } from '@tanstack/react-start'
 import { requireAuth } from '@/lib/auth/middleware'
-import { grantPermissionAs } from '@/lib/auth/grant-permission'
-import { hasMinimumRole } from '@/lib/auth/permissions'
 import {
-  deleteProjectMember,
-  findEffectiveRole,
-  findProjectMembers,
-  upsertProjectMember,
-} from '@/data/permission'
-import { disconnectUserFromProject } from '@/lib/auth/socket-guard'
+  grantPermissionAs,
+  revokePermissionAs,
+  updatePermissionAs,
+} from '@/lib/auth/grant-permission'
+import { hasMinimumRole } from '@/lib/auth/permissions'
+import { findEffectiveRole, findProjectMembers } from '@/data/permission'
 import { findUserById } from '@/data/user'
 import { findProjectById } from '@/data/project'
 import {
@@ -90,6 +88,7 @@ export const grantPermission = createServerFn({ method: 'POST' })
       return grantPermissionAs(effectiveRole, data)
     }),
   )
+
 /**
  * Update a user's role on a project.
  * Requires ADMIN or OWNER. Only OWNER can change an ADMIN's role.
@@ -109,24 +108,7 @@ export const updatePermission = createServerFn({ method: 'POST' })
         }
       }
 
-      // Check if target is an ADMIN — only OWNER can change ADMINs
-      const targetRole = await findEffectiveRole(data.userId, data.projectId)
-      if (targetRole === 'ADMIN' && effectiveRole !== 'OWNER') {
-        return {
-          error: 'FORBIDDEN' as const,
-          status: 403,
-          message: "Only the project owner can change an admin's role",
-        }
-      }
-
-      const member = await upsertProjectMember({
-        projectId: data.projectId,
-        userId: data.userId,
-        role: data.role,
-      })
-      disconnectUserFromProject(data.userId, data.projectId)
-
-      return { success: true, member }
+      return updatePermissionAs(effectiveRole, data)
     }),
   )
 
@@ -151,28 +133,6 @@ export const revokePermission = createServerFn({ method: 'POST' })
         }
       }
 
-      // Prevent removing the owner
-      const project = await findProjectById(data.projectId)
-      if (project?.ownerId === data.userId) {
-        return {
-          error: 'FORBIDDEN' as const,
-          status: 403,
-          message: "Cannot remove the project owner's access",
-        }
-      }
-
-      // Only OWNER can remove an ADMIN
-      const targetRole = await findEffectiveRole(data.userId, data.projectId)
-      if (targetRole === 'ADMIN' && effectiveRole !== 'OWNER') {
-        return {
-          error: 'FORBIDDEN' as const,
-          status: 403,
-          message: 'Only the project owner can remove an admin',
-        }
-      }
-
-      await deleteProjectMember(data.projectId, data.userId)
-      disconnectUserFromProject(data.userId, data.projectId)
-      return { success: true }
+      return revokePermissionAs(effectiveRole, data)
     }),
   )

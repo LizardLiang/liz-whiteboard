@@ -43,6 +43,7 @@ export function extractClientIp(request: Request): string {
   if (hops.length < hopCount) return 'unknown'
   return hops[hops.length - hopCount]
 }
+
 interface RateLimitEntry {
   count: number
   windowStart: number

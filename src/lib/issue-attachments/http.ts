@@ -151,7 +151,31 @@ export async function handleUploadRequest(request: Request): Promise<Response> {
 
   const auth = await getSessionFromCookie(request)
   if (!auth) return fail('UNAUTHORIZED', 'Sign in to attach files.', 401)
-  if (!_uploadLimits.checkUser(auth.user.id)) {
+
+  // The slot comes before the rate-limit token, so an upload refused for
+  // having no free slot does not also spend one of the user's 60 per minute.
+  const release = acquireUploadSlot(auth.user.id)
+  if (release === null) {
+    return fail(
+      'too_many_requests',
+      'Too many uploads at once. Wait for one to finish.',
+      429,
+      { 'Retry-After': '5' },
+    )
+  }
+  try {
+    return await checkAndReceiveUpload(request, auth.user.id)
+  } finally {
+    release()
+  }
+}
+
+/** The checks that need the signed-in user, then the upload itself; the caller holds an upload slot. */
+async function checkAndReceiveUpload(
+  request: Request,
+  userId: string,
+): Promise<Response> {
+  if (!_uploadLimits.checkUser(userId)) {
     return fail(
       'too_many_requests',
       'Too many uploads. Try again later.',
@@ -175,7 +199,7 @@ export async function handleUploadRequest(request: Request): Promise<Response> {
   // board and a board the user cannot see answer the same way (SEC-ERR-03).
   const projectId = await getIssueBoardProjectId(boardId.data)
   try {
-    await requireServerFnRole(auth.user.id, projectId, 'EDITOR')
+    await requireServerFnRole(userId, projectId, 'EDITOR')
   } catch {
     return fail('FORBIDDEN', FORBIDDEN_UPLOAD, 403)
   }
@@ -187,27 +211,8 @@ export async function handleUploadRequest(request: Request): Promise<Response> {
     return fail('FORBIDDEN', FORBIDDEN_UPLOAD, 403)
   }
 
-  const release = acquireUploadSlot(auth.user.id)
-  if (release === null) {
-    return fail(
-      'too_many_requests',
-      'Too many uploads at once. Wait for one to finish.',
-      429,
-      { 'Retry-After': '5' },
-    )
-  }
-  try {
-    return await receiveUpload(
-      request,
-      auth.user.id,
-      boardId.data,
-      issueIdValue,
-    )
-  } finally {
-    release()
-  }
+  return receiveUpload(request, userId, boardId.data, issueIdValue)
 }
-
 /** Reads, validates and stores the upload body; the caller holds an upload slot. */
 async function receiveUpload(
   request: Request,

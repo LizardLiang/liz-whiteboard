@@ -34,11 +34,93 @@ give_to_user() {
     warn "could not change the owner of $1"
 }
 
-# True when the filesystem mount covering $1 carries the noexec flag, read from
-# /proc/mounts (the longest mount point that is a prefix of the path wins).
+# The absolute form of a path, with repeated slashes, "." segments and a
+# trailing slash removed. A ".." segment is refused: it can step through a link,
+# and the link checks below compare against this lexical form.
+normalize_path() {
+  case "$1" in
+    /*) _p="$1" ;;
+    *) _p="$PWD/$1" ;;
+  esac
+  case "$_p" in
+    *"
+"*) die "a path contains a newline: $1" ;;
+  esac
+  case "/$_p/" in
+    */../*) die "refusing a path with a '..' segment: $1" ;;
+  esac
+  printf '%s\n' "$_p" |
+    sed -e 's://*:/:g' -e ':a' -e 's:/\./:/:' -e 'ta' -e 's:/\.$::' -e 's:\(.\)/$:\1:'
+}
+
+# The longest leading part of a path that exists (the mount a directory that is
+# not created yet will live on).
+nearest_existing() {
+  _d="$1"
+  while [ ! -e "$_d" ] && [ "$_d" != "/" ]; do
+    _d="$(dirname "$_d")"
+  done
+  printf '%s\n' "$_d"
+}
+
+# Stop unless every existing part of the directory path $1 is a real directory.
+# mkdir -p, find and chown all resolve links in the middle of a path, so a link
+# there (planted by a compromised application) would hand root's work to
+# whatever it points at. $2 names the directory in the message.
+require_plain_path() {
+  _anc="$(nearest_existing "$1")"
+  _real="$(cd "$_anc" 2>/dev/null && pwd -P)" ||
+    die "$2 $1 goes through $_anc, which is not a directory"
+  [ "$_real" = "$_anc" ] ||
+    die "$2 $1 goes through a symbolic link ($_anc is really $_real); point it at the real path"
+}
+
+# Never hand over a directory that holds the application, or a system path.
+# (DATABASE_URL=file:/app/app.db would otherwise give bun /app itself and with
+# it the right to rewrite this very script.) $1 is the directory, $2 what it is
+# for, $3 how to fix it.
+refuse_unsafe_dir() {
+  case "$1" in
+    / | /app | /bin | /boot | /dev | /etc | /lib | /lib64 | /proc | /root | /run | /sbin | /sys | /usr | /var | "$APP_DIR")
+      die "refusing to use $1 as the $2; $3"
+      ;;
+  esac
+  case "$APP_DIR/" in
+    "$1"/*)
+      die "refusing to use $1 as the $2: it contains the application at $APP_DIR"
+      ;;
+  esac
+}
+
+# True when the filesystem mount covering $1 carries the noexec flag. findmnt
+# (util-linux) reads the mount table with its escapes decoded; without it
+# /proc/mounts is parsed here (the longest mount point that is a prefix of the
+# path wins). A mount that cannot be found counts as not noexec.
 mounted_noexec() {
-  awk -v p="$1" '
-    { m = $2; gsub(/\\040/, " ", m) }
+  if command -v findmnt >/dev/null 2>&1; then
+    if _opts="$(findmnt -n -o OPTIONS -T "$1" 2>/dev/null)" && [ -n "$_opts" ]; then
+      case ",$_opts," in
+        *,noexec,*) return 0 ;;
+        *) return 1 ;;
+      esac
+    fi
+  fi
+  # The path goes in through the environment: awk -v would turn a backslash
+  # in it into an escape sequence.
+  MOUNT_PATH="$1" awk '
+    # /proc/mounts writes a space, tab, newline and backslash as \ooo (octal).
+    function decode(s,   out, d) {
+      out = ""
+      while (match(s, /\\[0-7][0-7][0-7]/)) {
+        d = substr(s, RSTART + 1, 3)
+        out = out substr(s, 1, RSTART - 1) \
+          sprintf("%c", substr(d, 1, 1) * 64 + substr(d, 2, 1) * 8 + substr(d, 3, 1))
+        s = substr(s, RSTART + RLENGTH)
+      }
+      return out s
+    }
+    BEGIN { p = ENVIRON["MOUNT_PATH"] }
+    { m = decode($2) }
     m == "/" || p == m || index(p, m "/") == 1 {
       if (length(m) >= best) { best = length(m); opts = $4 }
     }
@@ -46,41 +128,32 @@ mounted_noexec() {
       n = split(opts, a, ",")
       for (i = 1; i <= n; i++) if (a[i] == "noexec") exit 0
       exit 1
-    }' /proc/mounts
+    }' /proc/mounts 2>/dev/null
 }
 
-if [ "$(id -u)" = "0" ]; then
-  APP_DIR="$(cd "$(dirname "$0")" && pwd -P)"
-  DB_PATH="/app/data/app.db"
-  case "${DATABASE_URL:-}" in
-    file:*)
-      DB_PATH="${DATABASE_URL#file:}"
-      DB_PATH="${DB_PATH#//}"
-      ;;
-  esac
-  DATA_DIR="$(dirname "$DB_PATH")"
-  mkdir -p "$DATA_DIR"
-  DATA_REAL="$(cd "$DATA_DIR" && pwd -P)"
+APP_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+DB_PATH="/app/data/app.db"
+case "${DATABASE_URL:-}" in
+  file:*)
+    DB_PATH="${DATABASE_URL#file:}"
+    DB_PATH="${DB_PATH#//}"
+    ;;
+esac
+DATA_DIR="$(normalize_path "$(dirname "$DB_PATH")")"
+ATT_DIR="$(normalize_path "${ISSUE_ATTACHMENTS_DIR:-$DATA_DIR/attachments}")"
 
-  # Never hand over a directory that holds the application, or a system path.
-  # (DATABASE_URL=file:/app/app.db would otherwise give bun /app itself and
-  # with it the right to rewrite this very script.)
-  case "$DATA_REAL" in
-    / | /app | /bin | /boot | /dev | /etc | /lib | /lib64 | /proc | /root | /run | /sbin | /sys | /usr | /var | "$APP_DIR")
-      die "refusing to use $DATA_REAL as the data directory; point DATABASE_URL at a dedicated directory such as /app/data/app.db"
-      ;;
-  esac
-  case "$APP_DIR/" in
-    "$DATA_REAL"/*)
-      die "refusing to use $DATA_REAL as the data directory: it contains the application at $APP_DIR"
-      ;;
-  esac
+if [ "$(id -u)" = "0" ]; then
+  # Both directories are checked before either is created, so nothing is made
+  # or changed through a link.
+  require_plain_path "$DATA_DIR" "the data directory"
+  refuse_unsafe_dir "$DATA_DIR" "data directory" "point DATABASE_URL at a dedicated directory such as /app/data/app.db"
+  require_plain_path "$ATT_DIR" "the attachments directory"
+  refuse_unsafe_dir "$ATT_DIR" "attachments directory" "point ISSUE_ATTACHMENTS_DIR at a dedicated directory"
+  mkdir -p "$DATA_DIR" "$ATT_DIR"
 
   # The database directory itself and the SQLite files (db, -wal, -shm,
   # -journal) only, and only plain files with a single link.
-  if [ ! -L "$DATA_DIR" ] && [ -d "$DATA_DIR" ]; then
-    give_to_user "$DATA_DIR"
-  fi
+  give_to_user "$DATA_DIR"
   for f in "$DB_PATH" "$DB_PATH"-*; do
     [ -L "$f" ] && continue
     [ -f "$f" ] || continue
@@ -88,44 +161,33 @@ if [ "$(id -u)" = "0" ]; then
     give_to_user "$f"
   done
 
-  # Attachment blobs: the configured directory, else attachments/ beside the DB.
-  ATT_DIR="${ISSUE_ATTACHMENTS_DIR:-$DATA_DIR/attachments}"
-  mkdir -p "$ATT_DIR"
-  ATT_REAL="$(cd "$ATT_DIR" && pwd -P)"
-  case "$ATT_REAL" in
-    / | /app | /bin | /boot | /dev | /etc | /lib | /lib64 | /proc | /root | /run | /sbin | /sys | /usr | /var | "$APP_DIR")
-      die "refusing to use $ATT_REAL as the attachments directory"
-      ;;
-  esac
-  case "$APP_DIR/" in
-    "$ATT_REAL"/*)
-      die "refusing to use $ATT_REAL as the attachments directory: it contains the application at $APP_DIR"
-      ;;
-  esac
-  if [ -L "$ATT_DIR" ]; then
-    warn "$ATT_DIR is a symbolic link; leaving its ownership alone"
-  else
-    # -P: never follow a link; -xdev: stay on this filesystem; the type tests
-    # keep links, devices and sockets out; -links 1 keeps hard links to files
-    # elsewhere (the application's, say) out.
-    find -P "$ATT_DIR" -xdev ! -user "$RUN_USER" \
-      \( -type d -o \( -type f -links 1 \) \) \
-      -exec chown -h "$RUN_USER:$RUN_USER" {} + ||
-      warn "could not change the owner of some files under $ATT_DIR"
-  fi
-
-  # An uploaded file must never run. The deployment mounts the attachments on a
-  # noexec filesystem and sets REQUIRE_NOEXEC_ATTACHMENTS=1; a mount that does
-  # not carry the flag (a bind mount only inherits it from a source that was
-  # mounted noexec on the host) stops the boot here instead of running without
-  # the protection. Set it to 0 only for a throwaway development stack.
-  if [ "${REQUIRE_NOEXEC_ATTACHMENTS:-0}" = "1" ] && ! mounted_noexec "$ATT_REAL"; then
-    die "$ATT_REAL is not on a noexec mount, but REQUIRE_NOEXEC_ATTACHMENTS=1. Mount the host directory behind it noexec (see the liz-whiteboard-mcp README, "Attachments volume"), or set REQUIRE_NOEXEC_ATTACHMENTS=0 for a development stack."
-  fi
-
-  exec setpriv --reuid="$RUN_USER" --regid="$RUN_USER" --init-groups --no-new-privs "$0" "$@"
+  # Attachment blobs. -P: never follow a link; -xdev: stay on this filesystem;
+  # the type tests keep links, devices and sockets out; -links 1 keeps hard
+  # links to files elsewhere (the application's, say) out.
+  find -P "$ATT_DIR" -xdev ! -user "$RUN_USER" \
+    \( -type d -o \( -type f -links 1 \) \) \
+    -exec chown -h "$RUN_USER:$RUN_USER" {} + ||
+    warn "could not change the owner of some files under $ATT_DIR"
 fi
 
+# An uploaded file must never run. The deployment mounts the attachments on a
+# noexec filesystem and sets REQUIRE_NOEXEC_ATTACHMENTS=1; a mount that does
+# not carry the flag (a bind mount only inherits it from a source that was
+# mounted noexec on the host) stops the boot here instead of running without
+# the protection. This runs for every user: a container started with --user, or
+# under Kubernetes runAsUser, skips the root block above but not this check.
+# Set it to 0 only for a throwaway development stack.
+if [ "${REQUIRE_NOEXEC_ATTACHMENTS:-0}" = "1" ]; then
+  ATT_PROBE="$(nearest_existing "$ATT_DIR")"
+  ATT_REAL="$(cd "$ATT_PROBE" 2>/dev/null && pwd -P)" ||
+    die "cannot resolve the attachments directory $ATT_DIR"
+  mounted_noexec "$ATT_REAL" ||
+    die "$ATT_REAL is not on a noexec mount (or the mount table could not be read), but REQUIRE_NOEXEC_ATTACHMENTS=1. Mount the host directory behind it noexec (see the liz-whiteboard-mcp README, 'Attachments volume'), or set REQUIRE_NOEXEC_ATTACHMENTS=0 for a development stack."
+fi
+
+if [ "$(id -u)" = "0" ]; then
+  exec setpriv --reuid="$RUN_USER" --regid="$RUN_USER" --init-groups --no-new-privs "$0" "$@"
+fi
 # The data layer creates the SQLite schema on first connection (src/db.ts runs
 # the CREATE TABLE IF NOT EXISTS statements), so booting needs no separate
 # "apply schema" step.

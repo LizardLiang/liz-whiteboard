@@ -22,6 +22,9 @@ const server = createServer((req, res) => {
     case '/own':
       res.writeHead(200, { 'content-security-policy': ATTACHMENT })
       break
+    case '/own-list':
+      res.writeHead(200, ['Content-Security-Policy', ATTACHMENT])
+      break
     case '/own-set':
       res.setHeader('Content-Security-Policy', ATTACHMENT)
       res.writeHead(200)
@@ -57,6 +60,7 @@ describe('ensureDefaultCsp (S-4)', () => {
 
   it('leaves a policy the handler chose alone', async () => {
     expect(await csp('/own')).toEqual([200, ATTACHMENT])
+    expect(await csp('/own-list')).toEqual([200, ATTACHMENT])
     expect(await csp('/own-set')).toEqual([200, ATTACHMENT])
   })
 })

@@ -11,7 +11,7 @@
 //
 // Two things are deliberately DIFFERENT from that block, both forced:
 //
-//  1. Authorisation goes through `requireCanvasBoardRole`, not `requireRole`.
+//  1. Per-event authorisation goes through `requireCanvasBoardRole`, not `requireRole`.
 //     A canvas board is a separate table, so resolving its project through
 //     `getWhiteboardProjectId` returns null and every event would be denied as
 //     not-found. Same checks, different resolver.

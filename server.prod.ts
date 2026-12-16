@@ -16,7 +16,8 @@ import { fileURLToPath } from 'node:url'
 import { middleware } from './.output/server/index.mjs'
 import { initializeSocketIO } from './src/routes/api/collaboration'
 import { ensureDefaultCsp } from './src/lib/csp'
-import type { IncomingMessage, ServerResponse } from 'node:http'
+import { decodeRequestPath } from './src/lib/request-path'
+import type { ServerResponse } from 'node:http'
 
 const port = Number(process.env.PORT) || 3000
 const host = process.env.HOST || '0.0.0.0'
@@ -49,12 +50,9 @@ const MIME_TYPES: Record<string, string> = {
 }
 
 async function serveStatic(
-  req: IncomingMessage,
+  pathname: string,
   res: ServerResponse,
 ): Promise<boolean> {
-  const url = new URL(req.url || '/', `http://${req.headers.host}`)
-  const pathname = decodeURIComponent(url.pathname)
-
   // Prevent directory traversal
   if (pathname.includes('..')) return false
 
@@ -85,15 +83,41 @@ async function serveStatic(
 }
 
 const server = createServer(async (req, res) => {
-  // Try serving static files first (bypasses SSR auth)
-  const served = await serveStatic(req, res)
-  if (!served) {
-    // routeRules never reach a redirect or an error page; see src/lib/csp.ts.
-    ensureDefaultCsp(res)
-    middleware(req, res)
+  try {
+    // A request line or Host header that does not parse is the client's
+    // mistake: answer 400, never let it throw out of this callback.
+    const pathname = decodeRequestPath(req.url, req.headers.host)
+    if (pathname === null) {
+      res.writeHead(400, { 'Content-Type': 'text/plain' })
+      res.end('Bad Request')
+      return
+    }
+    // Try serving static files first (bypasses SSR auth)
+    const served = await serveStatic(pathname, res)
+    if (!served) {
+      // routeRules never reach a redirect or an error page; see src/lib/csp.ts.
+      ensureDefaultCsp(res)
+      await middleware(req, res)
+    }
+  } catch (error) {
+    console.error('[server] request failed', req.method, error)
+    if (!res.headersSent) {
+      res.writeHead(500, { 'Content-Type': 'text/plain' })
+      res.end('Internal Server Error')
+    } else {
+      res.destroy()
+    }
   }
 })
 
+// A bug in one request must not stop every connected user's server. Log it and
+// keep serving; the request's own callback answers 500 above.
+process.on('unhandledRejection', (reason) => {
+  console.error('[server] unhandled rejection', reason)
+})
+process.on('uncaughtException', (error) => {
+  console.error('[server] uncaught exception', error)
+})
 // Attach Socket.IO to the HTTP server (sets up namespaces, auth, etc.)
 initializeSocketIO(server)
 

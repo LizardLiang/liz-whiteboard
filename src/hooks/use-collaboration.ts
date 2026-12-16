@@ -35,6 +35,9 @@ export interface ActiveUser {
 /**
  * Connection state
  */
+/** How long after a server_error cut the client waits before reconnecting. */
+const SERVER_ERROR_RECONNECT_MS = 3000
+
 export type ConnectionState = 'disconnected' | 'connecting' | 'connected'
 
 /**
@@ -228,9 +231,14 @@ export function useCollaboration(
       },
     )
 
+    // Set while the server has cut this socket over its own fault and a
+    // reconnect is scheduled, so the disconnect that follows reads as
+    // connecting (the amber banner), not a lost connection.
+    let serverErrorReconnect: ReturnType<typeof setTimeout> | null = null
+
     socket.on('disconnect', (reason) => {
       console.log('Disconnected from whiteboard:', reason)
-      setConnectionState('disconnected')
+      setConnectionState(serverErrorReconnect ? 'connecting' : 'disconnected')
       setSessionId(null)
     })
 
@@ -325,6 +333,20 @@ export function useCollaboration(
       }
     })
 
+    // The server cut this socket because it could not check the session (a
+    // database fault), not because the session ended. A server-side disconnect
+    // is never retried by socket.io itself, so reconnect here once the fault
+    // has had a moment to clear.
+    socket.on('server_error', () => {
+      console.warn('Server could not verify the connection — reconnecting')
+      setConnectionState('connecting')
+      if (serverErrorReconnect) clearTimeout(serverErrorReconnect)
+      serverErrorReconnect = setTimeout(() => {
+        serverErrorReconnect = null
+        if (!socket.connected) socket.connect()
+      }, SERVER_ERROR_RECONNECT_MS)
+    })
+
     // Error handler
     socket.on(
       'error',
@@ -376,6 +398,7 @@ export function useCollaboration(
     // Cleanup on unmount
     return () => {
       clearInterval(heartbeatInterval)
+      if (serverErrorReconnect) clearTimeout(serverErrorReconnect)
       console.log('Cleaning up collaboration connection')
       // Before the socket goes, so anything still waiting for a connection
       // that will now never arrive gets its ack and rolls back, rather than

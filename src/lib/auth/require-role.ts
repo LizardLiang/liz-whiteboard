@@ -221,26 +221,7 @@ export function canvasBoardProjectIfRole(
   )
 }
 
-/**
- * The issue-board counterpart of `requireRole`: resolves the project through
- * `getIssueBoardProjectId`, then applies the identical checks.
- */
-export async function requireIssueBoardRole(
-  socket: {
-    data: { userId: string }
-    emit: (e: string, p: WSAuthErrorPayload) => void
-  },
-  boardId: string,
-  eventName: string,
-  minRole: EffectiveRole = 'EDITOR',
-): Promise<boolean> {
-  return (
-    (await issueBoardProjectIfRole(socket, boardId, eventName, minRole)) ===
-    null
-  )
-}
-
-/** Like `requireIssueBoardRole`, but returns the project id when allowed. */
+/** The issue-board counterpart of `canvasBoardProjectIfRole`: returns the project id when allowed. */
 export function issueBoardProjectIfRole(
   socket: {
     data: { userId: string }

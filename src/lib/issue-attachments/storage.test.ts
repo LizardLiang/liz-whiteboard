@@ -6,6 +6,7 @@
 // extension.
 
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -102,6 +103,18 @@ describe('Uploaded file has no execute permission (storage)', () => {
       process.env.DATABASE_URL = prior
     }
   })
+
+  // Windows marks a 0o400 file read-only for every handle, so no handle can refresh it.
+  it.skipIf(process.platform === 'win32')(
+    'accepts a duplicate upload when the stored blob is read-only (S-R3-9)',
+    () => {
+      const bytes = new Uint8Array([1, 2, 3, 4])
+      const sha = writeBlob(bytes)
+      chmodSync(blobPath(sha), 0o400)
+      expect(writeBlob(bytes)).toBe(sha)
+      expect(readBlob(sha)?.length).toBe(4)
+    },
+  )
 
   it('stores identical bytes once and leaves no temp file behind', () => {
     const bytes = new Uint8Array([1, 2, 3])

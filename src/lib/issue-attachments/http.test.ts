@@ -1005,6 +1005,43 @@ function stalledUpload(cookie: string, boardId: string) {
 }
 
 describe('Uploads in flight per user (N6)', () => {
+  it('a 429 for no free slot does not spend a per-user rate-limit token (S-R3-14)', async () => {
+    const w = await world()
+    const stalled = Array.from({ length: MAX_UPLOADS_IN_FLIGHT_PER_USER }, () =>
+      stalledUpload(w.cookies.editor, w.board.id),
+    )
+    const running = stalled.map((s) => handleUploadRequest(s.request))
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
+    // 100 refusals: more than the 60-per-minute budget they would have spent.
+    for (let i = 0; i < 100; i++) {
+      const refused = await handleUploadRequest(
+        upload({
+          cookie: w.cookies.editor,
+          boardId: w.board.id,
+          name: 'x.bin',
+          type: '',
+          bytes: new Uint8Array([9]),
+        }),
+      )
+      expect(refused.status).toBe(429)
+      expect(refused.headers.get('Retry-After')).toBe('5')
+    }
+
+    for (const s of stalled) s.abort()
+    await Promise.all(running)
+    const after = await handleUploadRequest(
+      upload({
+        cookie: w.cookies.editor,
+        boardId: w.board.id,
+        name: 'y.bin',
+        type: '',
+        bytes: new Uint8Array([10]),
+      }),
+    )
+    expect(after.status).toBe(201)
+  })
+
   it('answers 429 beyond the slot limit and frees a slot when an upload ends', async () => {
     const w = await world()
     const stalled = Array.from({ length: MAX_UPLOADS_IN_FLIGHT_PER_USER }, () =>

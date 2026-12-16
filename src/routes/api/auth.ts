@@ -172,29 +172,18 @@ export const logoutUser = createServerFn({ method: 'POST' }).handler(
     const { getRequest, setResponseHeader } = await import(
       '@tanstack/react-start/server'
     )
-    const { db } = await import('@/db')
     const { parseSessionCookie, buildClearCookieHeader } = await import(
       '@/lib/auth/cookies'
     )
-    const { deleteAuthSession } = await import('@/data/session')
-    const { hashToken } = await import('@/lib/auth/session')
-    const { disconnectSession } = await import('@/lib/auth/socket-guard')
+    const { endSessionByToken } = await import('@/lib/auth/logout')
 
     const request = getRequest()
     const cookieHeader = request.headers.get('cookie')
     const token = parseSessionCookie(cookieHeader)
 
     if (token) {
-      const tokenHash = hashToken(token)
-      // Find and delete the session
-      const session = db
-        .prepare('SELECT "id", "userId" FROM "Session" WHERE "tokenHash" = ?')
-        .get(tokenHash) as { id: string; userId: string } | undefined
-      if (session) {
-        await deleteAuthSession(session.id)
-        disconnectSession(session.id)
-        console.log(`[auth] User logged out: ${session.userId}`)
-      }
+      const userId = await endSessionByToken(token)
+      if (userId) console.log(`[auth] User logged out: ${userId}`)
     }
 
     setResponseHeader('Set-Cookie', buildClearCookieHeader())

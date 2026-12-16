@@ -304,7 +304,7 @@ function setupWhiteboardNamespace(ioServer: SocketIOServer): void {
     // whiteboard's project before creating any session or emitting any data.
     // The io.use() handshake middleware only validates authentication, not
     // project-level RBAC — any authenticated user could otherwise join any
-    // whiteboard's live collab namespace. Reuses requireRole (AD-1) so the
+    // whiteboard's live collab namespace. Reuses whiteboardProjectIfRole (AD-1) so the
     // emitted payload matches the canonical SEC-ERR-02 shape the client expects
     // ({ code: 'FORBIDDEN', event, message }) and fail-closed behavior is shared
     // with every other gated event.

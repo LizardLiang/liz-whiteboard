@@ -4,9 +4,10 @@
 // buckets, the bearer-token prologue, a size-capped JSON body read, and the one 403 answer.
 //
 // Rate limit: 600/60s per IP before auth (a flood guard for the token check and the body
-// read), then 120/60s per JWT subject (the real per-actor budget). `extractClientIp` reads
-// x-forwarded-for and the MCP server calls these routes directly with no such header, so a
-// per-IP bucket alone would be one shared bucket for every MCP user.
+// read), then 120/60s per JWT subject (the real per-actor budget). `extractClientIp` answers
+// "unknown" unless TRUST_PROXY names the proxy hops in front of the app, and the MCP server
+// calls these routes directly with no x-forwarded-for, so a per-IP bucket alone would be one
+// shared bucket for every MCP user.
 
 import type { z } from 'zod'
 import { createFixedWindowRateLimiter, extractClientIp } from '@/lib/rate-limit'
@@ -44,13 +45,14 @@ export function jsonError(
   )
 }
 
+/** The one 403 message, shared by the HTTP routes and the upload route. */
+export const FORBIDDEN_MESSAGE =
+  'You do not have access to perform this action, or it does not exist.'
+
 /**
  * The answer for a row that does not exist and for a row the caller may not touch. One
  * response for both, so a holder of a valid token cannot probe which ids exist (SEC-ERR-03).
  */
-export const FORBIDDEN_MESSAGE =
-  'You do not have access to perform this action, or it does not exist.'
-
 export function forbiddenResponse(): Response {
   return jsonError('FORBIDDEN', FORBIDDEN_MESSAGE, 403)
 }

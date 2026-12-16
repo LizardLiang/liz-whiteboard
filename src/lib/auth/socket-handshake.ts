@@ -8,7 +8,8 @@
 // fix lands on one path and not the other.
 //
 // This middleware authenticates only. Project-level RBAC is a separate,
-// per-namespace step (`requireRole` / `requireCanvasBoardRole`) — an
+// per-namespace step (`whiteboardProjectIfRole` / `canvasBoardProjectIfRole` at
+// admission, `requireRole` / `requireCanvasBoardRole` per event) — an
 // authenticated user is not thereby authorised for any particular board.
 
 import { parseSessionCookie } from '@/lib/auth/cookies'

@@ -105,6 +105,46 @@ describe('recheckTrackedSockets', () => {
       log.mockRestore()
     }
     expect(socket.disconnected).toBe(true)
+    // the session may be fine: the client must reconnect, not show the sign-in modal
+    expect(socket.emitted).toContain('server_error')
+    expect(socket.emitted).not.toContain('session_expired')
+  })
+
+  it('cuts with server_error, not session_expired, when the role lookup keeps failing', async () => {
+    const owner = makeUser()
+    const project = makeProject({ ownerId: owner.id })
+    const socket = fakeSocket({
+      userId: owner.id,
+      sessionId: '',
+      sessionExpiresAt: Date.now() + 60_000,
+      projectId: project.id,
+    })
+    trackSocket(socket)
+    const prepare = vi.spyOn(db, 'prepare').mockImplementation(() => {
+      throw new Error('database is locked')
+    })
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      expect(await recheckTrackedSockets()).toBe(1)
+    } finally {
+      prepare.mockRestore()
+      log.mockRestore()
+    }
+    expect(socket.emitted).toEqual(['server_error'])
+  })
+
+  it('cuts a socket whose session row is gone with session_expired', async () => {
+    const owner = makeUser()
+    const project = makeProject({ ownerId: owner.id })
+    const socket = fakeSocket({
+      userId: owner.id,
+      sessionId: 'deleted-session',
+      sessionExpiresAt: Date.now() + 60_000,
+      projectId: project.id,
+    })
+    trackSocket(socket)
+    expect(await recheckTrackedSockets()).toBe(1)
+    expect(socket.emitted).toEqual(['session_expired'])
   })
 
   it('does not overlap: a tick during a running tick returns at once', async () => {
@@ -158,13 +198,19 @@ describe('admitSocket', () => {
   })
 
   it('disconnects when authorisation yields no project', async () => {
-    const socket = fakeSocket({ userId: 'u', sessionExpiresAt: Date.now() + 1e5 })
+    const socket = fakeSocket({
+      userId: 'u',
+      sessionExpiresAt: Date.now() + 1e5,
+    })
     expect(await admitSocket(socket, () => Promise.resolve(null))).toBeNull()
     expect(socket.disconnected).toBe(true)
   })
 
   it('binds the project and tracks the socket on success', async () => {
-    const socket = fakeSocket({ userId: 'u', sessionExpiresAt: Date.now() + 1e5 })
+    const socket = fakeSocket({
+      userId: 'u',
+      sessionExpiresAt: Date.now() + 1e5,
+    })
     expect(await admitSocket(socket, () => Promise.resolve('proj-1'))).toBe(
       'proj-1',
     )
