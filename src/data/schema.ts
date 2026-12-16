@@ -160,7 +160,10 @@ export const createWhiteboardSchema = z.object({
 /**
  * Schema for updating an existing whiteboard
  */
-export const updateWhiteboardSchema = createWhiteboardSchema.partial()
+export const updateWhiteboardSchema = createWhiteboardSchema
+  .omit({ projectId: true })
+  .partial()
+  .strict()
 
 // ============================================================================
 // DiagramTable Schemas

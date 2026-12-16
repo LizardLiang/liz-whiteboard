@@ -177,17 +177,10 @@ export async function updateWhiteboard(
       db.prepare('SELECT * FROM "Whiteboard" WHERE "id" = ?').get(id),
     )
     if (!prior) throw new Error('Whiteboard not found')
-    const targetProjectId = validated.projectId ?? prior.projectId
-    assertFolderInProject(
-      validated.folderId ??
-        (targetProjectId !== prior.projectId ? prior.folderId : undefined),
-      targetProjectId,
-    )
+    assertFolderInProject(validated.folderId, prior.projectId)
 
     const values: Record<string, unknown> = { updatedAt: nowMs() }
     if (validated.name !== undefined) values.name = validated.name
-    if (validated.projectId !== undefined)
-      values.projectId = validated.projectId
     if (validated.folderId !== undefined) values.folderId = validated.folderId
     if (validated.canvasState !== undefined)
       values.canvasState = toDbJson(validated.canvasState)

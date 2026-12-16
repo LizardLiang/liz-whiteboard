@@ -3,6 +3,8 @@
 
 import { beforeEach, describe, expect, it } from 'vitest'
 import { createWhiteboard, updateWhiteboard } from './whiteboard'
+import { updateWhiteboardSchema } from './schema'
+import type { UpdateWhiteboard } from './schema'
 import { db } from '@/db'
 import {
   makeProject,
@@ -75,18 +77,29 @@ describe('whiteboard folder placement', () => {
     expect(folderOf(board.id)).toBeNull()
   })
 
-  it('refuses a project move that would leave the board in its old folder', async () => {
+  it('refuses to move a whiteboard into another project', async () => {
     const user = makeUser()
     const mine = makeProject({ ownerId: user.id })
     const other = makeProject({ ownerId: user.id })
-    const folder = insertFolder(mine.id, 'Mine')
     const board = makeWhiteboard({ projectId: mine.id })
-    await updateWhiteboard(board.id, { folderId: folder })
 
-    await expect(
-      updateWhiteboard(board.id, { projectId: other.id }),
-    ).rejects.toThrow('Folder not found')
-    expect(folderOf(board.id)).toBe(folder)
+    const move = { projectId: other.id } as unknown as UpdateWhiteboard
+    await expect(updateWhiteboard(board.id, move)).rejects.toThrow()
+    expect(() => updateWhiteboardSchema.parse(move)).toThrow()
+    const row = db
+      .prepare('SELECT "projectId" FROM "Whiteboard" WHERE "id" = ?')
+      .get(board.id) as { projectId: string }
+    expect(row.projectId).toBe(mine.id)
+  })
+
+  it('still renames a whiteboard', async () => {
+    const user = makeUser()
+    const mine = makeProject({ ownerId: user.id })
+    const board = makeWhiteboard({ projectId: mine.id })
+
+    const updated = await updateWhiteboard(board.id, { name: 'Renamed' })
+    expect(updated.name).toBe('Renamed')
+    expect(updated.projectId).toBe(mine.id)
   })
 
   it('moves a whiteboard into a folder of its own project', async () => {
