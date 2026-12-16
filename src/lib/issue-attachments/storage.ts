@@ -120,10 +120,10 @@ export function writeBlob(bytes: Uint8Array): string {
 /**
  * Open a path for reading without following a symlink and keep the handle
  * only when it is a regular file, judged by `fstat` on that handle. Returns
- * null when the path is missing, a link, or not a plain file. $ccess is the
+ * null when the path is missing, a link, or not a plain file. `access` is the
  * O_RDONLY/O_RDWR part of the open flags (a timestamp update needs write access
- * on some platforms). (Where the
- * platform has no O_NOFOLLOW, an lstat check stands in.)
+ * on some platforms). Where the platform
+ * has no O_NOFOLLOW, an lstat check stands in.
  */
 function openRegularFile(
   path: string,

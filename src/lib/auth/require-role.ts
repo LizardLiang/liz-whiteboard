@@ -154,8 +154,7 @@ export async function requireRole(
   )
 }
 
-/** Like 
-equireRole, but returns the project id when allowed, else null. */
+/** Like `requireRole`, but returns the project id when allowed, else null. */
 export function whiteboardProjectIfRole(
   socket: {
     data: { userId: string }
@@ -202,8 +201,7 @@ export async function requireCanvasBoardRole(
   )
 }
 
-/** Like 
-equireCanvasBoardRole, but returns the project id when allowed. */
+/** Like `requireCanvasBoardRole`, but returns the project id when allowed. */
 export function canvasBoardProjectIfRole(
   socket: {
     data: { userId: string }
@@ -242,8 +240,7 @@ export async function requireIssueBoardRole(
   )
 }
 
-/** Like 
-equireIssueBoardRole, but returns the project id when allowed. */
+/** Like `requireIssueBoardRole`, but returns the project id when allowed. */
 export function issueBoardProjectIfRole(
   socket: {
     data: { userId: string }
