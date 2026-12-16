@@ -101,6 +101,10 @@ import { setupCanvasNamespace } from '@/lib/canvas-board/handlers'
 import { setupIssueNamespace } from '@/lib/issue-board/handlers'
 import { startAttachmentSweep } from '@/lib/issue-attachments/sweep'
 import { db } from '@/db'
+import {
+  SERVER_ERROR_EVENT,
+  SESSION_EXPIRED_EVENT,
+} from '@/lib/socket-protocol'
 
 // ---------------------------------------------------------------------------
 // FR-022 — Sender acknowledgement type
@@ -360,11 +364,9 @@ function setupWhiteboardNamespace(ioServer: SocketIOServer): void {
       })
     } catch (error) {
       console.error('Failed to setup collaboration session:', error)
-      socket.emit('error', {
-        event: 'connection',
-        error: 'SETUP_FAILED',
-        message: 'Failed to establish collaboration session',
-      })
+      // Past admission, so this is the server's fault (its database), not the
+      // user's access: the client reconnects instead of waiting on a reload.
+      socket.emit(SERVER_ERROR_EVENT)
       socket.disconnect(true)
     }
   })
@@ -491,7 +493,7 @@ function setupCollaborationEventHandlers(
     async (data: any, cb?: (res: AckResult) => void) => {
       // Check session expiry
       if (isSessionExpired(socket)) {
-        socket.emit('session_expired')
+        socket.emit(SESSION_EXPIRED_EVENT)
         socket.disconnect(true)
         cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
         return
@@ -556,7 +558,7 @@ function setupCollaborationEventHandlers(
     'reference:changed',
     async (_data: unknown, cb?: (res: AckResult) => void) => {
       if (isSessionExpired(socket)) {
-        socket.emit('session_expired')
+        socket.emit(SESSION_EXPIRED_EVENT)
         socket.disconnect(true)
         cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
         return
@@ -595,7 +597,7 @@ function setupCollaborationEventHandlers(
       cb?: (res: AckResult) => void,
     ) => {
       if (isSessionExpired(socket)) {
-        socket.emit('session_expired')
+        socket.emit(SESSION_EXPIRED_EVENT)
         socket.disconnect(true)
         cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
         return
@@ -747,7 +749,7 @@ function setupCollaborationEventHandlers(
     }) => {
       // Standard auth prelude — matches every other handler in this file (Apollo R2-1).
       if (isSessionExpired(socket)) {
-        socket.emit('session_expired')
+        socket.emit(SESSION_EXPIRED_EVENT)
         socket.disconnect(true)
         return
       }
@@ -796,7 +798,7 @@ function setupCollaborationEventHandlers(
       cb?: (res: AckResult) => void,
     ) => {
       if (isSessionExpired(socket)) {
-        socket.emit('session_expired')
+        socket.emit(SESSION_EXPIRED_EVENT)
         socket.disconnect(true)
         cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
         return
@@ -878,7 +880,7 @@ function setupCollaborationEventHandlers(
     'table:delete',
     async (data: { tableId: string }, cb?: (res: AckResult) => void) => {
       if (isSessionExpired(socket)) {
-        socket.emit('session_expired')
+        socket.emit(SESSION_EXPIRED_EVENT)
         socket.disconnect(true)
         cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
         return
@@ -1016,7 +1018,7 @@ function setupCollaborationEventHandlers(
   // Area creation
   socket.on('area:create', async (data: any, cb?: (res: AckResult) => void) => {
     if (isSessionExpired(socket)) {
-      socket.emit('session_expired')
+      socket.emit(SESSION_EXPIRED_EVENT)
       socket.disconnect(true)
       cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
       return
@@ -1056,7 +1058,7 @@ function setupCollaborationEventHandlers(
       cb?: (res: AckResult) => void,
     ) => {
       if (isSessionExpired(socket)) {
-        socket.emit('session_expired')
+        socket.emit(SESSION_EXPIRED_EVENT)
         socket.disconnect(true)
         cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
         return
@@ -1150,7 +1152,7 @@ function setupCollaborationEventHandlers(
       cb?: (res: MoveAckResult) => void,
     ) => {
       if (isSessionExpired(socket)) {
-        socket.emit('session_expired')
+        socket.emit(SESSION_EXPIRED_EVENT)
         socket.disconnect(true)
         cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
         return
@@ -1260,7 +1262,7 @@ function setupCollaborationEventHandlers(
     'area:delete',
     async (data: { areaId: string }, cb?: (res: AckResult) => void) => {
       if (isSessionExpired(socket)) {
-        socket.emit('session_expired')
+        socket.emit(SESSION_EXPIRED_EVENT)
         socket.disconnect(true)
         cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
         return
@@ -1343,7 +1345,7 @@ function setupCollaborationEventHandlers(
     'shape:create',
     async (data: any, cb?: (res: AckResult) => void) => {
       if (isSessionExpired(socket)) {
-        socket.emit('session_expired')
+        socket.emit(SESSION_EXPIRED_EVENT)
         socket.disconnect(true)
         cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
         return
@@ -1388,7 +1390,7 @@ function setupCollaborationEventHandlers(
       cb?: (res: AckResult) => void,
     ) => {
       if (isSessionExpired(socket)) {
-        socket.emit('session_expired')
+        socket.emit(SESSION_EXPIRED_EVENT)
         socket.disconnect(true)
         cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
         return
@@ -1468,7 +1470,7 @@ function setupCollaborationEventHandlers(
     'shape:delete',
     async (data: { shapeId: string }, cb?: (res: AckResult) => void) => {
       if (isSessionExpired(socket)) {
-        socket.emit('session_expired')
+        socket.emit(SESSION_EXPIRED_EVENT)
         socket.disconnect(true)
         cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
         return
@@ -1570,7 +1572,7 @@ function setupCollaborationEventHandlers(
     'connector:create',
     async (data: any, cb?: (res: AckResult) => void) => {
       if (isSessionExpired(socket)) {
-        socket.emit('session_expired')
+        socket.emit(SESSION_EXPIRED_EVENT)
         socket.disconnect(true)
         cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
         return
@@ -1649,7 +1651,7 @@ function setupCollaborationEventHandlers(
     'connector:delete',
     async (data: { connectorId: string }, cb?: (res: AckResult) => void) => {
       if (isSessionExpired(socket)) {
-        socket.emit('session_expired')
+        socket.emit(SESSION_EXPIRED_EVENT)
         socket.disconnect(true)
         cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
         return
@@ -1746,7 +1748,7 @@ function setupCollaborationEventHandlers(
     'column:create',
     async (data: any, cb?: (res: AckResult) => void) => {
       if (isSessionExpired(socket)) {
-        socket.emit('session_expired')
+        socket.emit(SESSION_EXPIRED_EVENT)
         socket.disconnect(true)
         cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
         return
@@ -1836,7 +1838,7 @@ function setupCollaborationEventHandlers(
       cb?: (res: AckResult) => void,
     ) => {
       if (isSessionExpired(socket)) {
-        socket.emit('session_expired')
+        socket.emit(SESSION_EXPIRED_EVENT)
         socket.disconnect(true)
         cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
         return
@@ -1924,7 +1926,7 @@ function setupCollaborationEventHandlers(
     'column:delete',
     async (data: { columnId: string }, cb?: (res: AckResult) => void) => {
       if (isSessionExpired(socket)) {
-        socket.emit('session_expired')
+        socket.emit(SESSION_EXPIRED_EVENT)
         socket.disconnect(true)
         cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
         return
@@ -2023,7 +2025,7 @@ function setupCollaborationEventHandlers(
     'column:reorder',
     async (data: unknown, cb?: (res: AckResult) => void) => {
       if (isSessionExpired(socket)) {
-        socket.emit('session_expired')
+        socket.emit(SESSION_EXPIRED_EVENT)
         socket.disconnect(true)
         cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
         return
@@ -2176,7 +2178,7 @@ function setupCollaborationEventHandlers(
   // Column duplicate
   socket.on('column:duplicate', async (data: { columnId: string }) => {
     if (isSessionExpired(socket)) {
-      socket.emit('session_expired')
+      socket.emit(SESSION_EXPIRED_EVENT)
       socket.disconnect(true)
       return
     }
@@ -2256,7 +2258,7 @@ function setupCollaborationEventHandlers(
     'relationship:create',
     async (data: any, cb?: (res: AckResult) => void) => {
       if (isSessionExpired(socket)) {
-        socket.emit('session_expired')
+        socket.emit(SESSION_EXPIRED_EVENT)
         socket.disconnect(true)
         cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
         return
@@ -2320,7 +2322,7 @@ function setupCollaborationEventHandlers(
       cb?: (res: AckResult) => void,
     ) => {
       if (isSessionExpired(socket)) {
-        socket.emit('session_expired')
+        socket.emit(SESSION_EXPIRED_EVENT)
         socket.disconnect(true)
         cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
         return
@@ -2457,7 +2459,7 @@ function setupCollaborationEventHandlers(
     'relationship:delete',
     async (data: { relationshipId: string }, cb?: (res: AckResult) => void) => {
       if (isSessionExpired(socket)) {
-        socket.emit('session_expired')
+        socket.emit(SESSION_EXPIRED_EVENT)
         socket.disconnect(true)
         cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
         return
@@ -2569,7 +2571,7 @@ function setupCollaborationEventHandlers(
     'comment:create',
     async (data: any, cb?: (res: AckResult) => void) => {
       if (isSessionExpired(socket)) {
-        socket.emit('session_expired')
+        socket.emit(SESSION_EXPIRED_EVENT)
         socket.disconnect(true)
         cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
         return
@@ -2652,7 +2654,7 @@ function setupCollaborationEventHandlers(
       cb?: (res: AckResult) => void,
     ) => {
       if (isSessionExpired(socket)) {
-        socket.emit('session_expired')
+        socket.emit(SESSION_EXPIRED_EVENT)
         socket.disconnect(true)
         cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
         return
@@ -2747,7 +2749,7 @@ function setupCollaborationEventHandlers(
       cb?: (res: AckResult) => void,
     ) => {
       if (isSessionExpired(socket)) {
-        socket.emit('session_expired')
+        socket.emit(SESSION_EXPIRED_EVENT)
         socket.disconnect(true)
         cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
         return
@@ -2826,7 +2828,7 @@ function setupCollaborationEventHandlers(
     'comment:delete',
     async (data: { commentId: string }, cb?: (res: AckResult) => void) => {
       if (isSessionExpired(socket)) {
-        socket.emit('session_expired')
+        socket.emit(SESSION_EXPIRED_EVENT)
         socket.disconnect(true)
         cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
         return

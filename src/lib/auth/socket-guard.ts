@@ -20,7 +20,10 @@ import { findEffectiveRole } from '@/data/permission'
 import { hasMinimumRole } from '@/lib/auth/permissions'
 import { RoleLookupFailedError } from '@/lib/auth/require-role'
 import { isSocketSessionExpired } from '@/lib/auth/socket-handshake'
-import { SERVER_ERROR_EVENT } from '@/lib/socket-retry'
+import {
+  SERVER_ERROR_EVENT,
+  SESSION_EXPIRED_EVENT,
+} from '@/lib/socket-protocol'
 
 // ─── Namespace names ────────────────────────────────────────────────────────
 
@@ -178,7 +181,7 @@ export function bindSocketProject(
  * session really ended (the client shows the sign-in modal), server_error
  * when the server could not check it (the client reconnects).
  */
-type CutEvent = 'session_expired' | typeof SERVER_ERROR_EVENT
+type CutEvent = typeof SESSION_EXPIRED_EVENT | typeof SERVER_ERROR_EVENT
 
 /** Close a socket, first telling the client why when it is told at all. */
 function cut(socket: GuardedSocket, event?: CutEvent): void {
@@ -211,7 +214,7 @@ export function disconnectSession(sessionId: string): number {
   let count = 0
   for (const socket of [...registry()]) {
     if (socket.data.sessionId === sessionId) {
-      cut(socket, 'session_expired')
+      cut(socket, SESSION_EXPIRED_EVENT)
       count += 1
     }
   }
@@ -269,7 +272,7 @@ export async function recheckTrackedSockets(): Promise<number> {
     let remaining: Array<GuardedSocket> = []
     for (const socket of [...registry()]) {
       if (isSocketSessionExpired(socket)) {
-        cut(socket, 'session_expired')
+        cut(socket, SESSION_EXPIRED_EVENT)
         cutCount += 1
       } else {
         remaining.push(socket)
@@ -299,7 +302,7 @@ export async function recheckTrackedSockets(): Promise<number> {
           cut(socket, SERVER_ERROR_EVENT)
           cutCount += 1
         } else if (!live.has(sid)) {
-          cut(socket, 'session_expired')
+          cut(socket, SESSION_EXPIRED_EVENT)
           cutCount += 1
         } else {
           stillOpen.push(socket)
@@ -361,7 +364,7 @@ export async function admitSocket(
   authorize: () => Promise<string | null>,
 ): Promise<string | null> {
   if (isSocketSessionExpired(socket)) {
-    cut(socket, 'session_expired')
+    cut(socket, SESSION_EXPIRED_EVENT)
     return null
   }
   let projectId: string | null

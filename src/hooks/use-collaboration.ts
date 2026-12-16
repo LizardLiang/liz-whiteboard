@@ -8,9 +8,10 @@ import type { CursorPosition } from '@/data/schema'
 import {
   SERVER_ERROR_EVENT,
   SERVER_ERROR_HANDSHAKE,
+  SESSION_EXPIRED_EVENT,
   UNAUTHORIZED_HANDSHAKE,
-  createServerErrorRetry,
-} from '@/lib/socket-retry'
+} from '@/lib/socket-protocol'
+import { createServerErrorRetry } from '@/lib/socket-retry'
 
 /**
  * How long a write made before the socket finished connecting waits for that
@@ -211,12 +212,10 @@ export function useCollaboration(
     // connection. Cleared by the next connect.
     let serverErrorCut = false
     // Reconnects after a server fault, with capped, jittered backoff, for as
-    // long as it takes. Once the outage is long the banner turns to
-    // disconnected and stays so between attempts, until a connect succeeds.
-    let longOutage = false
+    // long as it takes. Once the outage is long (`announced`) the banner turns
+    // to disconnected and stays so between attempts, until a connect succeeds.
     const serverErrorRetry = createServerErrorRetry(socket, () => {
       console.error('Server still cannot verify the connection - retrying')
-      longOutage = true
       setConnectionState('disconnected')
     })
 
@@ -246,18 +245,6 @@ export function useCollaboration(
       setIsUnauthorized(false)
       serverErrorCut = false
       reconnectionAttempts.current = 0
-
-      // Flush anything written while this connection was still being made, in
-      // the order it was written — see `pendingEmitsRef`. Drained into a local
-      // first so an ack that emits again (none does today) cannot append to
-      // the array being walked.
-      const queued = pendingEmitsRef.current
-      pendingEmitsRef.current = []
-      for (const entry of queued) {
-        clearTimeout(entry.timer)
-        if (entry.ack) socket.emit(entry.event, entry.data, entry.ack)
-        else socket.emit(entry.event, entry.data)
-      }
     })
 
     socket.on(
@@ -267,20 +254,42 @@ export function useCollaboration(
         // Admitted: only now is the server known to work. A connect that the
         // server then cuts with server_error (its role lookup failed) must keep
         // the backoff, so the retry does not restart at one second each time.
-        longOutage = false
         serverErrorRetry.reset()
         setSessionId(data.sessionId)
         setActiveUsers(data.activeUsers)
+
+        // Flush anything written while this connection was still being made, in
+        // the order it was written — see `pendingEmitsRef`. Only now: the server
+        // registers its event handlers after it admitted the socket, and a
+        // packet sent before that has no listener and is dropped. Drained into a
+        // local first so an ack that emits again (none does today) cannot append
+        // to the array being walked.
+        const queued = pendingEmitsRef.current
+        pendingEmitsRef.current = []
+        for (const entry of queued) {
+          clearTimeout(entry.timer)
+          if (entry.ack) socket.emit(entry.event, entry.data, entry.ack)
+          else socket.emit(entry.event, entry.data)
+        }
       },
     )
 
     socket.on('disconnect', (reason) => {
       console.log('Disconnected from whiteboard:', reason)
       setConnectionState(
-        serverErrorCut && !longOutage ? 'connecting' : 'disconnected',
+        serverErrorCut && !serverErrorRetry.announced()
+          ? 'connecting'
+          : 'disconnected',
       )
-      if (reason === 'io server disconnect' && serverErrorCut) {
-        serverErrorRetry.schedule()
+      if (reason === 'io server disconnect') {
+        // The server cut this socket. With a server_error it is a fault that a
+        // fresh handshake may clear: retry. Without one the server refused the
+        // connection on purpose (access removed, setup refused): an armed retry
+        // from an earlier fault must not keep reconnecting on every focus.
+        // socket.io reconnects a transport close or ping timeout by itself, and
+        // those leave the retry alone.
+        if (serverErrorCut) serverErrorRetry.schedule()
+        else serverErrorRetry.cancel()
       }
       setSessionId(null)
     })
@@ -293,7 +302,7 @@ export function useCollaboration(
       // the sign-in modal instead of waiting on a connection that cannot come.
       if (error.message === SERVER_ERROR_HANDSHAKE) {
         serverErrorCut = true
-        if (!longOutage) setConnectionState('connecting')
+        if (!serverErrorRetry.announced()) setConnectionState('connecting')
         serverErrorRetry.schedule()
         return
       }
@@ -375,7 +384,7 @@ export function useCollaboration(
 
     // Session expired: server signals that the session token is no longer valid
     // (or the handshake refused it, see connect_error above).
-    socket.on('session_expired', expireSession)
+    socket.on(SESSION_EXPIRED_EVENT, expireSession)
 
     // The server cut this socket because it could not check the session (a
     // database fault), not because the session ended. socket.io reconnects a
@@ -384,7 +393,7 @@ export function useCollaboration(
     socket.on(SERVER_ERROR_EVENT, () => {
       console.warn('Server could not verify the connection - reconnecting')
       serverErrorCut = true
-      if (!longOutage) setConnectionState('connecting')
+      if (!serverErrorRetry.announced()) setConnectionState('connecting')
     })
 
     // Error handler

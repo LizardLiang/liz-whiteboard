@@ -445,14 +445,14 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
     expect(mockSocket.connect).not.toHaveBeenCalled()
 
     act(() => {
-      vi.advanceTimersByTime(1000)
+      vi.advanceTimersByTime(2000)
     })
     expect(mockSocket.connect).toHaveBeenCalledTimes(1)
 
     // The retry is refused again: it backs off further and keeps trying.
     act(() => {
       simulateSocketEvent('connect_error', new Error('SERVER_ERROR'))
-      vi.advanceTimersByTime(2000)
+      vi.advanceTimersByTime(4000)
     })
     expect(mockSocket.connect).toHaveBeenCalledTimes(2)
     expect(onSessionExpired).not.toHaveBeenCalled()
@@ -585,7 +585,7 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
       simulateSocketEvent('disconnect', 'io server disconnect')
     })
     act(() => {
-      vi.advanceTimersByTime(1000)
+      vi.advanceTimersByTime(2000)
     })
     expect(mockSocket.connect).toHaveBeenCalledTimes(1)
 
@@ -613,7 +613,7 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
     expect(onSessionExpired).not.toHaveBeenCalled()
   })
 
-  it('other connect errors still count towards the old cap and end disconnected', () => {
+  it('other connect errors count towards the socket.io reconnection cap of 5 and end disconnected', () => {
     const { result } = renderHook(() =>
       useCollaboration('wb-test', 'user-test', vi.fn()),
     )
@@ -624,5 +624,72 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
     })
     expect(result.current.connectionState).toBe('disconnected')
     expect(mockSocket.connect).not.toHaveBeenCalled()
+  })
+
+  it('a denial after a server_error retry cancels the retry: a tab focus no longer reconnects (R6-1)', () => {
+    const { result } = renderHook(() =>
+      useCollaboration('wb-test', 'user-test', vi.fn()),
+    )
+    act(() => {
+      simulateSocketEvent('connect_error', new Error('SERVER_ERROR'))
+      vi.advanceTimersByTime(2000)
+    })
+    expect(mockSocket.connect).toHaveBeenCalledTimes(1)
+
+    // The retry connects, then admission finds the role gone.
+    act(() => {
+      simulateSocketEvent('connect')
+      simulateSocketEvent('error', {
+        code: 'FORBIDDEN',
+        event: 'connection',
+        message: 'denied',
+      })
+      simulateSocketEvent('disconnect', 'io server disconnect')
+    })
+    expect(result.current.isUnauthorized).toBe(true)
+
+    act(() => {
+      window.dispatchEvent(new Event('online'))
+      document.dispatchEvent(new Event('visibilitychange'))
+      vi.advanceTimersByTime(60_000)
+    })
+    expect(mockSocket.connect).toHaveBeenCalledTimes(1)
+    expect(result.current.isUnauthorized).toBe(true)
+  })
+
+  it('a transport close does not cancel an armed retry', () => {
+    renderHook(() => useCollaboration('wb-test', 'user-test', vi.fn()))
+    act(() => {
+      simulateSocketEvent('connect_error', new Error('SERVER_ERROR'))
+      simulateSocketEvent('disconnect', 'transport close')
+      vi.advanceTimersByTime(2000)
+    })
+    expect(mockSocket.connect).toHaveBeenCalledTimes(1)
+  })
+
+  it('writes made before admission wait for connected, not for the transport connect (T-2)', () => {
+    const { result } = renderHook(() =>
+      useCollaboration('wb-test', 'user-test', vi.fn()),
+    )
+    mockSocket.connected = false
+    Object.assign(mockSocket, { active: true })
+    act(() => {
+      result.current.emit('shape:update', { shapeId: 's1' })
+    })
+    expect(mockSocket.emit).not.toHaveBeenCalled()
+
+    mockSocket.connected = true
+    act(() => {
+      simulateSocketEvent('connect')
+    })
+    expect(mockSocket.emit).not.toHaveBeenCalled()
+
+    act(() => {
+      simulateSocketEvent('connected', { sessionId: 's', activeUsers: [] })
+    })
+    expect(mockSocket.emit).toHaveBeenCalledWith('shape:update', {
+      shapeId: 's1',
+    })
+    Object.assign(mockSocket, { active: undefined })
   })
 })

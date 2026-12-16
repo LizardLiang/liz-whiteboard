@@ -24,20 +24,17 @@ import {
 } from 'vitest'
 
 import { getRequest, setResponseHeader } from '@tanstack/react-start/server'
+import type * as SessionData from '@/data/session'
 import { db, genId, mapUser, nowMs, toDbDate, transaction } from '@/db'
 import { findUserByEmail } from '@/data/user'
 import { findProjectById } from '@/data/project'
-import { deleteAuthSession } from '@/data/session'
+import { deleteAuthSessionStrict } from '@/data/session'
+import { LOGOUT_FAILED, endSessionFromCookie } from '@/lib/auth/logout'
 import { hashPassword, verifyPassword } from '@/lib/auth/password'
-import {
-  createUserSession,
-  hashToken,
-  validateSessionToken,
-} from '@/lib/auth/session'
+import { createUserSession, validateSessionToken } from '@/lib/auth/session'
 import {
   buildClearCookieHeader,
   buildSetCookieHeader,
-  parseSessionCookie,
 } from '@/lib/auth/cookies'
 import {
   checkLockout,
@@ -47,6 +44,14 @@ import {
 import { makeProject, makeUser, resetDb } from '@/test/db-helpers'
 
 const GENERIC_AUTH_ERROR = 'Invalid email or password'
+
+vi.mock('@/data/session', async (importOriginal) => {
+  const actual = await importOriginal<typeof SessionData>()
+  return {
+    ...actual,
+    deleteAuthSessionStrict: vi.fn(actual.deleteAuthSessionStrict),
+  }
+})
 
 // Mock only the TanStack Start server context — there is no real HTTP request.
 vi.mock('@tanstack/react-start/server', () => ({
@@ -152,24 +157,10 @@ async function loginUserHandler(data: {
 }
 
 async function logoutUserHandler() {
-  const request = (getRequest as any)()
-  const cookieHeader = request.headers.get('cookie')
-  const token = parseSessionCookie(cookieHeader)
-
-  if (token) {
-    const tokenHash = hashToken(token)
-    const session = db
-      .prepare('SELECT "id", "userId" FROM "Session" WHERE "tokenHash" = ?')
-      .get(tokenHash) as { id: string; userId: string } | undefined
-    if (session) {
-      await deleteAuthSession(session.id)
-    }
-  }
-
+  await endSessionFromCookie((getRequest as any)().headers.get('cookie'))
   ;(setResponseHeader as any)('Set-Cookie', buildClearCookieHeader())
   return { success: true, redirect: '/login' }
 }
-
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
@@ -495,6 +486,29 @@ describe('logoutUser', () => {
       expect.stringContaining('Max-Age=0'),
     )
     expect(result.redirect).toBe('/login')
+  })
+
+  // P-5: a delete that fails must not read as "logged out".
+  it('keeps the cookie and throws when the session row cannot be deleted', async () => {
+    const user = makeUser({ email: 'alice@example.com' })
+    const { token } = await createUserSession(user.id, false)
+    ;(getRequest as any).mockReturnValue(
+      new Request('http://localhost/', {
+        headers: { cookie: `session_token=${token}` },
+      }),
+    )
+    vi.mocked(deleteAuthSessionStrict).mockRejectedValueOnce(
+      new Error('database is locked'),
+    )
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await expect(logoutUserHandler()).rejects.toThrow(LOGOUT_FAILED)
+
+    expect(setResponseHeader).not.toHaveBeenCalled()
+    expect(countSessionsForUser(user.id)).toBe(1)
+    expect(await validateSessionToken(token)).not.toBeNull()
+    expect(log).toHaveBeenCalled()
+    log.mockRestore()
   })
 })
 

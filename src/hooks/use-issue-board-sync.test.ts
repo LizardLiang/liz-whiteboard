@@ -69,7 +69,7 @@ describe('useIssueBoardSync: a server_error cut or refused handshake is retried'
     renderHook(() => useIssueBoardSync('b1'))
     handlers.get('connect_error')!(new Error('SERVER_ERROR'))
     expect(mockSocket.connect).not.toHaveBeenCalled()
-    vi.advanceTimersByTime(1000)
+    vi.advanceTimersByTime(2000)
     expect(mockSocket.connect).toHaveBeenCalledTimes(1)
   })
 
@@ -137,6 +137,28 @@ describe('useIssueBoardSync: a server_error cut or refused handshake is retried'
     handlers.get('connect_error')!(new Error('UNAUTHORIZED'))
     window.dispatchEvent(new Event('online'))
     vi.advanceTimersByTime(60_000)
+    expect(mockSocket.connect).toHaveBeenCalledTimes(1)
+  })
+
+  it('a denial after a server_error retry cancels the retry: a tab focus no longer reconnects (R6-1)', () => {
+    renderHook(() => useIssueBoardSync('b1'))
+    handlers.get('connect_error')!(new Error('SERVER_ERROR'))
+    vi.advanceTimersByTime(2000)
+    expect(mockSocket.connect).toHaveBeenCalledTimes(1)
+
+    handlers.get('connect')!()
+    handlers.get('disconnect')!('io server disconnect')
+    window.dispatchEvent(new Event('online'))
+    document.dispatchEvent(new Event('visibilitychange'))
+    vi.advanceTimersByTime(60_000)
+    expect(mockSocket.connect).toHaveBeenCalledTimes(1)
+  })
+
+  it('a transport close does not cancel an armed retry', () => {
+    renderHook(() => useIssueBoardSync('b1'))
+    handlers.get('connect_error')!(new Error('SERVER_ERROR'))
+    handlers.get('disconnect')!('transport close')
+    vi.advanceTimersByTime(2000)
     expect(mockSocket.connect).toHaveBeenCalledTimes(1)
   })
 

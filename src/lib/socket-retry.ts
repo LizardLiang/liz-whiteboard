@@ -14,27 +14,22 @@
 // refused again and a session that ended answers UNAUTHORIZED (which the hook
 // handles by cancelling the retry).
 
-/** The handshake error the server sends when the session lookup fails. */
-export const SERVER_ERROR_HANDSHAKE = 'SERVER_ERROR'
-/** The handshake error that means the session is gone. */
-export const UNAUTHORIZED_HANDSHAKE = 'UNAUTHORIZED'
-/** The event the server sends before it cuts a socket over its own fault. */
-export const SERVER_ERROR_EVENT = 'server_error'
-
 export const SERVER_ERROR_BASE_DELAY_MS = 1_000
 export const SERVER_ERROR_MAX_DELAY_MS = 15_000
 /** Attempts after which the caller is told the outage is long. */
 export const SERVER_ERROR_LONG_OUTAGE_ATTEMPTS = 6
 
 /**
- * Delay before retry number `attempt` (1-based): exponential from the base,
- * capped, then scaled by a random factor in [0.5, 1) so no two clients line up.
+ * Delay before retry number `attempt` (1-based): the ceiling doubles from twice
+ * the base (so the first retry already spreads over a full second, 1 to 2 s),
+ * is capped, and the delay is the ceiling scaled by a random factor in
+ * [0.5, 1) so no two clients line up.
  */
 export function serverErrorDelayMs(
   attempt: number,
   random: () => number = Math.random,
 ): number {
-  const exponential = SERVER_ERROR_BASE_DELAY_MS * 2 ** Math.max(0, attempt - 1)
+  const exponential = SERVER_ERROR_BASE_DELAY_MS * 2 ** Math.max(1, attempt)
   const capped = Math.min(SERVER_ERROR_MAX_DELAY_MS, exponential)
   return Math.round(capped * (0.5 + random() * 0.5))
 }
@@ -51,6 +46,8 @@ export interface ServerErrorRetry {
   reset: () => void
   /** Drop a pending retry (unmount, or the failure turned out to be final). */
   cancel: () => void
+  /** True once the outage was announced as long, until a connection succeeds. */
+  announced: () => boolean
 }
 
 export function createServerErrorRetry(
@@ -118,5 +115,6 @@ export function createServerErrorRetry(
       announced = false
     },
     cancel,
+    announced: () => announced,
   }
 }

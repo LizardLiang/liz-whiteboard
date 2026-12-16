@@ -94,17 +94,20 @@ is_mountpoint() {
 }
 
 # Decide what root may do with the directory $1, and leave the answer in
-# DIR_MODE. Root hands a directory to bun only when:
+# DIR_MODE. $2 is what the directory is for, $3 how to fix a refusal, $4 is
+# "yes" when the parent of $1 is the data volume's mount point.
+# Root hands a directory to bun only when:
 #   new     it does not exist yet, so root creates it;
 #   mount   it is itself a mount point other than "/" (a volume the operator
-#           attached), or $4 is "yes": its parent is the data volume's mount point;
+#           attached);
+#   mount   it is inside the data volume ($4 is "yes");
 # a directory already owned by bun is "owned" and left alone. Anything else (an
-# existing directory the operator did not set up for the app) is refused, and so
-# is a system path or the application. "Inside a mount point" is not enough: "/"
-# is one, so /opt, /srv and /mnt would pass. $2 is what the directory is for, $3
-# how to fix it. (DATABASE_URL=file:/app/app.db would otherwise give bun /app
-# itself and with it the right to rewrite this very script; ISSUE_ATTACHMENTS_DIR=
-# /usr/local/bin would give bun a directory on root's PATH.)
+# existing directory the operator did not set up for the app) is refused, and
+# so is a system path or the application. "Inside a mount point" is not enough:
+# "/" is one, so /opt, /srv and /mnt would pass. (DATABASE_URL=file:/app/app.db
+# would otherwise give bun /app itself and with it the right to rewrite this
+# very script; ISSUE_ATTACHMENTS_DIR=/usr/local/bin would give bun a directory
+# on root's PATH.)
 classify_dir() {
   case "$1" in
     / | /usr | /usr/* | /bin | /bin/* | /sbin | /sbin/* | /lib | /lib/* | \

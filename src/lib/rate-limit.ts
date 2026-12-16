@@ -38,22 +38,56 @@ export function resetSharedEdgeWarning(): void {
   warnedSharedEdgeAddress = false
 }
 
-// EDGE_GATEWAY_ADDR is the address the deployment's edge reaches the proxy
-// from (the compose network gateway). A client keyed by it means the proxy did
-// not recognise the edge, so every client shares one bucket; say so once.
-function warnWhenKeyIsEdgeAddress(ip: string): void {
-  const edge = (process.env.EDGE_GATEWAY_ADDR ?? '').trim()
-  if (!edge || ip !== edge || warnedSharedEdgeAddress) return
+/** The address as a 32-bit number, or null when it is not a dotted IPv4. */
+function ipv4ToInt(address: string): number | null {
+  const match =
+    /^(?:::ffff:)?(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i.exec(
+      address.trim(),
+    )
+  if (!match) return null
+  const octets = match.slice(1).map(Number)
+  if (octets.some((octet) => octet > 255)) return null
+  return (
+    ((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>> 0
+  )
+}
+
+function ipv4InSubnet(address: string, subnet: string): boolean {
+  const [base, bits, ...rest] = subnet.trim().split('/')
+  const prefix = Number(bits)
+  const start = ipv4ToInt(base)
+  const ip = ipv4ToInt(address)
+  if (
+    rest.length > 0 ||
+    start === null ||
+    ip === null ||
+    !/^\d{1,2}$/.test(bits) ||
+    prefix > 32
+  )
+    return false
+  const mask = prefix === 0 ? 0 : (~0 << (32 - prefix)) >>> 0
+  return (ip & mask) === (start & mask)
+}
+
+// STACK_SUBNET is the compose network the app and the proxy share. A real
+// client never has an address inside it, so a key inside it means a proxy hop
+// was not recognised as trusted (the edge's own address ended up as the client)
+// and every client behind it shares one bucket. This holds for any edge
+// topology, so it is checked here instead of listing the topologies; say so once.
+function warnWhenKeyIsInsideStack(ip: string): void {
+  if (warnedSharedEdgeAddress) return
+  const subnet = (process.env.STACK_SUBNET ?? '').trim()
+  if (!subnet || !ipv4InSubnet(ip, subnet)) return
   warnedSharedEdgeAddress = true
   console.warn(
-    `[rate-limit] a client is keyed by ${edge}, the address of the edge. ` +
-      'If real users reach this app through the edge, they all share one ' +
-      'rate-limit bucket: set EDGE_TRUSTED_PROXY on the proxy service to the ' +
+    `[rate-limit] a client is keyed by ${ip}, an address inside the stack ` +
+      `network ${subnet}. Real users have no such address: a proxy hop was ` +
+      'not recognised as trusted, so every user behind it shares one ' +
+      'rate-limit bucket. Set EDGE_TRUSTED_PROXY on the proxy service to the ' +
       'address the edge connects from (see the liz-whiteboard-mcp README, ' +
       '"Edge nginx"). Ignore this when you are testing from the host.',
   )
 }
-
 export function extractClientIp(request: Request): string {
   const hopCount = parseTrustedHops(process.env.TRUST_PROXY)
   if (hopCount === 0) return 'unknown'
@@ -65,7 +99,7 @@ export function extractClientIp(request: Request): string {
   // is known to be proxy-written.
   if (hops.length < hopCount) return 'unknown'
   const ip = hops[hops.length - hopCount]
-  warnWhenKeyIsEdgeAddress(ip)
+  warnWhenKeyIsInsideStack(ip)
   return ip
 }
 

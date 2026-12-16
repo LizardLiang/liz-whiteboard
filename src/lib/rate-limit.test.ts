@@ -12,25 +12,25 @@ import {
   resetSharedEdgeWarning,
 } from './rate-limit'
 
-describe('extractClientIp: a client keyed by the edge address (R5-2)', () => {
-  const savedEdge = process.env.EDGE_GATEWAY_ADDR
+describe('extractClientIp: a client keyed by an address inside the stack (R6-2)', () => {
+  const savedSubnet = process.env.STACK_SUBNET
   const savedTrust = process.env.TRUST_PROXY
   beforeEach(() => {
     process.env.TRUST_PROXY = '1'
-    process.env.EDGE_GATEWAY_ADDR = '10.89.0.1'
+    process.env.STACK_SUBNET = '10.89.0.0/24'
     resetSharedEdgeWarning()
   })
   afterEach(() => {
     vi.restoreAllMocks()
-    if (savedEdge === undefined) delete process.env.EDGE_GATEWAY_ADDR
-    else process.env.EDGE_GATEWAY_ADDR = savedEdge
+    if (savedSubnet === undefined) delete process.env.STACK_SUBNET
+    else process.env.STACK_SUBNET = savedSubnet
     if (savedTrust === undefined) delete process.env.TRUST_PROXY
     else process.env.TRUST_PROXY = savedTrust
   })
   const via = (xff: string) =>
     new Request('http://localhost/', { headers: { 'x-forwarded-for': xff } })
 
-  it('warns once, whatever the number of requests, and still returns the key', () => {
+  it('warns once for the gateway, whatever the number of requests, and still returns the key', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     expect(extractClientIp(via('10.89.0.1'))).toBe('10.89.0.1')
     expect(extractClientIp(via('10.89.0.1'))).toBe('10.89.0.1')
@@ -38,15 +38,29 @@ describe('extractClientIp: a client keyed by the edge address (R5-2)', () => {
     expect(String(warn.mock.calls[0][0])).toContain('EDGE_TRUSTED_PROXY')
   })
 
-  it('stays quiet for a real client address', () => {
+  it('warns for an edge container that is not the gateway (nginx at .50)', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(extractClientIp(via('10.89.0.50'))).toBe('10.89.0.50')
+    expect(extractClientIp(via('10.89.0.77'))).toBe('10.89.0.77')
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(String(warn.mock.calls[0][0])).toContain('10.89.0.50')
+  })
+
+  it('stays quiet for a real client address, including one just outside the subnet', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     expect(extractClientIp(via('203.0.113.9'))).toBe('203.0.113.9')
+    expect(extractClientIp(via('10.89.1.1'))).toBe('10.89.1.1')
+    expect(extractClientIp(via('10.88.0.255'))).toBe('10.88.0.255')
     expect(warn).not.toHaveBeenCalled()
   })
 
-  it('stays quiet when no edge address is configured', () => {
-    delete process.env.EDGE_GATEWAY_ADDR
+  it('stays quiet when no subnet is configured or the value is not a subnet', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    delete process.env.STACK_SUBNET
+    extractClientIp(via('10.89.0.1'))
+    process.env.STACK_SUBNET = 'garbage'
+    extractClientIp(via('10.89.0.1'))
+    process.env.STACK_SUBNET = '10.89.0.0/99'
     extractClientIp(via('10.89.0.1'))
     expect(warn).not.toHaveBeenCalled()
   })

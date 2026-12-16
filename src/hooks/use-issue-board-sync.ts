@@ -15,8 +15,8 @@ import {
   SERVER_ERROR_EVENT,
   SERVER_ERROR_HANDSHAKE,
   UNAUTHORIZED_HANDSHAKE,
-  createServerErrorRetry,
-} from '@/lib/socket-retry'
+} from '@/lib/socket-protocol'
+import { createServerErrorRetry } from '@/lib/socket-retry'
 
 const LIVE_TOAST_ID = 'issue-board-live-updates'
 
@@ -95,9 +95,18 @@ export function useIssueBoardSync(boardId: string, enabled = true): void {
       serverErrorCut = true
     })
     socket.on('disconnect', (reason) => {
-      if (reason === 'io server disconnect' && serverErrorCut) {
-        serverErrorCut = false
-        retry.schedule()
+      if (reason === 'io server disconnect') {
+        // A cut with server_error is a fault a fresh handshake may clear. A cut
+        // without one is a refusal (access removed): an armed retry from an
+        // earlier fault must not reconnect on every focus. A transport close is
+        // socket.io's own to reconnect and leaves the retry alone.
+        if (serverErrorCut) {
+          serverErrorCut = false
+          retry.schedule()
+        } else {
+          retry.cancel()
+          toast.dismiss(LIVE_TOAST_ID)
+        }
       }
     })
     socket.on('connect_error', (error) => {

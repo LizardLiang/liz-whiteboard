@@ -44,6 +44,7 @@ import {
   requireCanvasBoardRole,
 } from '@/lib/auth/require-role'
 import { admitSocket, boardNamespaceRegex } from '@/lib/auth/socket-guard'
+import { SESSION_EXPIRED_EVENT } from '@/lib/socket-protocol'
 
 /**
  * Ack payload for canvas mutations. Structurally the same union
@@ -93,7 +94,7 @@ async function denyMutation(
   cb: Ack,
 ): Promise<boolean> {
   if (isSocketSessionExpired(socket)) {
-    socket.emit('session_expired', {})
+    socket.emit(SESSION_EXPIRED_EVENT, {})
     socket.disconnect(true)
     cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
     return true

@@ -172,28 +172,12 @@ export const logoutUser = createServerFn({ method: 'POST' }).handler(
     const { getRequest, setResponseHeader } = await import(
       '@tanstack/react-start/server'
     )
-    const { parseSessionCookie, buildClearCookieHeader } = await import(
-      '@/lib/auth/cookies'
-    )
-    const { endSessionByToken } = await import('@/lib/auth/logout')
+    const { buildClearCookieHeader } = await import('@/lib/auth/cookies')
+    const { endSessionFromCookie } = await import('@/lib/auth/logout')
 
-    const request = getRequest()
-    const cookieHeader = request.headers.get('cookie')
-    const token = parseSessionCookie(cookieHeader)
-
-    if (token) {
-      let userId: string | null
-      try {
-        userId = await endSessionByToken(token)
-      } catch (error) {
-        // The session row survives, so the token still works: keep the cookie
-        // and answer an error instead of "logged out".
-        console.error('[auth] Logout failed, session not deleted:', error)
-        throw new Error('Logout failed. Please try again.')
-      }
-      if (userId) console.log(`[auth] User logged out: ${userId}`)
-    }
-
+    // Throws when the session row survives: no Set-Cookie then, the user is
+    // still signed in and the Header says so.
+    await endSessionFromCookie(getRequest().headers.get('cookie'))
     setResponseHeader('Set-Cookie', buildClearCookieHeader())
     return { success: true, redirect: '/login' }
   },

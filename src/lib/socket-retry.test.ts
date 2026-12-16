@@ -9,14 +9,23 @@ import {
 
 describe('serverErrorDelayMs', () => {
   it('grows with the attempt, is capped, and is jittered into [50%, 100%)', () => {
-    expect(serverErrorDelayMs(1, () => 0)).toBe(500)
-    expect(serverErrorDelayMs(1, () => 0.9)).toBeLessThan(1000)
-    expect(serverErrorDelayMs(2, () => 0)).toBe(1000)
-    expect(serverErrorDelayMs(3, () => 0)).toBe(2000)
+    expect(serverErrorDelayMs(1, () => 0)).toBe(1000)
+    expect(serverErrorDelayMs(1, () => 0.9)).toBeLessThan(2000)
+    expect(serverErrorDelayMs(2, () => 0)).toBe(2000)
+    expect(serverErrorDelayMs(3, () => 0)).toBe(4000)
     expect(serverErrorDelayMs(50, () => 0.999)).toBeLessThanOrEqual(
       SERVER_ERROR_MAX_DELAY_MS,
     )
     expect(serverErrorDelayMs(50, () => 0)).toBe(SERVER_ERROR_MAX_DELAY_MS / 2)
+  })
+
+  it('spreads clients cut on the same tick over a full second on the first retry', () => {
+    const delays = [0, 0.25, 0.5, 0.75, 0.999].map((r) =>
+      serverErrorDelayMs(1, () => r),
+    )
+    expect(Math.max(...delays) - Math.min(...delays)).toBeGreaterThanOrEqual(
+      999 - 1,
+    )
   })
 
   it('gives different clients different delays', () => {
@@ -41,9 +50,9 @@ describe('createServerErrorRetry', () => {
     const { socket, retry } = setup()
     retry.schedule()
     retry.schedule()
-    vi.advanceTimersByTime(499)
+    vi.advanceTimersByTime(1999)
     expect(socket.connect).not.toHaveBeenCalled()
-    vi.advanceTimersByTime(1000)
+    vi.advanceTimersByTime(1)
     expect(socket.connect).toHaveBeenCalledTimes(1)
   })
 
@@ -90,10 +99,7 @@ describe('createServerErrorRetry', () => {
 
   it('every attempt from 1 to the ceiling waits inside its jitter bounds', () => {
     for (let attempt = 1; attempt <= 8; attempt++) {
-      const ceiling = Math.min(
-        SERVER_ERROR_MAX_DELAY_MS,
-        1000 * 2 ** (attempt - 1),
-      )
+      const ceiling = Math.min(SERVER_ERROR_MAX_DELAY_MS, 1000 * 2 ** attempt)
       expect(serverErrorDelayMs(attempt, () => 0)).toBe(ceiling / 2)
       expect(serverErrorDelayMs(attempt, () => 0.999)).toBeLessThanOrEqual(
         ceiling,
@@ -108,7 +114,9 @@ describe('createServerErrorRetry', () => {
       retry.schedule()
     }
     expect(onLongOutage).toHaveBeenCalledTimes(1)
+    expect(retry.announced()).toBe(true)
     retry.reset()
+    expect(retry.announced()).toBe(false)
     for (let i = 0; i < SERVER_ERROR_LONG_OUTAGE_ATTEMPTS; i++) retry.schedule()
     expect(onLongOutage).toHaveBeenCalledTimes(1)
     retry.cancel()

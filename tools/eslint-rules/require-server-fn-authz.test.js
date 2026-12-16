@@ -482,9 +482,10 @@ function countSessionExpiredInSrc() {
         // Skip test files
         if (f.endsWith('.test.ts') || f.endsWith('.test.tsx')) continue
         const content = readFileSync(full, 'utf-8')
-        // Count socket.on('session_expired', ...) literal registrations
+        // Count socket.on(SESSION_EXPIRED_EVENT, ...) registrations (the event name
+        // is the constant from src/lib/socket-protocol.ts; a literal counts too)
         const matches = content.match(
-          /socket\.on\s*\(\s*['"]session_expired['"]/g,
+          /socket\.on\s*\(\s*(?:SESSION_EXPIRED_EVENT|['"]session_expired['"])/g,
         )
         if (matches) count += matches.length
       }
@@ -497,7 +498,7 @@ function countSessionExpiredInSrc() {
 
 describe('TC-ESLINT-07 + TC-ESLINT-08: SEC-MODAL-02 — session_expired single-registration', () => {
   // TC-ESLINT-08: exactly one session_expired registration in production src/
-  it('TC-ESLINT-08: exactly one socket.on("session_expired") in src/ (non-test files)', () => {
+  it('TC-ESLINT-08: exactly one socket.on(SESSION_EXPIRED_EVENT) in src/ (non-test files)', () => {
     const count = countSessionExpiredInSrc()
     expect(count).toBe(1)
   })

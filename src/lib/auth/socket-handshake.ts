@@ -18,7 +18,7 @@ import { validateCollabToken } from '@/lib/oauth/collab-verify'
 import {
   SERVER_ERROR_HANDSHAKE,
   UNAUTHORIZED_HANDSHAKE,
-} from '@/lib/socket-retry'
+} from '@/lib/socket-protocol'
 
 /** The minimum socket surface this middleware touches. */
 export interface HandshakeSocket {
