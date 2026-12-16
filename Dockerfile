@@ -24,5 +24,11 @@ ENV PORT=3000
 
 EXPOSE 3000
 
-RUN chmod +x /app/entrypoint.sh
+# The server does NOT run as root. The image has no `USER` line on purpose:
+# entrypoint.sh starts as root, hands /app/data (and ISSUE_ATTACHMENTS_DIR, when
+# set) to the unprivileged `bun` user, then re-executes itself as `bun`. That
+# keeps data volumes created by earlier root-running images writable after an
+# upgrade. A fresh volume mounted over /app/data inherits the ownership set here.
+RUN mkdir -p /app/data && chown bun:bun /app/data \
+ && chmod +x /app/entrypoint.sh
 CMD ["/app/entrypoint.sh"]

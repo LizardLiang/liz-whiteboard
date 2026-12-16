@@ -86,6 +86,21 @@ bun run docker:run        # docker run --rm -p 3000:3000 liz-whiteboard:test
 
 The image bundles the web app, the OAuth Authorization Server, and the real-time collaboration server in one container with an embedded SQLite database. For a **full stack behind a single domain** (app + AI/MCP server fronted by a reverse proxy), see the Docker Compose setup in [liz-whiteboard-mcp](https://github.com/LizardLiang/liz-whiteboard-mcp).
 
+### Container user, volumes and hardening settings
+
+The server runs as the unprivileged `bun` user, not root. The container still starts as root for one step: `entrypoint.sh` hands `/app/data` (the folder of `DATABASE_URL`) and `ISSUE_ATTACHMENTS_DIR`, when set, to `bun`, then re-runs itself as `bun`. A data volume written by an older, root-running image therefore keeps working with no manual `chown`. If you start the container with `--user`, nothing is chowned and the volumes must already be writable by that user.
+
+**Upgrading a deployment that ran as root:** pull, rebuild and restart. For the plain image that is all. For the compose stack in `liz-whiteboard-mcp`, attachments move to their own `noexec` volume; copy any existing blobs once (the README there has the exact commands).
+
+| Variable | Effect |
+|---|---|
+| `CLIENT_URL` | Origins allowed to open collaboration sockets (comma list). A request from the app's own Host is always allowed. |
+| `APP_BASE_URL` | Also counted as an allowed socket origin. |
+| `TRUST_PROXY` | Set to `1` only when a reverse proxy in front of the app appends the client address to `X-Forwarded-For`. Unset, the header is ignored and the per-IP rate limit is one shared bucket (per-user limits still apply). |
+| `ISSUE_ATTACHMENTS_DIR` | Where attachment blobs are stored. Default: `attachments/` next to the SQLite file. |
+
+Outside production (`NODE_ENV` is not `production`) socket origins on `localhost`, `127.0.0.1` and private LAN addresses (10.x, 172.16-31.x, 192.168.x) are accepted on any port, so the dev server works from another machine. In production only the origins above are accepted.
+
 ## AI / MCP integration (edit diagrams with Claude & Cursor)
 
 liz-whiteboard ships a companion **Model Context Protocol (MCP) server**: **[liz-whiteboard-mcp](https://github.com/LizardLiang/liz-whiteboard-mcp)**. It exposes 23 tools that let AI agents list projects and whiteboards, read the full schema and per-table DDL, create/update/delete tables, columns, and relationships (individually or in a single batch), and create/manage subject areas (colored grouping regions) — all authenticated through this app's OAuth 2.1 server. Point Claude Desktop, Claude Code, Cursor, or any MCP client at it to design databases conversationally.
