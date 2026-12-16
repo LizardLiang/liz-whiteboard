@@ -112,7 +112,20 @@ describe('useIssueBoardSync: a server_error cut or refused handshake is retried'
     expect(toast.warning).toHaveBeenCalledTimes(1)
 
     handlers.get('connect')!()
+    handlers.get('connected')!()
     expect(toast.dismiss).toHaveBeenCalled()
+  })
+
+  it('a connect that the server cuts with server_error keeps the backoff (admission failure)', () => {
+    renderHook(() => useIssueBoardSync('b1'))
+    for (let i = 0; i < 7; i++) {
+      handlers.get('connect')!()
+      handlers.get('server_error')!()
+      handlers.get('disconnect')!('io server disconnect')
+      vi.advanceTimersByTime(60_000)
+    }
+    expect(toast.warning).toHaveBeenCalledTimes(1)
+    expect(toast.dismiss).not.toHaveBeenCalledWith('issue-board-live-updates')
   })
 
   it('retries at once on online, and not for a session that ended', () => {

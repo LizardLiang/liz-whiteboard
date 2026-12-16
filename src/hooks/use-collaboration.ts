@@ -245,8 +245,6 @@ export function useCollaboration(
       // A denial from a connection before this one must not outlive it.
       setIsUnauthorized(false)
       serverErrorCut = false
-      longOutage = false
-      serverErrorRetry.reset()
       reconnectionAttempts.current = 0
 
       // Flush anything written while this connection was still being made, in
@@ -266,6 +264,11 @@ export function useCollaboration(
       'connected',
       (data: { sessionId: string; activeUsers: Array<ActiveUser> }) => {
         console.log('Collaboration session established:', data.sessionId)
+        // Admitted: only now is the server known to work. A connect that the
+        // server then cuts with server_error (its role lookup failed) must keep
+        // the backoff, so the retry does not restart at one second each time.
+        longOutage = false
+        serverErrorRetry.reset()
         setSessionId(data.sessionId)
         setActiveUsers(data.activeUsers)
       },

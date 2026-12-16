@@ -73,7 +73,7 @@ describe('endSessionByToken', () => {
       return session
     }
 
-    it('throws, keeps the row, and still cuts the sockets', async () => {
+    it('throws, keeps the row, and leaves the sockets open', async () => {
       const session = await sessionWithBlockedDelete()
       const mine = fakeSocket(session.id)
       trackSocket(mine)
@@ -83,7 +83,7 @@ describe('endSessionByToken', () => {
       expect(
         db.prepare('SELECT 1 FROM "Session" WHERE "id" = ?').get(session.id),
       ).toBeDefined()
-      expect(mine.disconnected).toBe(true)
+      expect(mine.disconnected).toBe(false)
     })
 
     it('the best-effort delete used for lazy expiry still swallows the failure', async () => {

@@ -84,6 +84,10 @@ export function useIssueBoardSync(boardId: string, enabled = true): void {
     let serverErrorCut = false
     socket.on('connect', () => {
       serverErrorCut = false
+    })
+    // Admitted ('connected' follows the server's role check). A connect that is
+    // then cut with server_error keeps the backoff.
+    socket.on('connected', () => {
       retry.reset()
       toast.dismiss(LIVE_TOAST_ID)
     })

@@ -494,6 +494,7 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
 
     act(() => {
       simulateSocketEvent('connect')
+      simulateSocketEvent('connected', { sessionId: 's', activeUsers: [] })
     })
     expect(result.current.connectionState).toBe('connected')
     expect(onSessionExpired).not.toHaveBeenCalled()
@@ -529,6 +530,7 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
     expect(result.current.isUnauthorized).toBe(true)
     act(() => {
       simulateSocketEvent('connect')
+      simulateSocketEvent('connected', { sessionId: 's', activeUsers: [] })
     })
     expect(result.current.isUnauthorized).toBe(false)
   })
@@ -545,6 +547,7 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
     }
     act(() => {
       simulateSocketEvent('connect')
+      simulateSocketEvent('connected', { sessionId: 's', activeUsers: [] })
     })
     expect(result.current.connectionState).toBe('connected')
 
