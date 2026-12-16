@@ -8,6 +8,7 @@ import {
   configuredOrigins,
   devExposureWarnings,
   hostnameOfHost,
+  insecureHostnameEntries,
   isAllowedOriginName,
   isOriginAllowed,
   originScheme,
@@ -237,6 +238,7 @@ describe('assertConsistentOrigins', () => {
     ).toBe('https')
   })
 })
+
 describe('assertDeploymentOrigins', () => {
   it('refuses a production process with no origin listed, saying what to set', () => {
     expect(() => assertDeploymentOrigins(prod())).toThrow(/APP_BASE_URL/)
@@ -272,6 +274,90 @@ describe('assertDeploymentOrigins', () => {
   })
 })
 
+describe('assertDeploymentOrigins: plain http on a DNS name', () => {
+  it.each([
+    ['APP_BASE_URL', 'http://board.example.test'],
+    ['CLIENT_URL', 'https://ok.example,http://board.example.test:3000'],
+    ['PUBLIC_ORIGIN', 'http://board.example.test'],
+    ['OAUTH_ISSUER', 'http://board.example.test'],
+    ['APP_BASE_URL', 'http://board.local:3000'],
+    ['APP_BASE_URL', 'http://board.example.test.'],
+  ])(
+    'refuses %s=%s in production, naming the entry and both fixes',
+    (name, value) => {
+      const env = prod({ APP_BASE_URL: 'https://ok.example', [name]: value })
+      let message = ''
+      try {
+        assertDeploymentOrigins(env)
+      } catch (error) {
+        message = (error as Error).message
+      }
+      expect(message).toContain('http://board.')
+      expect(message).toContain(name)
+      expect(message).toContain('https')
+      expect(message).toContain('ALLOW_INSECURE_HTTP_HOSTNAMES=1')
+      expect(message).toMatch(/sign your users into its own account/)
+    },
+  )
+
+  it.each([
+    'http://192.168.1.2:3000',
+    'http://10.0.0.5',
+    'http://[fd00::1]:3000',
+    'http://[::1]:3000',
+    'http://localhost:3000',
+    'http://app.localhost:3000',
+    'http://127.0.0.1:3000',
+    'http://boardserver:3000',
+    'https://board.example.test',
+  ])('allows %s', (value) => {
+    expect(() =>
+      assertDeploymentOrigins(prod({ APP_BASE_URL: value })),
+    ).not.toThrow()
+    expect(insecureHostnameEntries(prod({ APP_BASE_URL: value }))).toEqual([])
+  })
+
+  it('does not apply outside production', () => {
+    expect(() =>
+      assertDeploymentOrigins({
+        NODE_ENV: 'development',
+        APP_BASE_URL: 'http://board.example.test',
+      } as NodeJS.ProcessEnv),
+    ).not.toThrow()
+  })
+
+  it('starts with the opt-in set, and warns once at boot', () => {
+    const env = prod({
+      APP_BASE_URL: 'http://board.example.test',
+      ALLOW_INSECURE_HTTP_HOSTNAMES: '1',
+    })
+    expect(() => assertDeploymentOrigins(env)).not.toThrow()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const exit = vi
+      .spyOn(process, 'exit')
+      .mockImplementation((() => undefined) as never)
+    assertDeploymentOriginsOrExit('server', env)
+    expect(exit).not.toHaveBeenCalled()
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(String(warn.mock.calls[0][0])).toMatch(
+      /\[server\] WARNING:.*APP_BASE_URL=http:\/\/board\.example\.test.*sign your users into its own account/,
+    )
+    vi.restoreAllMocks()
+  })
+
+  it('does not warn when nothing is insecure', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    assertDeploymentOriginsOrExit(
+      'server',
+      prod({
+        APP_BASE_URL: 'https://a.example',
+        ALLOW_INSECURE_HTTP_HOSTNAMES: '1',
+      }),
+    )
+    expect(warn).not.toHaveBeenCalled()
+    vi.restoreAllMocks()
+  })
+})
 describe('a CLIENT_URL entry with no origin', () => {
   it('is dropped, so reading the cookie of a request never throws', () => {
     const env = {
@@ -341,6 +427,9 @@ describe('devExposureWarnings', () => {
   const dev = { NODE_ENV: 'development' } as NodeJS.ProcessEnv
 
   it('is quiet for a loopback dev server', () => {
+    expect(devExposureWarnings({ host: '127.0.0.2' }, dev)).toEqual([])
+    expect(devExposureWarnings({ host: 'app.localhost' }, dev)).toEqual([])
+    expect(devExposureWarnings({ host: '::1' }, dev)).toEqual([])
     expect(devExposureWarnings({ host: 'localhost' }, dev)).toEqual([])
     expect(devExposureWarnings({ host: '127.0.0.1' }, dev)).toEqual([])
     expect(devExposureWarnings({}, dev)).toEqual([])

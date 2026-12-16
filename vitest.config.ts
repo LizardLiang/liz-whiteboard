@@ -19,7 +19,7 @@ export default defineConfig({
     // (pre-existing gap — e2e/ was missing here, so `bun run test` was
     // already trying and failing to collect every e2e/*.spec.ts; surfaced
     // while adding e2e/react-flow-perf.spec.ts for GH #121).
-    exclude: ['dogfood-output/**', 'e2e/**', 'node_modules/**'],
+    exclude: ['dogfood-output/**', 'e2e/**', 'node_modules/**', '.claude/**'],
     // Safety: tests must never touch the real database file. Any test that
     // imports `@/db` gets a throwaway in-memory SQLite instance.
     env: {

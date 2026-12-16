@@ -46,6 +46,8 @@ export default [
       '*.min.js',
       // Testing
       'coverage',
+      // Agent worktrees and scratch copies of the repo
+      '.claude/**',
       // TanStack Start internals
       '.tanstack',
       // Deliberately-malformed fixtures for require-server-fn-authz.test.js

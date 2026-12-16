@@ -165,7 +165,7 @@ describe('the refusal log', () => {
     const t1 = t0 + 11 * 60_000
     warnRefusedOrigin('http://fresh.test', 'app', t1)
     expect(warn).toHaveBeenCalledTimes(2)
-    expect(String(warn.mock.calls[0][0])).toContain('480 more refusals')
+    expect(String(warn.mock.calls[0][0])).toContain('480 more log lines')
     expect(String(warn.mock.calls[1][0])).toContain('http://fresh.test')
     warnRefusedOrigin('http://fresh.test', 'app', t1 + 1000)
     expect(warn).toHaveBeenCalledTimes(2)
@@ -217,7 +217,7 @@ describe('the refusal log across module copies and clock steps', () => {
     warn.mockClear()
     warnRefusedOrigin('http://after-step.test', 'app', t0 - 60 * 60_000)
     expect(warn).toHaveBeenCalledTimes(2)
-    expect(String(warn.mock.calls[0][0])).toContain('10 more refusals')
+    expect(String(warn.mock.calls[0][0])).toContain('10 more log lines')
     expect(String(warn.mock.calls[1][0])).toContain('http://after-step.test')
   })
 

@@ -8,12 +8,13 @@
  */
 import { createServer } from 'node:http'
 import { initializeSocketIO } from './src/routes/api/collaboration'
+import { socketIoDevPort } from './src/lib/dev-ports'
 import {
   assertDeploymentOriginsOrExit,
   devExposureWarnings,
 } from './src/lib/net/origins'
 
-const PORT = Number(process.env.SOCKET_IO_DEV_PORT) || 3010
+const PORT = socketIoDevPort(process.env)
 
 const httpServer = createServer((_req, res) => {
   // Health check — Vite proxy only forwards /socket.io/* traffic here.

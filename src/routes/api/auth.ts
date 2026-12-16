@@ -220,8 +220,7 @@ export const getCurrentUser = createServerFn({ method: 'GET' }).handler(
 
 /**
  * True when the browser sends more than one plain session cookie, which signs
- * the user out of every request: the sign-in page says why, and the response
- * asks the browser to drop the extras. The sign-in page
+ * the user out of every request: the sign-in page says why. The sign-in page
  * asks again from the browser, because a cookie scoped to the server-function
  * path is not sent with the page request.
  *
@@ -231,12 +230,6 @@ export const getSessionCookieConflict = createServerFn({
   method: 'GET',
 }).handler(async () => {
   const { getRequest } = await import('@tanstack/react-start/server')
-  const { hasConflictingSessionCookies, settleSessionCookies } = await import(
-    '@/lib/auth/cookies'
-  )
-  const request = getRequest()
-  const conflict = hasConflictingSessionCookies(request)
-  // The answer carries the clears that ask the browser to drop the extra cookies.
-  if (conflict) await settleSessionCookies(request)
-  return conflict
+  const { hasConflictingSessionCookies } = await import('@/lib/auth/cookies')
+  return hasConflictingSessionCookies(getRequest())
 })

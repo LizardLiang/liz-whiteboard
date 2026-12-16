@@ -4,7 +4,7 @@
 import { useRouter } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
 import { useAuthContext } from './AuthContext'
-import { getCurrentUser, getSessionCookieConflict } from '@/routes/api/auth'
+import { getCurrentUser } from '@/routes/api/auth'
 import {
   Dialog,
   DialogContent,
@@ -44,10 +44,9 @@ export function SessionExpiredModal() {
     const decide = async () => {
       // A conflict is the browser's own cookies; another tab may also have
       // signed in since the 401. Ask who the request is now.
-      const conflict = await getSessionCookieConflict()
       const state = await getCurrentUser()
       if (state && 'user' in state) return 'recovered'
-      return conflict ? 'conflict' : 'expired'
+      return state && 'conflict' in state ? 'conflict' : 'expired'
     }
     decide().then(
       (result) => {

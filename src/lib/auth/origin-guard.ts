@@ -69,7 +69,7 @@ function suppressedSummary(): string {
     .slice(0, SUMMARY_KEYS_NAMED)
     .map(([key, n]) => `${key} x${n}`)
   return repeated.length > 0
-    ? ` Refused more than once: ${repeated.join('; ')}.`
+    ? ` Seen more than once: ${repeated.join('; ')}.`
     : ''
 }
 
@@ -79,14 +79,14 @@ function suppressedSummary(): string {
  * per request cannot grow the log without bound. The first line of the next
  * window says how many the line budget dropped (repeats of a key already logged
  * are not counted). The window rolls forward when the clock steps backwards too.
- * The refusal lines and the /authorize redirect line share this budget; the
- * summary counts a dropped /authorize redirect line as a refusal.
+ * The refusal lines and the /authorize redirect line share this budget, and the
+ * summary counts the lines of both kinds.
  */
 function logWithinBudget(key: string, line: string, now: number): void {
   if (now < state.windowStart || now - state.windowStart >= LOG_WINDOW_MS) {
     if (state.suppressed > 0) {
       console.warn(
-        `[auth] ${state.suppressed} more refusals were not logged in the last ${LOG_WINDOW_MS / 60_000} minutes.${suppressedSummary()}`,
+        `[auth] ${state.suppressed} more log lines (refusals and /authorize redirects) were not logged in the last ${LOG_WINDOW_MS / 60_000} minutes.${suppressedSummary()}`,
       )
     }
     state.logged.clear()
@@ -138,6 +138,7 @@ export function warnAuthorizeRedirected(
     now,
   )
 }
+
 /** The value a server function returns when the request is refused, else null. */
 export function refuseForeignOrigin(
   request: Request,

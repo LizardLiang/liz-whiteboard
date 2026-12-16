@@ -31,6 +31,35 @@ describe('isSafeRedirect', () => {
     expect(isSafeRedirect('')).toBe(false)
   })
 
+  it.each([
+    '/\t/evil.example/x',
+    '/\n/evil.example/x',
+    '/\r/evil.example/x',
+    '/\t\\evil.example',
+    '/%09/evil.example',
+    '/%0A/evil.example',
+    '/%0D/evil.example',
+    '/%5Cevil.example',
+    '/%2509/evil.example',
+    '/a b',
+  ])('rejects %j (tab, LF, CR, backslash, raw or encoded)', (value) => {
+    expect(isSafeRedirect(value)).toBe(false)
+    expect(sanitizeRedirect(value)).toBe('/')
+  })
+
+  it('keeps an encoded space in a query, as the /authorize round trip carries', () => {
+    const value = '/authorize?client_id=a&scope=read%20write'
+    expect(isSafeRedirect(value)).toBe(true)
+    expect(sanitizeRedirect(value)).toBe(value)
+  })
+
+  it('never resolves to another origin', () => {
+    for (const value of ['/ok', '/a/../b?x=1#h', '/%2F%2Fevil.example']) {
+      const out = sanitizeRedirect(value)
+      expect(new URL(out, 'http://app.test').origin).toBe('http://app.test')
+    }
+  })
+
   it('rejects non-string input', () => {
     expect(isSafeRedirect(undefined as unknown as string)).toBe(false)
     expect(isSafeRedirect(null as unknown as string)).toBe(false)

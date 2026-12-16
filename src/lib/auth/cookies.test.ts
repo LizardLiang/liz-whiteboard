@@ -626,14 +626,8 @@ describe('serializeSetCookie: the one place a Set-Cookie is built', () => {
     )
   })
 
-  it('refuses any other name or Path', () => {
+  it('refuses any other name', () => {
     expect(() => serializeSetCookie({ ...ok, name: 'theme' })).toThrow('name')
-    expect(() => serializeSetCookie({ ...ok, path: '/_serverFn' })).toThrow(
-      'Path',
-    )
-    expect(() => serializeSetCookie({ ...ok, path: '/x;Path=/' })).toThrow(
-      'Path',
-    )
   })
 
   it.each([

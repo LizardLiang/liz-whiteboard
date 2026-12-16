@@ -213,8 +213,6 @@ export function requestScheme(
 
 /** The only cookie names the app sends. */
 const SET_COOKIE_NAMES: ReadonlyArray<string> = [PLAIN_COOKIE, HOST_COOKIE]
-/** The only Path values the app sends. */
-const SET_COOKIE_PATHS: ReadonlyArray<string> = ['/']
 /** Longest attribute value (and cookie value) in bytes; browsers drop an attribute over 1024. */
 const MAX_COOKIE_ATTRIBUTE_BYTES = 1024
 
@@ -234,10 +232,10 @@ function isSafeCookieText(text: string): boolean {
 }
 
 /**
- * The one place a Set-Cookie header value is built. Name and Path come from
- * fixed lists; the value and every attribute are checked, and anything with a
+ * The one place a Set-Cookie header value is built. The name comes from a
+ * fixed list and the Path is always /. The value is checked: anything with a
  * `;`, `,`, control character, whitespace, non-ASCII character or more than
- * 1024 bytes throws. Nothing a request carries is ever a name or a Path, and a
+ * 1024 bytes throws. Nothing a request carries is ever a name, and a
  * request-derived value that reached here could not add or override an
  * attribute.
  */
@@ -246,14 +244,9 @@ export function serializeSetCookie(cookie: {
   value: string
   maxAge: number
   secure: boolean
-  path?: string
 }): SetCookieValue {
-  const path = cookie.path ?? '/'
   if (!SET_COOKIE_NAMES.includes(cookie.name)) {
     throw new Error(`Set-Cookie refused: name ${JSON.stringify(cookie.name)}`)
-  }
-  if (!SET_COOKIE_PATHS.includes(path)) {
-    throw new Error(`Set-Cookie refused: Path ${JSON.stringify(path)}`)
   }
   if (!isSafeCookieText(cookie.value)) {
     throw new Error('Set-Cookie refused: unsafe cookie value')
@@ -261,7 +254,13 @@ export function serializeSetCookie(cookie: {
   if (!Number.isSafeInteger(cookie.maxAge) || cookie.maxAge < 0) {
     throw new Error('Set-Cookie refused: Max-Age is not a non-negative integer')
   }
-  return `${cookie.name}=${cookie.value}; HttpOnly; SameSite=Lax; Path=${path}; Max-Age=${cookie.maxAge}${cookie.secure ? '; Secure' : ''}` as SetCookieValue
+  return `${cookie.name}=${cookie.value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${cookie.maxAge}${cookie.secure ? '; Secure' : ''}` as SetCookieValue
+}
+
+/** The Set-Cookie value that expires the session cookie 
+ame. */
+function clearSessionCookie(name: string, secure: boolean): SetCookieValue {
+  return serializeSetCookie({ name, value: '', maxAge: 0, secure })
 }
 
 /**
@@ -308,13 +307,8 @@ export function buildClearCookieHeaders(
 ): Array<SetCookieValue> {
   const secure = requestScheme(request, env) === 'https'
   return [
-    serializeSetCookie({
-      name: HOST_COOKIE,
-      value: '',
-      maxAge: 0,
-      secure: true,
-    }),
-    serializeSetCookie({ name: PLAIN_COOKIE, value: '', maxAge: 0, secure }),
+    clearSessionCookie(HOST_COOKIE, true),
+    clearSessionCookie(PLAIN_COOKIE, secure),
   ]
 }
 
@@ -380,14 +374,7 @@ export function untrustedCookiePlan(
   const origin = request.headers.get('origin') ?? undefined
   if (!isOriginAllowed(origin ?? `${scheme}://${host}`, host, env)) return null
   return {
-    clear: [
-      serializeSetCookie({
-        name: PLAIN_COOKIE,
-        value: '',
-        maxAge: 0,
-        secure: true,
-      }),
-    ],
+    clear: [clearSessionCookie(PLAIN_COOKIE, true)],
     endTokens: [...new Set(plain)].slice(0, MAX_ENDED_PER_REQUEST),
   }
 }

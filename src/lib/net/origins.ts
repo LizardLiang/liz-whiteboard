@@ -159,6 +159,88 @@ export function assertConsistentOrigins(
   )
 }
 
+/** The variables that name an address users (or the MCP server) open. */
+const ADDRESS_VARIABLES = [
+  'APP_BASE_URL',
+  'CLIENT_URL',
+  'PUBLIC_ORIGIN',
+  'OAUTH_ISSUER',
+] as const
+
+/** The opt-in that lets a production server run on plain http at a DNS name. */
+export const INSECURE_HOSTNAMES_VARIABLE = 'ALLOW_INSECURE_HTTP_HOSTNAMES'
+
+/**
+ * True for the one shape a sibling site can attack: a DNS name with a dot, such
+ * as `board.example.com`. Not affected: IP literals (v4 and v6) and loopback
+ * names, which have no parent domain; and single-label names (`boardserver`),
+ * whose parent is a public suffix the browser refuses as a cookie Domain, so
+ * no other site can write a cookie that reaches them. `board.local` and other
+ * dotted LAN names count as DNS names.
+ */
+function isSharedParentHostname(hostname: string): boolean {
+  const name = hostname.replace(/\.$/, '').toLowerCase()
+  if (name.startsWith('[') || /^\d+\.\d+\.\d+\.\d+$/.test(name)) return false
+  if (isLoopbackName(name)) return false
+  return name.includes('.')
+}
+
+/**
+ * The `VARIABLE=entry` pairs that name a plain `http://` address on a dotted DNS
+ * name. On plain http a sibling site on the same parent domain can write the
+ * only session cookie (a `Domain=` cookie, or a flood that evicts the user's),
+ * so it can swap a user's session for its own or lock the user out.
+ */
+export function insecureHostnameEntries(
+  env: NodeJS.ProcessEnv = process.env,
+): Array<string> {
+  const found: Array<string> = []
+  for (const name of ADDRESS_VARIABLES) {
+    for (const entry of (env[name] ?? '').split(',')) {
+      const value = entry.trim()
+      if (!value) continue
+      let url: URL
+      try {
+        url = new URL(value)
+      } catch {
+        continue
+      }
+      if (url.protocol === 'http:' && isSharedParentHostname(url.hostname)) {
+        found.push(`${name}=${value}`)
+      }
+    }
+  }
+  return found
+}
+
+/** True when the operator has accepted plain http on a DNS name. */
+export function insecureHostnamesAllowed(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return ['1', 'true'].includes(
+    (env[INSECURE_HOSTNAMES_VARIABLE] ?? '').trim().toLowerCase(),
+  )
+}
+
+const INSECURE_RISK =
+  'On plain http, any other site on the same parent domain can write a session cookie ' +
+  'this app reads: it can sign your users into its own account (their work lands there) ' +
+  'or lock them out.'
+
+/** Production refuses plain http on a DNS name unless the operator opted in. */
+function assertNoInsecureHostnames(env: NodeJS.ProcessEnv): void {
+  const entries = insecureHostnameEntries(env)
+  if (entries.length === 0 || insecureHostnamesAllowed(env)) return
+  throw new Error(
+    `Plain http on a DNS name is refused in production: ${entries.join(', ')}. ` +
+      `${INSECURE_RISK} ` +
+      'Fix it one of two ways: serve the app over https and use https:// addresses, ' +
+      `or set ${INSECURE_HOSTNAMES_VARIABLE}=1 to accept the risk. ` +
+      'IP addresses (http://192.168.1.2:3000), localhost and single-label names ' +
+      '(http://boardserver:3000) are not affected.',
+  )
+}
+
 /**
  * The checks every server process makes before it listens. A mixed hostname
  * is refused everywhere. In production the deployment must also list the
@@ -171,6 +253,7 @@ export function assertDeploymentOrigins(
   env: NodeJS.ProcessEnv = process.env,
 ): void {
   assertConsistentOrigins(env)
+  if (isProduction(env)) assertNoInsecureHostnames(env)
   if (!isProduction(env) || configuredOrigins(env).size > 0) return
   const unusable = (['APP_BASE_URL', 'CLIENT_URL'] as const)
     .filter((name) => (env[name] ?? '').trim() !== '')
@@ -204,13 +287,16 @@ export function assertDeploymentOriginsOrExit(
     console.error(`[${tag}] ${(error as Error).message}`)
     process.exit(1)
   }
+  const accepted = isProduction(env) ? insecureHostnameEntries(env) : []
+  if (accepted.length > 0) {
+    console.warn(
+      `[${tag}] WARNING: ${INSECURE_HOSTNAMES_VARIABLE} is set and these addresses use plain http on a DNS name: ${accepted.join(', ')}. ${INSECURE_RISK} Use https to close this.`,
+    )
+  }
 }
 
-/** The loopback names a development server may be bound to without exposure. */
-const LOOPBACK_BINDINGS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
-
 /** True for a name that only this machine can reach: localhost, *.localhost, 127.x, ::1. */
-function isLoopbackName(name: string): boolean {
+export function isLoopbackName(name: string): boolean {
   const bare = name.toLowerCase().replace(/^\.+/, '')
   return (
     bare === 'localhost' ||
@@ -249,8 +335,7 @@ export function devExposureWarnings(
   }
   const host = options.host
   const bound =
-    host === true ||
-    (typeof host === 'string' && !LOOPBACK_BINDINGS.has(host.toLowerCase()))
+    host === true || (typeof host === 'string' && !isLoopbackName(host))
   const allowed =
     options.allowedHosts === true ||
     (Array.isArray(options.allowedHosts) &&

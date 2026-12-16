@@ -39,8 +39,7 @@ export const GENERIC_AUTH_FAILURE_MESSAGE =
 /** Shown on the sign-in page when the browser sends more than one session cookie. */
 export const SESSION_COOKIE_CONFLICT_MESSAGE =
   'Your browser sent more than one session cookie for this site, so you cannot be signed in. ' +
-  'We asked it to drop the extra one: try again. If this message comes back, ' +
-  'clear the cookies for this site and sign in again.'
+  "Clear this site's cookies, then sign in again."
 
 /** What sign-in and register return, instead of a session, while the browser sends two plain session cookies. */
 export type SessionCookieConflict = {
