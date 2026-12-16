@@ -197,7 +197,8 @@ export const logoutUser = createServerFn({ method: 'POST' }).handler(
 
 /**
  * Get the currently authenticated user.
- * Returns null if not authenticated (does not throw), or { conflict: true }\n * when the browser's cookies are the reason.
+ * Returns null if not authenticated (does not throw), or { conflict: true }
+ * when the browser's cookies are the reason.
  *
  * @requires authenticated
  */

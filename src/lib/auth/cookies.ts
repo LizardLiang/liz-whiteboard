@@ -352,7 +352,8 @@ export async function authenticateRequest(
 }
 
 /**
- * Who the request is: the user, `{ conflict: true }` when the browser's own`n * cookies are the reason nobody is signed in, or null.
+ * Who the request is: the user, `{ conflict: true }` when the browser's own
+ * cookies are the reason nobody is signed in, or null.
  */
 export async function currentUserState(
   request: Request,
