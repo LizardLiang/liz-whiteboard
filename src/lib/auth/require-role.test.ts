@@ -35,6 +35,8 @@ import type { WSAuthErrorPayload } from './require-role'
 import {
   BatchDeniedError,
   ForbiddenError,
+  RoleLookupFailedError,
+  canvasBoardProjectIfRole,
   getDenialCount,
   requireCanvasBoardRole,
   requireRole,
@@ -378,7 +380,11 @@ describe('requireCanvasBoardRole', () => {
     mockFindEffectiveRole.mockResolvedValue('EDITOR')
     const socket = makeMockSocket()
 
-    const denied = await requireCanvasBoardRole(socket, 'board-1', 'element:create')
+    const denied = await requireCanvasBoardRole(
+      socket,
+      'board-1',
+      'element:create',
+    )
 
     expect(denied).toBe(false)
     expect(mockGetCanvasBoardProjectId).toHaveBeenCalledWith('board-1')
@@ -389,7 +395,11 @@ describe('requireCanvasBoardRole', () => {
     mockFindEffectiveRole.mockResolvedValue('VIEWER')
     const socket = makeMockSocket()
 
-    const denied = await requireCanvasBoardRole(socket, 'board-1', 'element:update')
+    const denied = await requireCanvasBoardRole(
+      socket,
+      'board-1',
+      'element:update',
+    )
 
     expect(denied).toBe(true)
     expect(socket.emit).toHaveBeenCalledWith(
@@ -452,6 +462,34 @@ describe('requireCanvasBoardRole', () => {
     ).toBe(true)
     expect(mockLogSampledError).toHaveBeenCalledWith(
       expect.objectContaining({ errorClass: 'RBAC_LOOKUP_FAILED' }),
+    )
+  })
+
+  it('at admission a throwing lookup is not an access denial: it throws and emits nothing (P-6)', async () => {
+    mockFindEffectiveRole.mockRejectedValue(new Error('db down'))
+    const socket = makeMockSocket()
+
+    await expect(
+      canvasBoardProjectIfRole(socket, 'board-1', 'connection', 'VIEWER'),
+    ).rejects.toBeInstanceOf(RoleLookupFailedError)
+    expect(socket.emit).not.toHaveBeenCalled()
+
+    mockGetCanvasBoardProjectId.mockRejectedValue(new Error('db down'))
+    await expect(
+      canvasBoardProjectIfRole(socket, 'board-1', 'connection', 'VIEWER'),
+    ).rejects.toBeInstanceOf(RoleLookupFailedError)
+  })
+
+  it('a real denial at admission is still FORBIDDEN', async () => {
+    mockFindEffectiveRole.mockResolvedValue(null)
+    const socket = makeMockSocket()
+
+    expect(
+      await canvasBoardProjectIfRole(socket, 'board-1', 'connection', 'VIEWER'),
+    ).toBeNull()
+    expect(socket.emit).toHaveBeenCalledWith(
+      'error',
+      expect.objectContaining({ code: 'FORBIDDEN', event: 'connection' }),
     )
   })
 

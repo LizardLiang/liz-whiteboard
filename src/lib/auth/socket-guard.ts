@@ -18,7 +18,9 @@ import type { IncomingMessage } from 'node:http'
 import { db } from '@/db'
 import { findEffectiveRole } from '@/data/permission'
 import { hasMinimumRole } from '@/lib/auth/permissions'
+import { RoleLookupFailedError } from '@/lib/auth/require-role'
 import { isSocketSessionExpired } from '@/lib/auth/socket-handshake'
+import { SERVER_ERROR_EVENT } from '@/lib/socket-retry'
 
 // ─── Namespace names ────────────────────────────────────────────────────────
 
@@ -176,7 +178,7 @@ export function bindSocketProject(
  * session really ended (the client shows the sign-in modal), server_error
  * when the server could not check it (the client reconnects).
  */
-type CutEvent = 'session_expired' | 'server_error'
+type CutEvent = 'session_expired' | typeof SERVER_ERROR_EVENT
 
 /** Close a socket, first telling the client why when it is told at all. */
 function cut(socket: GuardedSocket, event?: CutEvent): void {
@@ -294,7 +296,7 @@ export async function recheckTrackedSockets(): Promise<number> {
         if (typeof sid !== 'string' || sid === '') {
           stillOpen.push(socket)
         } else if (live === null) {
-          cut(socket, 'server_error')
+          cut(socket, SERVER_ERROR_EVENT)
           cutCount += 1
         } else if (!live.has(sid)) {
           cut(socket, 'session_expired')
@@ -337,7 +339,7 @@ export async function recheckTrackedSockets(): Promise<number> {
         cut(socket)
         cutCount += 1
       } else if (check === 'failed') {
-        cut(socket, 'server_error')
+        cut(socket, SERVER_ERROR_EVENT)
         cutCount += 1
       }
     }
@@ -362,7 +364,16 @@ export async function admitSocket(
     cut(socket, 'session_expired')
     return null
   }
-  const projectId = await authorize()
+  let projectId: string | null
+  try {
+    projectId = await authorize()
+  } catch (error) {
+    if (error instanceof RoleLookupFailedError) {
+      cut(socket, SERVER_ERROR_EVENT)
+      return null
+    }
+    throw error
+  }
   if (!projectId) {
     socket.disconnect(true)
     return null

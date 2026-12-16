@@ -5,6 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderHook } from '@testing-library/react'
+import { toast } from 'sonner'
 import { applyIssueBoardEvent, useIssueBoardSync } from './use-issue-board-sync'
 import type { QueryClient } from '@tanstack/react-query'
 
@@ -21,6 +22,9 @@ const mockSocket = {
 }
 
 vi.mock('socket.io-client', () => ({ io: vi.fn(() => mockSocket) }))
+vi.mock('sonner', () => ({
+  toast: { warning: vi.fn(), dismiss: vi.fn() },
+}))
 vi.mock('@tanstack/react-query', () => ({
   useQueryClient: () => ({ invalidateQueries: vi.fn() }),
 }))
@@ -89,6 +93,38 @@ describe('useIssueBoardSync: a server_error cut or refused handshake is retried'
     handlers.get('disconnect')!('io server disconnect')
     vi.advanceTimersByTime(60_000)
     expect(mockSocket.connect).not.toHaveBeenCalled()
+  })
+
+  it('keeps retrying past the attempt count, shows a toast, and clears it on connect (R5-4)', () => {
+    renderHook(() => useIssueBoardSync('b1'))
+    for (let i = 0; i < 6; i++) {
+      handlers.get('connect_error')!(new Error('SERVER_ERROR'))
+      vi.advanceTimersByTime(60_000)
+    }
+    expect(mockSocket.connect).toHaveBeenCalledTimes(6)
+    expect(toast.warning).not.toHaveBeenCalled()
+
+    for (let i = 0; i < 4; i++) {
+      handlers.get('connect_error')!(new Error('SERVER_ERROR'))
+      vi.advanceTimersByTime(15_000)
+    }
+    expect(mockSocket.connect).toHaveBeenCalledTimes(10)
+    expect(toast.warning).toHaveBeenCalledTimes(1)
+
+    handlers.get('connect')!()
+    expect(toast.dismiss).toHaveBeenCalled()
+  })
+
+  it('retries at once on online, and not for a session that ended', () => {
+    renderHook(() => useIssueBoardSync('b1'))
+    handlers.get('connect_error')!(new Error('SERVER_ERROR'))
+    window.dispatchEvent(new Event('online'))
+    expect(mockSocket.connect).toHaveBeenCalledTimes(1)
+
+    handlers.get('connect_error')!(new Error('UNAUTHORIZED'))
+    window.dispatchEvent(new Event('online'))
+    vi.advanceTimersByTime(60_000)
+    expect(mockSocket.connect).toHaveBeenCalledTimes(1)
   })
 
   it('does not retry an UNAUTHORIZED handshake, and stops retrying on unmount', () => {

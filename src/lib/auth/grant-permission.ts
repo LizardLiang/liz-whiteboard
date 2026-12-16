@@ -21,6 +21,16 @@ import { findProjectById } from '@/data/project'
 
 type EffectiveRole = Awaited<ReturnType<typeof findEffectiveRole>>
 
+const CHANGE_MESSAGES = {
+  owner: "Cannot modify the project owner's access",
+  admin: "Only the project owner can change an admin's role",
+}
+
+const REMOVE_MESSAGES = {
+  owner: "Cannot remove the project owner's access",
+  admin: 'Only the project owner can remove an admin',
+}
+
 /**
  * The guard every role change runs before it writes. Returns the 403 to send,
  * or null when the actor may act on the target. The project owner's access
@@ -31,15 +41,11 @@ async function guardTarget(
   actorRole: EffectiveRole,
   projectId: string,
   targetUserId: string,
-  verb: 'change' | 'remove',
+  messages: { owner: string; admin: string },
 ) {
   const project = await findProjectById(projectId)
   if (project?.ownerId === targetUserId) {
-    return {
-      error: 'FORBIDDEN' as const,
-      status: 403,
-      message: `Cannot ${verb === 'remove' ? 'remove' : 'modify'} the project owner's access`,
-    }
+    return { error: 'FORBIDDEN' as const, status: 403, message: messages.owner }
   }
 
   const targetRole = await findEffectiveRole(targetUserId, projectId)
@@ -47,10 +53,7 @@ async function guardTarget(
     return {
       error: 'FORBIDDEN' as const,
       status: 403,
-      message:
-        verb === 'remove'
-          ? 'Only the project owner can remove an admin'
-          : "Only the project owner can change an admin's role",
+      message: messages.admin,
     }
   }
 
@@ -79,7 +82,7 @@ export async function grantPermissionAs(
     actorRole,
     data.projectId,
     targetUser.id,
-    'change',
+    CHANGE_MESSAGES,
   )
   if (refused) return refused
 
@@ -103,7 +106,7 @@ export async function updatePermissionAs(
     actorRole,
     data.projectId,
     data.userId,
-    'change',
+    CHANGE_MESSAGES,
   )
   if (refused) return refused
 
@@ -126,7 +129,7 @@ export async function revokePermissionAs(
     actorRole,
     data.projectId,
     data.userId,
-    'remove',
+    REMOVE_MESSAGES,
   )
   if (refused) return refused
 

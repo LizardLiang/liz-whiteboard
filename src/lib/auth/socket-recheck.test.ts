@@ -4,6 +4,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createProjectMember } from '@/data/permission'
 import { db } from '@/db'
+import { RoleLookupFailedError } from '@/lib/auth/require-role'
 import {
   admitSocket,
   recheckTrackedSockets,
@@ -204,6 +205,30 @@ describe('admitSocket', () => {
     })
     expect(await admitSocket(socket, () => Promise.resolve(null))).toBeNull()
     expect(socket.disconnected).toBe(true)
+  })
+
+  it('cuts with server_error, not FORBIDDEN, when the role lookup threw (P-6)', async () => {
+    const socket = fakeSocket({
+      userId: 'u',
+      sessionExpiresAt: Date.now() + 1e5,
+    })
+    const result = await admitSocket(socket, () =>
+      Promise.reject(new RoleLookupFailedError()),
+    )
+    expect(result).toBeNull()
+    expect(socket.emitted).toEqual(['server_error'])
+    expect(socket.disconnected).toBe(true)
+    expect(globalThis.__lizGuardedSockets?.has(socket)).toBeFalsy()
+  })
+
+  it('lets any other authorisation error through', async () => {
+    const socket = fakeSocket({
+      userId: 'u',
+      sessionExpiresAt: Date.now() + 1e5,
+    })
+    await expect(
+      admitSocket(socket, () => Promise.reject(new Error('boom'))),
+    ).rejects.toThrow('boom')
   })
 
   it('binds the project and tracks the socket on success', async () => {

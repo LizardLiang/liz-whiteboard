@@ -437,7 +437,11 @@ import { getWhiteboardProjectId } from '@/data/resolve-project'
 // eslint-disable-next-line import/first, import/order
 import type { WSAuthErrorPayload } from '@/lib/auth/require-role'
 // eslint-disable-next-line import/first
-import { getDenialCount, requireRole } from '@/lib/auth/require-role'
+import {
+  RoleLookupFailedError,
+  getDenialCount,
+  requireRole,
+} from '@/lib/auth/require-role'
 
 function buildAuthSocket(userId = USER_UUID) {
   const emit = vi.fn() as (e: string, p: WSAuthErrorPayload) => void
@@ -716,7 +720,15 @@ async function runConnectionGate(
   disconnect: (force: boolean) => void,
   createSession: () => void,
 ): Promise<void> {
-  if (await requireRole(socket, whiteboardId, 'connection', 'VIEWER')) {
+  let denied: boolean
+  try {
+    denied = await requireRole(socket, whiteboardId, 'connection', 'VIEWER')
+  } catch (error) {
+    // admitSocket turns a failed lookup into a server_error cut
+    if (!(error instanceof RoleLookupFailedError)) throw error
+    denied = true
+  }
+  if (denied) {
     disconnect(true)
     return
   }
@@ -776,12 +788,15 @@ describe('NEW — connection-level VIEWER+ gate', () => {
   it('role-lookup throws → fails closed, disconnects', async () => {
     vi.mocked(getWhiteboardProjectId).mockResolvedValue(PROJECT_ID)
     vi.mocked(findEffectiveRole).mockRejectedValue(new Error('DB_DOWN'))
-    const { socket, disconnectSpy, createSessionSpy } = buildConnectionSocket()
+    const { socket, emitSpy, disconnectSpy, createSessionSpy } =
+      buildConnectionSocket()
 
     await runConnectionGate(socket, 'wb-001', disconnectSpy, createSessionSpy)
 
     expect(disconnectSpy).toHaveBeenCalledWith(true)
     expect(createSessionSpy).not.toHaveBeenCalled()
+    // not an access denial: the client must not be told FORBIDDEN
+    expect(emitSpy).not.toHaveBeenCalled()
   })
 })
 

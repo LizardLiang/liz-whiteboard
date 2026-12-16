@@ -6,6 +6,7 @@ import { io } from 'socket.io-client'
 import type { Socket } from 'socket.io-client'
 import type { CursorPosition } from '@/data/schema'
 import {
+  SERVER_ERROR_EVENT,
   SERVER_ERROR_HANDSHAKE,
   UNAUTHORIZED_HANDSHAKE,
   createServerErrorRetry,
@@ -209,11 +210,13 @@ export function useCollaboration(
     // that follows reads as connecting (the amber banner), not a lost
     // connection. Cleared by the next connect.
     let serverErrorCut = false
-    // Reconnects after a server fault, with capped, jittered backoff; past the
-    // attempt cap the banner turns to disconnected.
+    // Reconnects after a server fault, with capped, jittered backoff, for as
+    // long as it takes. Once the outage is long the banner turns to
+    // disconnected and stays so between attempts, until a connect succeeds.
+    let longOutage = false
     const serverErrorRetry = createServerErrorRetry(socket, () => {
-      console.error('Server still cannot verify the connection - giving up')
-      serverErrorCut = false
+      console.error('Server still cannot verify the connection - retrying')
+      longOutage = true
       setConnectionState('disconnected')
     })
 
@@ -239,7 +242,10 @@ export function useCollaboration(
     socket.on('connect', () => {
       console.log('Connected to whiteboard collaboration')
       setConnectionState('connected')
+      // A denial from a connection before this one must not outlive it.
+      setIsUnauthorized(false)
       serverErrorCut = false
+      longOutage = false
       serverErrorRetry.reset()
       reconnectionAttempts.current = 0
 
@@ -267,7 +273,9 @@ export function useCollaboration(
 
     socket.on('disconnect', (reason) => {
       console.log('Disconnected from whiteboard:', reason)
-      setConnectionState(serverErrorCut ? 'connecting' : 'disconnected')
+      setConnectionState(
+        serverErrorCut && !longOutage ? 'connecting' : 'disconnected',
+      )
       if (reason === 'io server disconnect' && serverErrorCut) {
         serverErrorRetry.schedule()
       }
@@ -282,7 +290,7 @@ export function useCollaboration(
       // the sign-in modal instead of waiting on a connection that cannot come.
       if (error.message === SERVER_ERROR_HANDSHAKE) {
         serverErrorCut = true
-        setConnectionState('connecting')
+        if (!longOutage) setConnectionState('connecting')
         serverErrorRetry.schedule()
         return
       }
@@ -370,10 +378,10 @@ export function useCollaboration(
     // database fault), not because the session ended. socket.io reconnects a
     // transport close by itself; `io server disconnect` (a DISCONNECT packet)
     // it does not, so the disconnect handler above asks for that one.
-    socket.on('server_error', () => {
+    socket.on(SERVER_ERROR_EVENT, () => {
       console.warn('Server could not verify the connection - reconnecting')
       serverErrorCut = true
-      setConnectionState('connecting')
+      if (!longOutage) setConnectionState('connecting')
     })
 
     // Error handler

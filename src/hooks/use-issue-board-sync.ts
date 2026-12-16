@@ -9,11 +9,16 @@ import { useEffect } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { io } from 'socket.io-client'
 import type { QueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
 import { issueAttachmentsKey } from '@/hooks/use-issue-upload'
 import {
+  SERVER_ERROR_EVENT,
   SERVER_ERROR_HANDSHAKE,
+  UNAUTHORIZED_HANDSHAKE,
   createServerErrorRetry,
 } from '@/lib/socket-retry'
+
+const LIVE_TOAST_ID = 'issue-board-live-updates'
 
 /** Refetch what a push event made stale. Exported for tests. */
 export function applyIssueBoardEvent(
@@ -68,15 +73,21 @@ export function useIssueBoardSync(boardId: string, enabled = true): void {
 
     // The server could not check the session (a database fault): it refuses the
     // handshake with SERVER_ERROR or cuts the socket with server_error.
-    // socket.io does not retry either by itself, so retry here; past the cap the
-    // page keeps working on its normal reads until it is reloaded.
-    const retry = createServerErrorRetry(socket, () => {})
+    // socket.io does not retry either by itself, so retry here, for as long as
+    // it takes. A long outage is shown as a toast until a connect succeeds.
+    const retry = createServerErrorRetry(socket, () =>
+      toast.warning('Live updates are paused. Reconnecting...', {
+        id: LIVE_TOAST_ID,
+        duration: Infinity,
+      }),
+    )
     let serverErrorCut = false
     socket.on('connect', () => {
       serverErrorCut = false
       retry.reset()
+      toast.dismiss(LIVE_TOAST_ID)
     })
-    socket.on('server_error', () => {
+    socket.on(SERVER_ERROR_EVENT, () => {
       serverErrorCut = true
     })
     socket.on('disconnect', (reason) => {
@@ -87,10 +98,18 @@ export function useIssueBoardSync(boardId: string, enabled = true): void {
     })
     socket.on('connect_error', (error) => {
       if (error.message === SERVER_ERROR_HANDSHAKE) retry.schedule()
+      // UNAUTHORIZED shows nothing on purpose: the board's REST reads answer
+      // 401 for a session that ended and the page shows its own sign-in
+      // message. The retry stops, so a session that ended is not asked again.
+      if (error.message === UNAUTHORIZED_HANDSHAKE) {
+        retry.cancel()
+        toast.dismiss(LIVE_TOAST_ID)
+      }
     })
 
     return () => {
       retry.cancel()
+      toast.dismiss(LIVE_TOAST_ID)
       socket.disconnect()
     }
   }, [boardId, enabled, queryClient])

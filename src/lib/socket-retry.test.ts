@@ -1,7 +1,7 @@
 // src/lib/socket-retry.test.ts
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  SERVER_ERROR_MAX_ATTEMPTS,
+  SERVER_ERROR_LONG_OUTAGE_ATTEMPTS,
   SERVER_ERROR_MAX_DELAY_MS,
   createServerErrorRetry,
   serverErrorDelayMs,
@@ -32,9 +32,9 @@ describe('createServerErrorRetry', () => {
 
   function setup() {
     const socket = { connected: false, connect: vi.fn() }
-    const onGiveUp = vi.fn()
-    const retry = createServerErrorRetry(socket, onGiveUp, () => 0)
-    return { socket, onGiveUp, retry }
+    const onLongOutage = vi.fn()
+    const retry = createServerErrorRetry(socket, onLongOutage, () => 0)
+    return { socket, onLongOutage, retry }
   }
 
   it('reconnects after the backoff, and a second schedule replaces the first', () => {
@@ -55,28 +55,113 @@ describe('createServerErrorRetry', () => {
     expect(socket.connect).not.toHaveBeenCalled()
   })
 
-  it('gives up after the attempt cap, without another timer', () => {
-    const { socket, onGiveUp, retry } = setup()
-    for (let i = 0; i < SERVER_ERROR_MAX_ATTEMPTS; i++) {
+  it('announces a long outage once, and keeps retrying at the ceiling', () => {
+    const { socket, onLongOutage, retry } = setup()
+    for (let i = 0; i < SERVER_ERROR_LONG_OUTAGE_ATTEMPTS; i++) {
       retry.schedule()
       vi.advanceTimersByTime(60_000)
     }
-    expect(socket.connect).toHaveBeenCalledTimes(SERVER_ERROR_MAX_ATTEMPTS)
-    expect(onGiveUp).not.toHaveBeenCalled()
+    expect(socket.connect).toHaveBeenCalledTimes(
+      SERVER_ERROR_LONG_OUTAGE_ATTEMPTS,
+    )
+    expect(onLongOutage).not.toHaveBeenCalled()
+
+    for (let i = 0; i < 3; i++) {
+      retry.schedule()
+      expect(onLongOutage).toHaveBeenCalledTimes(1)
+      vi.advanceTimersByTime(SERVER_ERROR_MAX_DELAY_MS / 2 - 1)
+      expect(socket.connect).toHaveBeenCalledTimes(
+        SERVER_ERROR_LONG_OUTAGE_ATTEMPTS + i,
+      )
+      vi.advanceTimersByTime(1)
+      expect(socket.connect).toHaveBeenCalledTimes(
+        SERVER_ERROR_LONG_OUTAGE_ATTEMPTS + i + 1,
+      )
+    }
+  })
+
+  it('a double schedule for one failure leaves one timer and counts both', () => {
+    const { socket, retry } = setup()
     retry.schedule()
-    expect(onGiveUp).toHaveBeenCalledTimes(1)
+    retry.schedule()
     vi.advanceTimersByTime(60_000)
-    expect(socket.connect).toHaveBeenCalledTimes(SERVER_ERROR_MAX_ATTEMPTS)
+    expect(socket.connect).toHaveBeenCalledTimes(1)
+  })
+
+  it('every attempt from 1 to the ceiling waits inside its jitter bounds', () => {
+    for (let attempt = 1; attempt <= 8; attempt++) {
+      const ceiling = Math.min(
+        SERVER_ERROR_MAX_DELAY_MS,
+        1000 * 2 ** (attempt - 1),
+      )
+      expect(serverErrorDelayMs(attempt, () => 0)).toBe(ceiling / 2)
+      expect(serverErrorDelayMs(attempt, () => 0.999)).toBeLessThanOrEqual(
+        ceiling,
+      )
+      expect(serverErrorDelayMs(attempt, () => 0.5)).toBe(ceiling * 0.75)
+    }
   })
 
   it('reset forgets the attempts and cancel drops the pending retry', () => {
-    const { socket, onGiveUp, retry } = setup()
-    for (let i = 0; i < SERVER_ERROR_MAX_ATTEMPTS; i++) retry.schedule()
+    const { socket, onLongOutage, retry } = setup()
+    for (let i = 0; i < SERVER_ERROR_LONG_OUTAGE_ATTEMPTS + 1; i++) {
+      retry.schedule()
+    }
+    expect(onLongOutage).toHaveBeenCalledTimes(1)
     retry.reset()
-    retry.schedule()
-    expect(onGiveUp).not.toHaveBeenCalled()
+    for (let i = 0; i < SERVER_ERROR_LONG_OUTAGE_ATTEMPTS; i++) retry.schedule()
+    expect(onLongOutage).toHaveBeenCalledTimes(1)
     retry.cancel()
     vi.advanceTimersByTime(60_000)
     expect(socket.connect).not.toHaveBeenCalled()
+  })
+
+  describe('online and visibilitychange', () => {
+    function visibility(state: 'visible' | 'hidden') {
+      Object.defineProperty(document, 'visibilityState', {
+        value: state,
+        configurable: true,
+      })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    afterEach(() => visibility('visible'))
+
+    it('retries at once when the browser comes back online', () => {
+      const { socket, retry } = setup()
+      retry.schedule()
+      window.dispatchEvent(new Event('online'))
+      expect(socket.connect).toHaveBeenCalledTimes(1)
+      vi.advanceTimersByTime(60_000)
+      expect(socket.connect).toHaveBeenCalledTimes(1)
+    })
+
+    it('retries when the tab becomes visible, not when it is hidden', () => {
+      const { socket, retry } = setup()
+      retry.schedule()
+      visibility('hidden')
+      expect(socket.connect).not.toHaveBeenCalled()
+      visibility('visible')
+      expect(socket.connect).toHaveBeenCalledTimes(1)
+    })
+
+    it('does nothing once cancelled or reset (a revoked or signed-out user)', () => {
+      const { socket, retry } = setup()
+      retry.schedule()
+      retry.cancel()
+      window.dispatchEvent(new Event('online'))
+      visibility('visible')
+      retry.schedule()
+      retry.reset()
+      window.dispatchEvent(new Event('online'))
+      expect(socket.connect).not.toHaveBeenCalled()
+    })
+
+    it('does not reconnect a socket that is already connected', () => {
+      const { socket, retry } = setup()
+      retry.schedule()
+      socket.connected = true
+      window.dispatchEvent(new Event('online'))
+      expect(socket.connect).not.toHaveBeenCalled()
+    })
   })
 })

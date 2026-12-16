@@ -241,6 +241,14 @@ export function issueBoardProjectIfRole(
   )
 }
 
+/** The role or project lookup behind a connection's admission threw. */
+export class RoleLookupFailedError extends Error {
+  constructor() {
+    super('the role lookup failed')
+    this.name = 'RoleLookupFailedError'
+  }
+}
+
 /**
  * The single RBAC decision the guards above share.
  *
@@ -281,6 +289,11 @@ async function denyUnlessRole(
       message: error instanceof Error ? error.message : String(error),
       eventName,
     })
+    // A lookup that failed says nothing about the user's access. At admission
+    // the caller cuts the socket with `server_error`, which the client retries;
+    // answering FORBIDDEN there would show "access denied" to a user who has
+    // access until they reload.
+    if (eventName === 'connection') throw new RoleLookupFailedError()
     emitAuthDenied(socket, eventName, 'FORBIDDEN')
     incrementDenialCounter(userId, eventName)
     return null

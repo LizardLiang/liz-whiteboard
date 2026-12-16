@@ -458,7 +458,7 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
     expect(onSessionExpired).not.toHaveBeenCalled()
   })
 
-  it('goes to disconnected after the attempt cap, and stops retrying', () => {
+  it('shows disconnected after the attempt count, keeps retrying at the ceiling, and recovers', () => {
     const onSessionExpired = vi.fn()
     const { result } = renderHook(() =>
       useCollaboration('wb-test', 'user-test', onSessionExpired),
@@ -475,11 +475,62 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
 
     act(() => {
       simulateSocketEvent('connect_error', new Error('SERVER_ERROR'))
-      vi.advanceTimersByTime(60_000)
     })
     expect(result.current.connectionState).toBe('disconnected')
-    expect(mockSocket.connect).toHaveBeenCalledTimes(6)
+    act(() => {
+      vi.advanceTimersByTime(15_000)
+    })
+    expect(mockSocket.connect).toHaveBeenCalledTimes(7)
+
+    // Still refused: it stays disconnected (no flicker back to connecting) and goes on.
+    act(() => {
+      simulateSocketEvent('connect_error', new Error('SERVER_ERROR'))
+    })
+    expect(result.current.connectionState).toBe('disconnected')
+    act(() => {
+      vi.advanceTimersByTime(15_000)
+    })
+    expect(mockSocket.connect).toHaveBeenCalledTimes(8)
+
+    act(() => {
+      simulateSocketEvent('connect')
+    })
+    expect(result.current.connectionState).toBe('connected')
     expect(onSessionExpired).not.toHaveBeenCalled()
+  })
+
+  it('retries at once when the browser comes back online during a long outage', () => {
+    renderHook(() => useCollaboration('wb-test', 'user-test', vi.fn()))
+    for (let i = 0; i < 7; i++) {
+      act(() => {
+        simulateSocketEvent('connect_error', new Error('SERVER_ERROR'))
+        vi.advanceTimersByTime(60_000)
+      })
+    }
+    const before = mockSocket.connect.mock.calls.length
+    act(() => {
+      simulateSocketEvent('connect_error', new Error('SERVER_ERROR'))
+      window.dispatchEvent(new Event('online'))
+    })
+    expect(mockSocket.connect).toHaveBeenCalledTimes(before + 1)
+  })
+
+  it('clears the access-denied state when a later connection succeeds (P-6)', () => {
+    const { result } = renderHook(() =>
+      useCollaboration('wb-test', 'user-test', vi.fn()),
+    )
+    act(() => {
+      simulateSocketEvent('error', {
+        code: 'FORBIDDEN',
+        event: 'connection',
+        message: 'denied',
+      })
+    })
+    expect(result.current.isUnauthorized).toBe(true)
+    act(() => {
+      simulateSocketEvent('connect')
+    })
+    expect(result.current.isUnauthorized).toBe(false)
   })
 
   it('a retry that connects clears the count', () => {

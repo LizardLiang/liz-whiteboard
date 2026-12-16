@@ -15,6 +15,10 @@
 import { parseSessionCookie } from '@/lib/auth/cookies'
 import { validateSessionToken } from '@/lib/auth/session'
 import { validateCollabToken } from '@/lib/oauth/collab-verify'
+import {
+  SERVER_ERROR_HANDSHAKE,
+  UNAUTHORIZED_HANDSHAKE,
+} from '@/lib/socket-retry'
 
 /** The minimum socket surface this middleware touches. */
 export interface HandshakeSocket {
@@ -74,7 +78,7 @@ export async function authenticateSocketHandshake(
         // through to cookie path. A caller that sends auth.token but has an
         // invalid JWT should not silently succeed via cookie.
         console.warn('[collab] JWT auth failed:', jwtErr)
-        return next(new Error('UNAUTHORIZED'))
+        return next(new Error(UNAUTHORIZED_HANDSHAKE))
       }
     }
 
@@ -82,7 +86,7 @@ export async function authenticateSocketHandshake(
     const cookieHeader = socket.handshake.headers.cookie ?? ''
     const token = parseSessionCookie(cookieHeader)
     if (!token) {
-      return next(new Error('UNAUTHORIZED'))
+      return next(new Error(UNAUTHORIZED_HANDSHAKE))
     }
 
     // A failed lookup (the database is unreachable) says nothing about the
@@ -93,10 +97,10 @@ export async function authenticateSocketHandshake(
       authResult = await validateSessionToken(token)
     } catch (lookupErr) {
       console.warn('[collab] session lookup failed:', lookupErr)
-      return next(new Error('SERVER_ERROR'))
+      return next(new Error(SERVER_ERROR_HANDSHAKE))
     }
     if (!authResult) {
-      return next(new Error('UNAUTHORIZED'))
+      return next(new Error(UNAUTHORIZED_HANDSHAKE))
     }
 
     // Attach auth data to socket for use in event handlers
@@ -105,7 +109,7 @@ export async function authenticateSocketHandshake(
     socket.data.sessionExpiresAt = authResult.session.expiresAt.getTime()
     next()
   } catch {
-    next(new Error('UNAUTHORIZED'))
+    next(new Error(UNAUTHORIZED_HANDSHAKE))
   }
 }
 
