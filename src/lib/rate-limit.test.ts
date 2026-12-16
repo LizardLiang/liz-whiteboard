@@ -4,7 +4,7 @@
 // extraction (W2 + W5 fixes) used by src/routes/oauth/register.ts and
 // src/routes/api/collab-token.ts.
 
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createFixedWindowRateLimiter, extractClientIp } from './rate-limit'
 
 describe('createFixedWindowRateLimiter', () => {
@@ -37,6 +37,15 @@ describe('createFixedWindowRateLimiter', () => {
     limiter.reset()
     expect(limiter.check('2.2.2.2')).toBe(true)
   })
+})
+
+const savedTrustProxy = process.env.TRUST_PROXY
+beforeEach(() => {
+  process.env.TRUST_PROXY = '1'
+})
+afterEach(() => {
+  if (savedTrustProxy === undefined) delete process.env.TRUST_PROXY
+  else process.env.TRUST_PROXY = savedTrustProxy
 })
 
 describe('extractClientIp: trusted-proxy last-hop extraction (W2 fix)', () => {
@@ -84,5 +93,30 @@ describe('extractClientIp: trusted-proxy last-hop extraction (W2 fix)', () => {
   it('falls back to "unknown" when neither header is present', () => {
     const request = new Request('http://localhost/')
     expect(extractClientIp(request)).toBe('unknown')
+  })
+})
+
+describe('extractClientIp: TRUST_PROXY gate (S15)', () => {
+  const forged = () =>
+    new Request('http://localhost/', {
+      headers: { 'x-forwarded-for': 'forged-1', 'x-real-ip': 'forged-2' },
+    })
+
+  it('ignores X-Forwarded-For and X-Real-IP when TRUST_PROXY is unset', () => {
+    delete process.env.TRUST_PROXY
+    expect(extractClientIp(forged())).toBe('unknown')
+  })
+
+  it.each(['', '0', 'false', 'FALSE'])(
+    'ignores the headers when TRUST_PROXY is %j',
+    (value) => {
+      process.env.TRUST_PROXY = value
+      expect(extractClientIp(forged())).toBe('unknown')
+    },
+  )
+
+  it('honours the last hop when TRUST_PROXY is set', () => {
+    process.env.TRUST_PROXY = '1'
+    expect(extractClientIp(forged())).toBe('forged-1')
   })
 })

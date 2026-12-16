@@ -23,7 +23,21 @@
 // front, etc.), this single-hop assumption must be revisited — e.g. by
 // trusting the Nth-from-last hop, or switching to a platform-provided
 // "real IP" header that the edge guarantees clients cannot set.
+//
+// TRUST_PROXY: those headers are only believed when the TRUST_PROXY
+// environment variable is set (to anything but "", "0" or "false"), i.e. when
+// an operator states the app sits behind that proxy. Without it a client that
+// reaches the app directly (`docker run -p 3000:3000`) could forge the header
+// to get a fresh bucket per request, so the headers are ignored and every
+// caller shares the key "unknown" (the per-IP limit becomes a global one; the
+// per-user limits still apply).
+export function isProxyTrusted(): boolean {
+  const flag = (process.env.TRUST_PROXY ?? '').trim().toLowerCase()
+  return flag !== '' && flag !== '0' && flag !== 'false'
+}
+
 export function extractClientIp(request: Request): string {
+  if (!isProxyTrusted()) return 'unknown'
   const xff = request.headers.get('x-forwarded-for')
   if (xff) {
     const hops = xff
