@@ -27,8 +27,12 @@ lever it depends on — a dev-gated **edges-off toggle** — ships with this iss
    and the un-minified build both inflate the React cost):
    ```bash
    bun run build
-   bun run serve
+   APP_BASE_URL=http://localhost:3000 bun run serve
    ```
+   `bun run serve` runs the build in `.output` and refuses to start without
+   `APP_BASE_URL` or `CLIENT_URL` (set it inline as above, or in `.env.local`);
+   without a prior `bun run build` it fails with
+   `Cannot find module './.output/server/index.mjs'`.
 2. **Seed a stress board** at the desired scale (deterministic PRNG → runs are
    comparable):
    ```bash

@@ -20,6 +20,7 @@ import {
   HTTPS_APP_PORT,
   HTTPS_CLIENT_URL,
   PLAIN_BASE,
+  SIBLING_PARENT,
   UNLISTED_TLS_HOST,
 } from './e2e/fixtures-https'
 
@@ -44,7 +45,9 @@ export default defineConfig({
         ...devices['Desktop Chrome'],
         viewport: { width: 1600, height: 1000 },
         launchOptions: {
-          args: [`--host-resolver-rules=MAP ${UNLISTED_TLS_HOST} 127.0.0.1`],
+          args: [
+            `--host-resolver-rules=MAP ${UNLISTED_TLS_HOST} 127.0.0.1, MAP *.${SIBLING_PARENT} 127.0.0.1`,
+          ],
         },
       },
     },

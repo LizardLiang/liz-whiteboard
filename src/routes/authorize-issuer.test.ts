@@ -7,6 +7,7 @@ import { Route } from './authorize'
 import { makeUser, resetDb } from '@/test/db-helpers'
 import { createUserSession } from '@/lib/auth/session'
 import { _resetCodesForTests } from '@/lib/oauth/codes'
+import { resetRefusalLog } from '@/lib/auth/origin-guard'
 
 type Handler = (ctx: { request: Request }) => Promise<Response>
 const GET = (
@@ -26,6 +27,7 @@ const get = (url: string, cookie?: string) =>
   })
 
 beforeEach(() => {
+  resetRefusalLog()
   resetDb()
   _resetCodesForTests()
   vi.stubEnv('NODE_ENV', 'production')
@@ -54,9 +56,7 @@ describe('/authorize with an https issuer', () => {
   it('handles a request on the issuer host itself: anonymous goes to /login', async () => {
     const response = await get(`https://app.example.com/authorize${query}`)
     expect(response.status).toBe(302)
-    expect(response.headers.get('location')).toMatch(
-      /^https:\/\/app\.example\.com\/login\?redirect=/,
-    )
+    expect(response.headers.get('location')).toMatch(/^\/login\?redirect=/)
   })
 
   it('issues a code for the __Host- user on the issuer host, and not for a plain cookie', async () => {
@@ -107,20 +107,18 @@ describe('/authorize behind a proxy that changes the Host the app sees', () => {
   it('a non-443 https issuer reached with a Host that lacks the port is handled here', async () => {
     issuerOn('https://board.example.com:8443')
     const response = await get(`https://board.example.com/authorize${query}`)
-    expect(response.headers.get('location')).toMatch(
-      /^https:\/\/board\.example\.com\/login\?redirect=/,
-    )
+    expect(response.headers.get('location')).toMatch(/^\/login\?redirect=/)
   })
 
   it('an issuer on 443 reached as Host x:443 with no forwarded proto is handled here', async () => {
     issuerOn('https://board.example.com')
     const response = await get(`http://board.example.com:443/authorize${query}`)
-    expect(response.headers.get('location')).toMatch(/\/login\?redirect=/)
+    expect(response.headers.get('location')).toMatch(/^\/login\?redirect=/)
   })
 
   it('still redirects another hostname to the issuer, and logs it', async () => {
     issuerOn('https://board.example.com:8443')
-    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const response = await get(`http://lan.test:4510/authorize${query}`)
     expect(response.headers.get('location')).toBe(
       `https://board.example.com:8443/authorize${query}`,
@@ -129,5 +127,47 @@ describe('/authorize behind a proxy that changes the Host the app sees', () => {
       'https://board.example.com:8443/authorize',
     )
     log.mockRestore()
+  })
+
+  it('a login redirect carries no origin, so a proxy that drops the port cannot break it', async () => {
+    issuerOn('https://board.example.com:8443')
+    const response = await get(`https://board.example.com/authorize${query}`)
+    const location = response.headers.get('location')!
+    expect(location.startsWith('/login?redirect=')).toBe(true)
+    expect(location).not.toContain('://')
+  })
+})
+
+describe('/authorize redirect log line', () => {
+  beforeEach(() => {
+    vi.stubEnv('APP_BASE_URL', 'https://board.example.com:8443')
+    vi.stubEnv('OAUTH_ISSUER', 'https://board.example.com:8443')
+    vi.stubEnv('CLIENT_URL', 'http://lan.test:4510')
+    resetRefusalLog()
+  })
+
+  it('is written once per Host per window, whatever the Host or the client_id', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    for (let i = 0; i < 5; i++) {
+      await get(`http://lan.test:4510/authorize${query}`)
+    }
+    expect(warn).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
+  })
+
+  it('spends the process-wide budget shared with the origin refusals, and cuts the Host to 255 characters', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    for (let i = 0; i < 60; i++) {
+      await get(
+        `http://h${i}${'h'.repeat(7000)}.test/authorize${query}`.replace(
+          /client_id=[^&]*/,
+          `client_id=none${i}`,
+        ),
+      )
+    }
+    const lines = warn.mock.calls.map((call) => String(call[0]))
+    expect(lines).toHaveLength(20)
+    for (const line of lines) expect(line.length).toBeLessThan(600)
+    warn.mockRestore()
   })
 })

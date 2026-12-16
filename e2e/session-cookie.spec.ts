@@ -80,8 +80,9 @@ for (const [label, base] of targets) {
     // A cookie with Path=/_serverFn is not sent with the page request, so the
     // page loads signed in, and every server-function call carries two plain
     // cookies and is refused. The user must not be told they were inactive,
-    // and signing in must not leave a live session behind a cookie that cannot win.
-    test('is cleared, and the user is neither told they were inactive nor looped through sign-in', async ({
+    // and the server sends no Set-Cookie: it cannot tell the plant from the
+    // user's own cookie, so both stay in the jar until the user clears them.
+    test('is left alone, and the user is told about the two cookies instead of being told they were inactive', async ({
       page,
     }) => {
       const origin = base as string
@@ -103,13 +104,13 @@ for (const [label, base] of targets) {
       await expect(
         page.getByText('You have been logged out due to inactivity'),
       ).toHaveCount(0)
-      // The server asked the browser to drop the plant; the user's own cookie stays.
-      await expect
-        .poll(async () =>
-          (await sessionCookies(page, callUrl)).map((c) => c.path),
-        )
-        .toEqual(['/'])
-      await expect(page.getByRole('button', { name: 'Log out' })).toBeVisible()
+      // The sign-in page names the problem, and nothing was cleared.
+      await expect(page.getByRole('alert')).toContainText(
+        /more than one session cookie/,
+      )
+      expect(
+        (await sessionCookies(page, callUrl)).map((c) => c.path).sort(),
+      ).toEqual(['/', '/_serverFn'])
     })
   })
 }

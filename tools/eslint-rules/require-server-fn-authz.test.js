@@ -378,6 +378,9 @@ describe('TC-ESLINT-11: requireAuth(namedHandlerFn) resolves to the named functi
 // references it, rather than declaring it locally).
 // ─────────────────────────────────────────────────────────────────────────────
 
+// The first test of this block builds a TypeScript program for the cross-file import: 6.9 s cold against vitest's 5 s default.
+const CROSS_FILE_TIMEOUT_MS = 20_000
+
 describe('TC-ESLINT-12: requireAuth(namedHandlerFn) resolves across a real file import', () => {
   const fixturesDir = resolve(__dirname, '__fixtures__')
 
@@ -404,7 +407,7 @@ describe('TC-ESLINT-12: requireAuth(namedHandlerFn) resolves across a real file 
       hasError = true
     }
     expect(hasError).toBe(false)
-  })
+  }, CROSS_FILE_TIMEOUT_MS)
 
   it('fails when the imported handler has no RBAC gate call', () => {
     let hasError = false
@@ -430,7 +433,7 @@ describe('TC-ESLINT-12: requireAuth(namedHandlerFn) resolves across a real file 
       hasError = true
     }
     expect(hasError).toBe(false)
-  })
+  }, CROSS_FILE_TIMEOUT_MS)
 
   it('fails closed (does not silently pass) when the import target cannot be resolved', () => {
     let hasError = false
@@ -456,7 +459,7 @@ describe('TC-ESLINT-12: requireAuth(namedHandlerFn) resolves across a real file 
       hasError = true
     }
     expect(hasError).toBe(false)
-  })
+  }, CROSS_FILE_TIMEOUT_MS)
 })
 
 // ─────────────────────────────────────────────────────────────────────────────

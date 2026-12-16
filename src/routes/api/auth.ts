@@ -36,7 +36,7 @@ export const registerUser = createServerFn({ method: 'POST' })
     // A foreign Origin is refused before anything is read or written.
     const refused = refuseForeignOrigin(getRequest())
     if (refused) return refused
-    const conflict = await refuseConflictingSessionCookies(getRequest())
+    const conflict = refuseConflictingSessionCookies(getRequest())
     if (conflict) return conflict
     // Before any write: a session that cannot be ended fails the call cleanly.
     await settleSessionCookies(getRequest(), { strict: true })
@@ -126,7 +126,7 @@ export const loginUser = createServerFn({ method: 'POST' })
     // A foreign Origin is refused before anything is read or written.
     const refused = refuseForeignOrigin(getRequest())
     if (refused) return refused
-    const conflict = await refuseConflictingSessionCookies(getRequest())
+    const conflict = refuseConflictingSessionCookies(getRequest())
     if (conflict) return conflict
     await settleSessionCookies(getRequest(), { strict: true })
 

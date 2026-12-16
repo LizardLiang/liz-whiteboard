@@ -142,7 +142,7 @@ describe('untrusted client, no covering grant -> consent redirect', () => {
     })
 
     expect(response.status).toBe(302)
-    const location = new URL(response.headers.get('location')!)
+    const location = new URL(response.headers.get('location')!, 'http://x')
     expect(location.pathname).toBe('/oauth/consent')
     expect(location.searchParams.get('code')).toBeNull()
 
@@ -203,7 +203,7 @@ describe('untrusted client, scope escalation beyond an existing grant -> re-prom
     })
 
     expect(response.status).toBe(302)
-    const location = new URL(response.headers.get('location')!)
+    const location = new URL(response.headers.get('location')!, 'http://x')
     expect(location.pathname).toBe('/oauth/consent')
   })
 })

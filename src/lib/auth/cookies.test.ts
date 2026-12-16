@@ -18,7 +18,9 @@ import {
   hasConflictingSessionCookies,
   parseSessionCookie,
   parseSessionCookies,
+  refuseConflictingSessionCookies,
   requestScheme,
+  serializeSetCookie,
   untrustedCookiePlan,
 } from './cookies'
 import type { AddressInfo } from 'node:net'
@@ -424,14 +426,11 @@ describe('untrustedCookiePlan: a plain cookie is never honoured on an https host
     expect(plan({ ...lan, cookie: 'session_token=tok' })).toBeNull()
   })
 
-  it('over plain http two plain cookies end no session, and the clears go out every time', () => {
+  it('over plain http two plain cookies end no session and send no clear', () => {
     const lan = { host: '192.168.1.20:3000' }
-    const result = plan({
-      ...lan,
-      cookie: 'session_token=mine; session_token=planted',
-    })
-    expect(result?.endTokens).toEqual([])
-    expect(result?.always).toBe(true)
+    expect(
+      plan({ ...lan, cookie: 'session_token=mine; session_token=planted' }),
+    ).toBeNull()
   })
 
   it('a foreign Origin settles nothing, so a sibling page cannot end or clear cookies', () => {
@@ -568,58 +567,109 @@ describe('dev behind an https tunnel: a sibling subdomain cannot plant the sessi
   })
 })
 
-describe('conflicting plain cookies on a plain-http host: the clears', () => {
+describe('conflicting plain cookies on a plain-http host: nothing is sent back', () => {
   const env = {
     NODE_ENV: 'production',
     CLIENT_URL: 'http://app.parent.test:3000',
   } as NodeJS.ProcessEnv
   const two = 'session_token=mine; session_token=planted'
-  const clears = (url: string, headers: Record<string, string> = {}) =>
+  const plan = (url: string, headers: Record<string, string> = {}) =>
     untrustedCookiePlan(
       new Request(url, {
         headers: { host: 'app.parent.test:3000', cookie: two, ...headers },
       }),
       env,
-    )?.clear ?? []
-
-  it('clears the Domain= and Path= variants a sibling or a page could have planted', () => {
-    const values = clears('http://app.parent.test:3000/_serverFn/abc')
-    for (const wanted of [
-      'Path=/_serverFn; Max-Age=0',
-      'Path=/_serverFn/; Max-Age=0',
-      'Path=/_serverFn/abc; Max-Age=0',
-      'Path=/; Max-Age=0; Domain=parent.test',
-      'Path=/_serverFn; Max-Age=0; Domain=parent.test',
-      'Path=/; Max-Age=0; Domain=app.parent.test',
-    ]) {
-      expect(values.some((v) => v.includes(wanted))).toBe(true)
-    }
-    for (const value of values) expect(value).toMatch(/^session_token=;/)
-  })
-
-  it('never clears the host-only Path=/ cookie the app itself sets', () => {
-    const values = clears('http://app.parent.test:3000/_serverFn/abc')
-    expect(
-      values.filter((v) => !v.includes('Domain=') && v.includes('Path=/;')),
-    ).toEqual([])
-  })
-
-  it('adds no Domain for an IP host or localhost', () => {
-    const ip = untrustedCookiePlan(
-      new Request('http://192.168.1.20:3000/', {
-        headers: { host: '192.168.1.20:3000', cookie: two },
-      }),
-      {
-        NODE_ENV: 'production',
-        CLIENT_URL: 'http://192.168.1.20:3000',
-      } as NodeJS.ProcessEnv,
     )
-    expect(ip?.clear.join()).not.toContain('Domain=')
+
+  it('plans no clear and ends no session, whatever the request path says', () => {
+    for (const path of [
+      '/',
+      '/_serverFn/abc',
+      '/x;Path=/',
+      '/x;Path=',
+      '/a,b',
+      `/${'a'.repeat(1100)}`,
+      '/x/',
+    ]) {
+      expect(plan(`http://app.parent.test:3000${path}`)).toBeNull()
+    }
   })
 
-  it('does nothing for a foreign Origin: a sibling page cannot make the app clear cookies', () => {
+  it('refuses sign-in without writing a cookie', () => {
+    const request = new Request('http://app.parent.test:3000/x;Path=/', {
+      headers: { host: 'app.parent.test:3000', cookie: two },
+    })
+    expect(refuseConflictingSessionCookies(request, env)).toMatchObject({
+      success: false,
+      error: 'SESSION_COOKIE_CONFLICT',
+    })
+  })
+})
+
+describe('serializeSetCookie: the one place a Set-Cookie is built', () => {
+  const ok = { name: 'session_token', value: 'abc', maxAge: 10, secure: false }
+
+  it('writes the fixed attributes for the two session cookie names', () => {
+    expect(serializeSetCookie(ok)).toBe(
+      'session_token=abc; HttpOnly; SameSite=Lax; Path=/; Max-Age=10',
+    )
     expect(
-      clears('http://app.parent.test:3000/', { origin: 'http://evil.test' }),
-    ).toEqual([])
+      serializeSetCookie({
+        ...ok,
+        name: '__Host-session_token',
+        value: '',
+        maxAge: 0,
+        secure: true,
+      }),
+    ).toBe(
+      '__Host-session_token=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0; Secure',
+    )
+  })
+
+  it('refuses any other name or Path', () => {
+    expect(() => serializeSetCookie({ ...ok, name: 'theme' })).toThrow('name')
+    expect(() => serializeSetCookie({ ...ok, path: '/_serverFn' })).toThrow(
+      'Path',
+    )
+    expect(() => serializeSetCookie({ ...ok, path: '/x;Path=/' })).toThrow(
+      'Path',
+    )
+  })
+
+  it.each([
+    ['semicolon', 'a;Path=/'],
+    ['comma', 'a,b'],
+    ['space', 'a b'],
+    ['tab', 'a\tb'],
+    ['newline', 'a\nSet-Cookie: x=y'],
+    ['NUL', 'a\u0000b'],
+    ['DEL', 'a\u007fb'],
+    ['non-ASCII', 'caf\u00e9'],
+    ['over 1024 bytes', 'a'.repeat(1025)],
+  ])('refuses a value with %s', (_label, value) => {
+    expect(() => serializeSetCookie({ ...ok, value })).toThrow('unsafe')
+  })
+
+  it('accepts a value of exactly 1024 bytes', () => {
+    expect(() =>
+      serializeSetCookie({ ...ok, value: 'a'.repeat(1024) }),
+    ).not.toThrow()
+  })
+
+  it('refuses a Max-Age that is not a non-negative integer', () => {
+    for (const maxAge of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => serializeSetCookie({ ...ok, maxAge })).toThrow('Max-Age')
+    }
+  })
+
+  it('a session token that carries an attribute cannot be set', () => {
+    expect(() =>
+      buildSetCookieHeader(
+        'tok; Path=/x',
+        false,
+        new Request('http://localhost/', { headers: { host: 'localhost' } }),
+        { NODE_ENV: 'test' } as NodeJS.ProcessEnv,
+      ),
+    ).toThrow('unsafe')
   })
 })

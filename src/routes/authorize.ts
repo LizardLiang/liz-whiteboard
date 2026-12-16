@@ -157,6 +157,20 @@ function authorizeUrlAtIssuer(issuer: string, url: URL): string | null {
 }
 
 /**
+ * A 302 to a path on this server, with no scheme, host or port. A request this
+ * server handles can reach it under a hostname a proxy rewrote or on a port it
+ * dropped, so any absolute URL built from the request's own origin may point
+ * where nothing listens; the browser resolves a relative one against the
+ * address it used.
+ */
+function relativeRedirect(path: string, params: URLSearchParams): Response {
+  return new Response(null, {
+    status: 302,
+    headers: { Location: `${path}?${params.toString()}` },
+  })
+}
+
+/**
  * Validate the session cookie. Moved before the trust gate (consent,
  * like a login redirect, must never be shown to a logged-out user): an
  * anonymous request for ANY client (trusted or not) is bounced to /login
@@ -169,11 +183,11 @@ async function requireSessionUser(
 ): Promise<{ user: AuthUser } | { redirectResponse: Response }> {
   const { getSessionFromCookie } = await import('@/lib/auth/cookies')
 
-  const toLoginRedirect = (): Response => {
-    const loginUrl = new URL('/login', url.origin)
-    loginUrl.searchParams.set('redirect', url.pathname + url.search)
-    return Response.redirect(loginUrl.toString(), 302)
-  }
+  const toLoginRedirect = (): Response =>
+    relativeRedirect(
+      '/login',
+      new URLSearchParams({ redirect: url.pathname + url.search }),
+    )
 
   const authResult = await getSessionFromCookie(request)
   if (!authResult) {
@@ -281,7 +295,6 @@ interface UntrustedClientParams {
   state: string
   requestedScopeParam: string
   config: OAuthConfig
-  origin: string
 }
 
 /**
@@ -375,9 +388,10 @@ async function handleUntrustedClient(
     `[oauth/authorize] Untrusted client=${p.clientId} user=${p.userId} -> consent (request_id=${requestId.slice(0, 8)}…)`,
   )
 
-  const consentUrl = new URL('/oauth/consent', p.origin)
-  consentUrl.searchParams.set('request_id', requestId)
-  return Response.redirect(consentUrl.toString(), 302)
+  return relativeRedirect(
+    '/oauth/consent',
+    new URLSearchParams({ request_id: requestId }),
+  )
 }
 
 export const Route = createFileRoute('/authorize')({
@@ -403,9 +417,10 @@ export const Route = createFileRoute('/authorize')({
         // only the `__Host-` cookie counts.
         const issuerAuthorize = authorizeUrlAtIssuer(config.issuer, url)
         if (issuerAuthorize) {
-          console.log(
-            `[oauth] /authorize reached ${url.host}, not the issuer: redirecting to ${issuerAuthorize.split('?')[0]}`,
+          const { warnAuthorizeRedirected } = await import(
+            '@/lib/auth/origin-guard'
           )
+          warnAuthorizeRedirected(url.host, issuerAuthorize.split('?')[0])
           return Response.redirect(issuerAuthorize, 302)
         }
 
@@ -477,7 +492,6 @@ export const Route = createFileRoute('/authorize')({
           state: parsed.state,
           requestedScopeParam: parsed.requestedScopeParam,
           config,
-          origin: url.origin,
         })
       },
     },

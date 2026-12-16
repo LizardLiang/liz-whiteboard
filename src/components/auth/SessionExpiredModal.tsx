@@ -42,9 +42,8 @@ export function SessionExpiredModal() {
     }
     let cancelled = false
     const decide = async () => {
-      // The first failing call already asked the browser to drop the extra
-      // cookie (see settleSessionCookies), so a plant that is gone leaves the
-      // user's own session working: ask who the request is now.
+      // A conflict is the browser's own cookies; another tab may also have
+      // signed in since the 401. Ask who the request is now.
       const conflict = await getSessionCookieConflict()
       const state = await getCurrentUser()
       if (state && 'user' in state) return 'recovered'
@@ -54,6 +53,7 @@ export function SessionExpiredModal() {
       (result) => {
         if (cancelled) return
         if (result === 'recovered') {
+          setVerdict('pending')
           dismissSessionExpired()
           router.invalidate().catch(() => undefined)
           return

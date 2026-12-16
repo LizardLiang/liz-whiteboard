@@ -7,6 +7,7 @@
 // both would be refused at boot):
 //   https://localhost:<TLS_PORT>   the TLS front (e2e/https-front.ts)
 //   http://127.0.0.1:<APP_PORT>    the app directly: the plain-http LAN case
+//   http://app.parent.test:<APP_PORT>  a plain-http name with a sibling subdomain
 // and two it does not list: http://127.0.0.2 and https://unlisted.test (the
 // browser maps .test names to 127.0.0.1, see playwright.https.config.ts).
 //
@@ -27,5 +28,15 @@ export const UNLISTED_BASE = `http://127.0.0.2:${HTTPS_APP_PORT}`
 export const UNLISTED_TLS_HOST = 'unlisted.test'
 export const UNLISTED_TLS_BASE = `https://${UNLISTED_TLS_HOST}:${HTTPS_TLS_PORT}`
 
-/** CLIENT_URL for the app under test: the https host and the plain-http host. */
-export const HTTPS_CLIENT_URL = `${TLS_BASE},${PLAIN_BASE}`
+/**
+ * A plain-http hostname that shares a parent domain with a host the deployment
+ * does not control: `evil.parent.test` is a sibling page that plants cookies
+ * with `Domain=parent.test`. The browser maps every `*.parent.test` name to
+ * 127.0.0.1 (playwright.https.config.ts).
+ */
+export const SIBLING_PARENT = 'parent.test'
+export const SIBLING_APP_BASE = `http://app.${SIBLING_PARENT}:${HTTPS_APP_PORT}`
+export const SIBLING_EVIL_BASE = `http://evil.${SIBLING_PARENT}:${HTTPS_APP_PORT}`
+
+/** CLIENT_URL for the app under test: the https host and the plain-http hosts. */
+export const HTTPS_CLIENT_URL = `${TLS_BASE},${PLAIN_BASE},${SIBLING_APP_BASE}`

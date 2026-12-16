@@ -598,11 +598,6 @@ describe('sign-in and register while the browser sends two plain session cookies
     cookie: 'session_token=mine; session_token=planted',
   }
 
-  /** Every Set-Cookie asks the browser to drop a cookie: no session is issued. */
-  const onlyClears = (values: Array<string>) =>
-    values.length > 0 &&
-    values.every((v) => /^session_token=;.*Max-Age=0/.test(v))
-
   /** What the call returned, or the code it threw (see `refused`). */
   async function outcome(call: () => Promise<unknown>) {
     try {
@@ -612,7 +607,7 @@ describe('sign-in and register while the browser sends two plain session cookies
     }
   }
 
-  it('login returns the conflict message, issues no cookie and creates no session', async () => {
+  it('login returns the conflict message, writes no Set-Cookie and creates no session', async () => {
     const user = makeUser({
       email: 'a@example.com',
       passwordHash: await hashPassword('secure123'),
@@ -628,8 +623,7 @@ describe('sign-in and register while the browser sends two plain session cookies
       }),
     )
     expect(result).toBe('SESSION_COOKIE_CONFLICT')
-    expect(onlyClears(setCookies())).toBe(true)
-    expect(setCookies().join()).toContain('Path=/_serverFn;')
+    expect(setCookies()).toEqual([])
     expect(countSessionsFor(user.id)).toBe(0)
   })
 
@@ -646,7 +640,7 @@ describe('sign-in and register while the browser sends two plain session cookies
       }),
     )
     expect(result).toBe('SESSION_COOKIE_CONFLICT')
-    expect(onlyClears(setCookies())).toBe(true)
+    expect(setCookies()).toEqual([])
     expect(
       db.prepare('SELECT 1 FROM "User" WHERE "email" = ?').get('c@example.com'),
     ).toBeUndefined()

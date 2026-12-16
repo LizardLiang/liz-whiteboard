@@ -28,7 +28,6 @@ import type { AuthSession, AuthUser } from './session'
 import type { Scheme } from '@/lib/net/origins'
 import {
   configuredHostScheme,
-  hostnameOfHost,
   isOriginAllowed,
   isProduction,
   originScheme,
@@ -54,29 +53,34 @@ const HOST_COOKIE = '__Host-session_token'
 const MAX_ENDED_PER_REQUEST = 8
 
 interface SessionCookies {
-  host: Array<string>
-  plain: Array<string>
+  host: ReadonlyArray<string>
+  plain: ReadonlyArray<string>
 }
 
 /** The last header scanned: one request reads its Cookie header several times. */
 let lastScan: { header: string; found: SessionCookies } | null = null
 
-/** The session cookies in one Cookie header, every value, in header order. Callers only read the arrays. */
+/** The session cookies in one Cookie header, every value, in header order. The arrays are frozen: the result is shared by every call that sees the same header. */
 function scanSessionCookies(
   cookieHeader: string | null | undefined,
 ): SessionCookies {
   if (!cookieHeader) return { host: [], plain: [] }
   if (lastScan?.header === cookieHeader) return lastScan.found
-  const found: SessionCookies = { host: [], plain: [] }
+  const host: Array<string> = []
+  const plain: Array<string> = []
   for (const part of cookieHeader.split(';')) {
     const entry = part.trim()
     if (entry.startsWith(`${HOST_COOKIE}=`)) {
       const value = entry.slice(HOST_COOKIE.length + 1)
-      if (value) found.host.push(value)
+      if (value) host.push(value)
     } else if (entry.startsWith(`${PLAIN_COOKIE}=`)) {
       const value = entry.slice(PLAIN_COOKIE.length + 1)
-      if (value) found.plain.push(value)
+      if (value) plain.push(value)
     }
+  }
+  const found: SessionCookies = {
+    host: Object.freeze(host),
+    plain: Object.freeze(plain),
   }
   lastScan = { header: cookieHeader, found }
   return found
@@ -145,10 +149,10 @@ export type HeaderReader = (name: string) => string | null | undefined
 /**
  * True when any entry of an `x-forwarded-proto` value says https, for a request
  * with no trusted proxy hop. Only outside production, for a host the deployment
- * does not list: a tunnel in
- * front of a dev server writes it, and a visitor who has no `__Host-` cookie yet
- * must not read a plain cookie a sibling subdomain planted. A client that sends
- * it by hand only narrows its own cookie to `__Host-`.
+ * does not list: a tunnel in front of a dev server writes it, and a visitor who
+ * has no `__Host-` cookie yet must not read a plain cookie a sibling subdomain
+ * planted. A client that sends it by hand only narrows its own cookie to
+ * `__Host-`.
  */
 function claimsHttps(value: string | null | undefined): boolean {
   return (value ?? '')
@@ -174,8 +178,9 @@ function claimsHttps(value: string | null | undefined): boolean {
  *      outermost trusted proxy wrote (only when TRUST_PROXY names a trusted
  *      hop), any `x-forwarded-proto` entry that says https (an https tunnel
  *      in front of the dev server; listing the tunnel's origin in CLIENT_URL
- *      is the stronger rule), or a `__Host-session_token` cookie (a browser stores it only from
- *      a secure origin, and a network attacker or sibling cannot plant it).
+ *      is the stronger rule), or a `__Host-session_token` cookie (a browser
+ *      stores it only from a secure origin, and a network attacker or sibling
+ *      cannot plant it).
  * `request.url` is not consulted: the adapter builds it from any
  * `x-forwarded-proto` and the app never terminates TLS itself.
  */
@@ -206,13 +211,57 @@ export function requestScheme(
   return requestSchemeOf((name) => request.headers.get(name), env)
 }
 
-function formatCookie(
-  name: string,
-  value: string,
-  maxAge: number,
-  secure: boolean,
-): string {
-  return `${name}=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secure ? '; Secure' : ''}`
+/** The only cookie names the app sends. */
+const SET_COOKIE_NAMES: ReadonlyArray<string> = [PLAIN_COOKIE, HOST_COOKIE]
+/** The only Path values the app sends. */
+const SET_COOKIE_PATHS: ReadonlyArray<string> = ['/']
+/** Longest attribute value (and cookie value) in bytes; browsers drop an attribute over 1024. */
+const MAX_COOKIE_ATTRIBUTE_BYTES = 1024
+
+/** A Set-Cookie header value built by `serializeSetCookie` and nothing else. */
+export type SetCookieValue = string & { readonly __setCookie: true }
+
+/** True when every character is printable ASCII with no `;`, `,` or space. */
+function isSafeCookieText(text: string): boolean {
+  if (text.length > MAX_COOKIE_ATTRIBUTE_BYTES) return false
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code <= 0x20 || code >= 0x7f || code === 0x3b || code === 0x2c) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * The one place a Set-Cookie header value is built. Name and Path come from
+ * fixed lists; the value and every attribute are checked, and anything with a
+ * `;`, `,`, control character, whitespace, non-ASCII character or more than
+ * 1024 bytes throws. Nothing a request carries is ever a name or a Path, and a
+ * request-derived value that reached here could not add or override an
+ * attribute.
+ */
+export function serializeSetCookie(cookie: {
+  name: string
+  value: string
+  maxAge: number
+  secure: boolean
+  path?: string
+}): SetCookieValue {
+  const path = cookie.path ?? '/'
+  if (!SET_COOKIE_NAMES.includes(cookie.name)) {
+    throw new Error(`Set-Cookie refused: name ${JSON.stringify(cookie.name)}`)
+  }
+  if (!SET_COOKIE_PATHS.includes(path)) {
+    throw new Error(`Set-Cookie refused: Path ${JSON.stringify(path)}`)
+  }
+  if (!isSafeCookieText(cookie.value)) {
+    throw new Error('Set-Cookie refused: unsafe cookie value')
+  }
+  if (!Number.isSafeInteger(cookie.maxAge) || cookie.maxAge < 0) {
+    throw new Error('Set-Cookie refused: Max-Age is not a non-negative integer')
+  }
+  return `${cookie.name}=${cookie.value}; HttpOnly; SameSite=Lax; Path=${path}; Max-Age=${cookie.maxAge}${cookie.secure ? '; Secure' : ''}` as SetCookieValue
 }
 
 /**
@@ -231,7 +280,7 @@ export function buildSetCookieHeader(
   rememberMe: boolean,
   request: Request,
   env: NodeJS.ProcessEnv = process.env,
-): string {
+): SetCookieValue {
   const scheme = requestScheme(request, env)
   if (!scheme) {
     throw new Error(
@@ -240,12 +289,12 @@ export function buildSetCookieHeader(
   }
   const maxAge = rememberMe ? 30 * 24 * 60 * 60 : 24 * 60 * 60
   const secure = scheme === 'https'
-  return formatCookie(
-    secure ? HOST_COOKIE : PLAIN_COOKIE,
-    token,
+  return serializeSetCookie({
+    name: secure ? HOST_COOKIE : PLAIN_COOKIE,
+    value: token,
     maxAge,
     secure,
-  )
+  })
 }
 
 /**
@@ -256,21 +305,27 @@ export function buildSetCookieHeader(
 export function buildClearCookieHeaders(
   request: Request,
   env: NodeJS.ProcessEnv = process.env,
-): Array<string> {
+): Array<SetCookieValue> {
   const secure = requestScheme(request, env) === 'https'
   return [
-    formatCookie(HOST_COOKIE, '', 0, true),
-    formatCookie(PLAIN_COOKIE, '', 0, secure),
+    serializeSetCookie({
+      name: HOST_COOKIE,
+      value: '',
+      maxAge: 0,
+      secure: true,
+    }),
+    serializeSetCookie({ name: PLAIN_COOKIE, value: '', maxAge: 0, secure }),
   ]
 }
 
 /**
  * True when a plain-http request carries two or more plain `session_token`
  * cookies. One was planted by a sibling subdomain (or the user has two logins
- * from different paths), the request is unauthenticated, and only the user can
- * clear them: the app cannot address a cookie with an unknown Domain or Path,
- * so a clear it sent would remove the user's own cookie and leave the planted
- * one in charge.
+ * from different paths), the request is unauthenticated, and nothing is sent
+ * back to clear them: the app cannot tell which cookie is the user's, and a
+ * clear built from the request could delete the wrong one. The user clears
+ * the cookies, or opens the app over https or on a hostname no untrusted
+ * host shares.
  */
 export function hasConflictingSessionCookies(
   request: Request,
@@ -284,78 +339,19 @@ export function hasConflictingSessionCookies(
  * The value sign-in and register return, before they write anything, when the
  * request carries two plain session cookies: a session issued now would sit
  * beside the plant, the next request would be unauthenticated again, and each
- * attempt would leave a live session row. The answer also carries the clears
- * of `untrustedCookiePlan`. Null when there is no conflict.
+ * attempt would leave a live session row. It writes no cookie. Null when there
+ * is no conflict.
  */
-export async function refuseConflictingSessionCookies(
+export function refuseConflictingSessionCookies(
   request: Request,
   env: NodeJS.ProcessEnv = process.env,
-): Promise<SessionCookieConflict | null> {
+): SessionCookieConflict | null {
   if (!hasConflictingSessionCookies(request, env)) return null
-  // Ask the browser to drop the extra cookies (see `untrustedCookiePlan`), so the next attempt works.
-  await settleSessionCookies(request, { env })
   return {
     success: false,
     error: AUTH_ERROR_CODES.SESSION_COOKIE_CONFLICT,
     message: SESSION_COOKIE_CONFLICT_MESSAGE,
   }
-}
-
-/** The domains a cookie planted for this host can carry: the host and each parent with a dot, nothing for an IP. */
-function plantableDomains(host: string | null): Array<string> {
-  const hostname = hostnameOfHost(host)
-  if (!hostname || hostname.includes(':') || /^[\d.]+$/.test(hostname))
-    return []
-  const labels = hostname.split('.')
-  const domains: Array<string> = []
-  for (let i = 0; i < labels.length - 1 && domains.length < 6; i++) {
-    domains.push(labels.slice(i).join('.'))
-  }
-  return domains
-}
-
-/** Every Path a cookie sent with this request can have: `/` and each prefix of the URL path. */
-function sentPaths(request: Request): Array<string> {
-  let pathname = '/'
-  try {
-    pathname = new URL(request.url).pathname
-  } catch {
-    // keep '/'
-  }
-  const paths = ['/']
-  let prefix = ''
-  for (const segment of pathname.split('/').filter(Boolean).slice(0, 4)) {
-    prefix += `/${segment}`
-    // A Path may end in a slash and still match: both spellings are separate cookies.
-    paths.push(prefix, `/${prefix.slice(1)}/`)
-  }
-  return paths
-}
-
-/**
- * The Set-Cookie values that ask a browser to drop a plain ``session_token`` that
- * a sibling subdomain (``Domain=``) or a page-scoped plant (``Path=``) put beside
- * the user's own. The server cannot tell which cookie is which, but a cookie the
- * browser sent with this request has a Domain that is the host or one of its
- * parents and a Path that is a prefix of the request path, so every such
- * combination (up to four path segments, with and without a trailing slash) is cleared except the host-only ``Path=/`` cookie the app itself
- * sets. A plant that is itself host-only on ``/`` replaced the user's cookie, so
- * there are no two cookies then.
- */
-function conflictClears(request: Request): Array<string> {
-  const clears: Array<string> = []
-  for (const domain of [
-    null,
-    ...plantableDomains(request.headers.get('host')),
-  ]) {
-    for (const path of sentPaths(request)) {
-      if (domain === null && path === '/') continue
-      clears.push(
-        `${PLAIN_COOKIE}=; HttpOnly; SameSite=Lax; Path=${path}; Max-Age=0${domain ? `; Domain=${domain}` : ''}`,
-      )
-    }
-  }
-  return clears
 }
 
 /**
@@ -365,11 +361,9 @@ function conflictClears(request: Request): Array<string> {
  *     cookie cleared once a session was: the token travelled (or could have
  *     travelled) over plain http, or was planted. Ending it also stops a
  *     planted token (the attacker's own session) from outliving the clear.
- *   http with two or more plain cookies (`hasConflictingSessionCookies`): no
- *     session is ended, since the app cannot tell the user's from the plant;
- *     the clears of `conflictClears` go out on every such request (`always`),
- *     which removes a plant that only a script on a sibling page can put back.
- *   http with one cookie, or a host that may not hold a session: nothing.
+ *   http (one cookie, or two that conflict), or a host that may not hold a
+ *     session: nothing. Two cookies end no session and send no clear, since the
+ *     app cannot tell the user's from the plant (`hasConflictingSessionCookies`).
  * Only a request the deployment allows acts: a foreign Origin (a page on a
  * sibling site that makes the browser call this server) must not be able to
  * end or clear the user's cookies.
@@ -377,27 +371,31 @@ function conflictClears(request: Request): Array<string> {
 export function untrustedCookiePlan(
   request: Request,
   env: NodeJS.ProcessEnv = process.env,
-): { clear: Array<string>; endTokens: Array<string>; always: boolean } | null {
+): { clear: Array<SetCookieValue>; endTokens: Array<string> } | null {
   const { plain } = scanSessionCookies(request.headers.get('cookie'))
   if (plain.length === 0) return null
   const scheme = requestScheme(request, env)
-  if (scheme === null) return null
+  if (scheme !== 'https') return null
   const host = request.headers.get('host') ?? undefined
   const origin = request.headers.get('origin') ?? undefined
   if (!isOriginAllowed(origin ?? `${scheme}://${host}`, host, env)) return null
-  if (scheme === 'http') {
-    return plain.length > 1
-      ? { clear: conflictClears(request), endTokens: [], always: true }
-      : null
-  }
   return {
-    clear: [formatCookie(PLAIN_COOKIE, '', 0, true)],
+    clear: [
+      serializeSetCookie({
+        name: PLAIN_COOKIE,
+        value: '',
+        maxAge: 0,
+        secure: true,
+      }),
+    ],
     endTokens: [...new Set(plain)].slice(0, MAX_ENDED_PER_REQUEST),
-    always: false,
   }
 }
+
 /** Add Set-Cookie values to the response of the running server function. */
-export async function appendSetCookies(values: Array<string>): Promise<void> {
+export async function appendSetCookies(
+  values: Array<SetCookieValue>,
+): Promise<void> {
   const { getResponseHeaders } = await import('@tanstack/react-start/server')
   const headers = getResponseHeaders() as unknown as Headers
   for (const value of values) headers.append('Set-Cookie', value)
@@ -448,7 +446,7 @@ export async function settleSessionCookies(
     if (options.strict) throw new Error(SETTLE_FAILED)
     return
   }
-  if (ended || plan.always) await appendSetCookies(plan.clear)
+  if (ended) await appendSetCookies(plan.clear)
 }
 
 /**

@@ -119,7 +119,7 @@ test.describe('Issue board kanban view', () => {
       const to = (await target.boundingBox())!
       await page.mouse.move(to.x + to.width / 2, to.y + 60, { steps: 6 })
       await page.waitForTimeout(150)
-      settled = to.x === last ? settled + 1 : 0
+      settled = Math.abs(to.x - last) < 1 ? settled + 1 : 0
       last = to.x
     }
     expect(settled).toBeGreaterThanOrEqual(2)

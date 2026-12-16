@@ -209,6 +209,18 @@ export function assertDeploymentOriginsOrExit(
 /** The loopback names a development server may be bound to without exposure. */
 const LOOPBACK_BINDINGS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
 
+/** True for a name that only this machine can reach: localhost, *.localhost, 127.x, ::1. */
+function isLoopbackName(name: string): boolean {
+  const bare = name.toLowerCase().replace(/^\.+/, '')
+  return (
+    bare === 'localhost' ||
+    bare.endsWith('.localhost') ||
+    /^127\.\d+\.\d+\.\d+$/.test(bare) ||
+    bare === '[::1]' ||
+    bare === '::1'
+  )
+}
+
 /**
  * Warnings for a development server (the Vite dev server): it is not a
  * deployment. Dev accepts any localhost or private-LAN origin it was not told
@@ -241,16 +253,18 @@ export function devExposureWarnings(
     (typeof host === 'string' && !LOOPBACK_BINDINGS.has(host.toLowerCase()))
   const allowed =
     options.allowedHosts === true ||
-    (Array.isArray(options.allowedHosts) && options.allowedHosts.length > 0)
+    (Array.isArray(options.allowedHosts) &&
+      options.allowedHosts.some((name) => !isLoopbackName(name)))
   if ((bound || allowed) && configuredOrigins(env).size === 0) {
     warnings.push(
-      `The development server is reachable beyond localhost (${[bound ? `host ${String(host)}` : '', allowed ? 'allowedHosts' : ''].filter(Boolean).join(', ')}) ` +
+      `The development server is reachable beyond localhost (${[bound ? (host === true ? '--host' : `host ${String(host)}`) : '', allowed ? 'allowedHosts' : ''].filter(Boolean).join(', ')}) ` +
         'and APP_BASE_URL / CLIENT_URL list no address: it accepts any localhost or LAN origin and is not for deployment. ' +
         'Behind an https tunnel, list the tunnel origin in CLIENT_URL (for example https://dev.example.com): the host then reads only the __Host- session cookie, which a sibling subdomain cannot plant.',
     )
   }
   return warnings
 }
+
 const PRIVATE_HOST =
   /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)$/i
 

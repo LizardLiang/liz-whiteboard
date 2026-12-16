@@ -21,6 +21,9 @@ import { expect, test } from '@playwright/test'
 import { E2E_USER, E2E_VIEWER_USER } from './fixtures'
 import {
   PLAIN_BASE,
+  SIBLING_APP_BASE,
+  SIBLING_EVIL_BASE,
+  SIBLING_PARENT,
   TLS_BASE,
   UNLISTED_BASE,
   UNLISTED_TLS_BASE,
@@ -82,6 +85,38 @@ function recordServerFnGets(page: Page): Array<string> {
     }
   })
   return urls
+}
+
+interface ServerFnGet {
+  url: string
+  headers: Record<string, string>
+}
+
+/** The GET server-function calls a page makes, with the headers the framework needs to answer them. */
+function recordServerFnCalls(page: Page): Array<ServerFnGet> {
+  const calls: Array<ServerFnGet> = []
+  page.on('request', (request) => {
+    if (request.method() === 'GET' && request.url().includes('/_serverFn/')) {
+      calls.push({ url: request.url(), headers: request.headers() })
+    }
+  })
+  return calls
+}
+
+/** The body of a GET made by the page itself, so the browser's own cookie jar decides what it carries. */
+function fetchText(page: Page, call: ServerFnGet): Promise<string> {
+  return page.evaluate(async ({ url: target, headers }) => {
+    try {
+      const response = await fetch(target, {
+        credentials: 'include',
+        headers,
+        signal: AbortSignal.timeout(5000),
+      })
+      return await response.text()
+    } catch {
+      return ''
+    }
+  }, call)
 }
 
 /** Replay each GET with the given Origin and return every Set-Cookie value the answers carry. */
@@ -162,7 +197,9 @@ test.describe('https host (localhost behind the TLS front, no TRUST_PROXY)', () 
       maxRedirects: 0,
     })
     expect(authorize.status()).toBe(302)
-    expect(new URL(authorize.headers().location).pathname).toBe('/login')
+    expect(new URL(authorize.headers().location, TLS_BASE).pathname).toBe(
+      '/login',
+    )
 
     const attachment = await victim.request.get(
       `${TLS_BASE}/api/issue-attachments/00000000-0000-4000-8000-000000000000`,
@@ -413,5 +450,97 @@ test.describe('plain-http host (127.0.0.1) on the same deployment', () => {
     await expect(page.getByRole('alert').first()).toContainText(REFUSED_MESSAGE)
     expect(new URL(page.url()).pathname).toBe('/register')
     expect(await sessionCookies(context, UNLISTED_BASE)).toHaveLength(0)
+  })
+})
+
+test.describe('plain-http hostname with a sibling subdomain (app.parent.test)', () => {
+  // The deployment lists http://app.parent.test, and evil.parent.test is a page
+  // anyone can open there. Its script plants two cookies with Domain=parent.test:
+  // junk at Path=/ (so every page load carries two plain cookies) and the
+  // attacker's own session at Path=/_serverFn (so only server-function calls
+  // carry it). It then links the victim to a path that carries `;Path=/`, or a
+  // segment over 1024 bytes. The server must send nothing built from that path:
+  // the victim's own cookie must survive, and no server function may answer as
+  // the attacker.
+  const PATHS: Array<[string, string]> = [
+    ['a semicolon Path attribute', '/x;Path=/'],
+    ['an empty Path attribute', '/x;Path='],
+    ['a segment over 1024 bytes', `/${'a'.repeat(1100)}`],
+    ['a comma', '/a,b'],
+    ['a plain path', '/foo/bar'],
+  ]
+
+  for (const [label, path] of PATHS) {
+    test(`a link with ${label} cannot swap the victim's session for the attacker's`, async ({
+      browser,
+    }) => {
+      const attacker = await viewerTokenOverHttp(browser)
+      const victim = await newContext(browser)
+      const page = await victim.newPage()
+      const serverFnCalls = recordServerFnCalls(page)
+      await signIn(page, E2E_USER, { base: SIBLING_APP_BASE })
+      await page.waitForURL((url) => url.pathname === '/')
+      await page.waitForLoadState('networkidle')
+      const [own] = await sessionCookies(victim, SIBLING_APP_BASE)
+      expect(own.value).not.toBe(attacker)
+
+      // The GET server function that names the signed-in user.
+      let whoAmI: ServerFnGet | null = null
+      for (const call of serverFnCalls) {
+        if ((await fetchText(page, call)).includes(E2E_USER.email)) {
+          whoAmI = call
+          break
+        }
+      }
+      expect(whoAmI).not.toBeNull()
+
+      // The sibling page plants, then links the victim to the crafted path.
+      const evil = await victim.newPage()
+      await evil.route(`${SIBLING_EVIL_BASE}/plant`, (route) =>
+        route.fulfill({ contentType: 'text/html', body: '<html></html>' }),
+      )
+      await evil.goto(`${SIBLING_EVIL_BASE}/plant`)
+      await evil.evaluate(
+        ([parent, token]) => {
+          document.cookie = `session_token=junk; Domain=${parent}; Path=/`
+          document.cookie = `session_token=${token}; Domain=${parent}; Path=/_serverFn`
+        },
+        [SIBLING_PARENT, attacker],
+      )
+      await evil.close()
+      await page.goto(`${SIBLING_APP_BASE}${path}`)
+      await page.waitForLoadState('networkidle')
+
+      // A server function never answers as the attacker, whatever the jar holds.
+      const after = await fetchText(page, whoAmI as ServerFnGet)
+      expect(after).not.toContain(E2E_VIEWER_USER.email)
+      // Nothing the request said reached a Set-Cookie: the victim's cookie is still in the jar.
+      const jar = await victim.cookies()
+      expect(jar.some((c) => c.value === own.value)).toBe(true)
+      await victim.close()
+    })
+  }
+
+  test('sign-in is refused with the conflict message and the plants are left alone', async ({
+    browser,
+  }) => {
+    const attacker = await viewerTokenOverHttp(browser)
+    const victim = await newContext(browser)
+    const page = await victim.newPage()
+    await signIn(page, E2E_USER, { base: SIBLING_APP_BASE })
+    await page.waitForURL((url) => url.pathname === '/')
+    await victim.addCookies([
+      {
+        name: 'session_token',
+        value: attacker,
+        domain: `.${SIBLING_PARENT}`,
+        path: '/',
+      },
+    ])
+    const before = (await victim.cookies()).length
+    await page.goto(`${SIBLING_APP_BASE}/login`)
+    await expect(page.getByRole('alert')).toContainText(CONFLICT_MESSAGE)
+    expect((await victim.cookies()).length).toBe(before)
+    await victim.close()
   })
 })

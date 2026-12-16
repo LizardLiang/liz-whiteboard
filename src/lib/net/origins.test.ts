@@ -351,7 +351,10 @@ describe('devExposureWarnings', () => {
     expect(warning).toContain('host 0.0.0.0')
     expect(warning).toContain('CLIENT_URL')
     expect(warning).toContain('not for deployment')
-    expect(devExposureWarnings({ host: true }, dev)).toHaveLength(1)
+    expect(devExposureWarnings({ host: true }, dev)[0]).toContain('(--host')
+    expect(devExposureWarnings({ host: true }, dev)[0]).not.toContain(
+      'host true',
+    )
   })
 
   it('warns for Vite allowedHosts even on a loopback bind', () => {
@@ -362,6 +365,15 @@ describe('devExposureWarnings', () => {
     expect(warning).toContain('allowedHosts')
     expect(devExposureWarnings({ allowedHosts: true }, dev)).toHaveLength(1)
     expect(devExposureWarnings({ allowedHosts: [] }, dev)).toEqual([])
+    expect(
+      devExposureWarnings(
+        {
+          host: 'localhost',
+          allowedHosts: ['localhost', '.localhost', 'app.localhost'],
+        },
+        dev,
+      ),
+    ).toEqual([])
   })
 
   it('is quiet once the deployment lists an address', () => {

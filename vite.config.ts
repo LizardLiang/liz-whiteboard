@@ -94,7 +94,7 @@ function tanstackStartClientVirtualModules(): Plugin {
   }
 }
 
-const SOCKET_IO_DEV_PORT = 3010
+const SOCKET_IO_DEV_PORT = Number(process.env.SOCKET_IO_DEV_PORT) || 3010
 
 const ATTACHMENT_CSP = "sandbox; default-src 'none'"
 

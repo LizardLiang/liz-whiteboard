@@ -74,17 +74,14 @@ function suppressedSummary(): string {
 }
 
 /**
- * Log a refused request, at most once per window for each distinct origin and
- * at most `LOG_LINES_PER_WINDOW` lines per window in all, so a client that sends
- * a fresh junk Origin per request cannot grow the log without bound. The first
- * refusal of the next window writes one line saying how many refusals the
- * line budget dropped (repeats of an origin already logged are not counted). The window rolls forward when the clock steps backwards too.
+ * Write one warning line unless the window already holds a line for this key or
+ * `LOG_LINES_PER_WINDOW` lines in all, so a client that sends a fresh junk value
+ * per request cannot grow the log without bound. The first line of the next
+ * window says how many the line budget dropped (repeats of a key already logged
+ * are not counted). The window rolls forward when the clock steps backwards too.
+ * Every log line a request can trigger with its own text goes through here.
  */
-export function warnRefusedOrigin(
-  origin: string | undefined,
-  host: string | undefined,
-  now: number = Date.now(),
-): void {
+function logWithinBudget(key: string, line: string, now: number): void {
   if (now < state.windowStart || now - state.windowStart >= LOG_WINDOW_MS) {
     if (state.suppressed > 0) {
       console.warn(
@@ -97,7 +94,6 @@ export function warnRefusedOrigin(
     state.lines = 0
     state.suppressed = 0
   }
-  const key = (origin ?? `(no Origin) Host ${host ?? 'none'}`).slice(0, 200)
   if (state.logged.has(key)) return
   if (state.lines >= LOG_LINES_PER_WINDOW) {
     state.suppressed++
@@ -109,10 +105,36 @@ export function warnRefusedOrigin(
   }
   state.lines++
   state.logged.set(key, now)
-  console.warn(
+  console.warn(line)
+}
+
+/** Log a refused request, once per window for each distinct origin (see `logWithinBudget`). */
+export function warnRefusedOrigin(
+  origin: string | undefined,
+  host: string | undefined,
+  now: number = Date.now(),
+): void {
+  const key = (origin ?? `(no Origin) Host ${host ?? 'none'}`).slice(0, 200)
+  logWithinBudget(
+    key,
     `[auth] Refused ${key} (Host ${host?.slice(0, 200) ?? 'none'}). If this is the address users open, ` +
       'set PUBLIC_ORIGIN (docker stack) or APP_BASE_URL / CLIENT_URL to it; ' +
       'behind a proxy it must forward the browser Host (nginx: proxy_set_header Host $http_host).',
+    now,
+  )
+}
+
+/** Log an /authorize request sent on to the issuer, once per window for each distinct Host, the Host cut to 255 characters. */
+export function warnAuthorizeRedirected(
+  host: string,
+  target: string,
+  now: number = Date.now(),
+): void {
+  const shown = host.slice(0, 255)
+  logWithinBudget(
+    `/authorize ${shown}`,
+    `[oauth] /authorize reached ${shown}, not the issuer: redirecting to ${target}`,
+    now,
   )
 }
 /** The value a server function returns when the request is refused, else null. */

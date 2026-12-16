@@ -161,14 +161,14 @@ test.describe('MCP OAuth DCR + consent screen (mcp-oauth-dcr-consent)', () => {
     await expect(page.getByText(REDIRECT_URI)).toBeVisible()
     await expect(page.getByText('whiteboard', { exact: true })).toBeVisible()
     // AC — the "not verified" warning is shown for every untrusted client.
-    await expect(
-      page.getByText(/not verified by ER Whiteboard/),
-    ).toBeVisible()
+    await expect(page.getByText(/not verified by ER Whiteboard/)).toBeVisible()
 
     await page.getByRole('button', { name: 'Approve' }).click()
 
     // AC — approving redirects to the client's redirect_uri carrying a code.
-    await page.waitForURL(new RegExp(`^http://127\\.0\\.0\\.1:${REDIRECT_PORT}`))
+    await page.waitForURL(
+      new RegExp(`^http://127\\.0\\.0\\.1:${REDIRECT_PORT}`),
+    )
     const callbackUrl = new URL(page.url())
     expect(callbackUrl.searchParams.get('state')).toBe('e2e-state-1')
     const code = callbackUrl.searchParams.get('code')
@@ -257,7 +257,9 @@ test.describe('MCP OAuth DCR + consent screen (mcp-oauth-dcr-consent)', () => {
     )
     expect(status).toBe(302)
     expect(location).toBeTruthy()
-    expect(new URL(location!).pathname).toBe('/oauth/consent')
+    expect(new URL(location!, 'http://localhost').pathname).toBe(
+      '/oauth/consent',
+    )
   })
 
   test('deny issues no code and persists no grant', async ({
@@ -281,7 +283,9 @@ test.describe('MCP OAuth DCR + consent screen (mcp-oauth-dcr-consent)', () => {
 
     await page.getByRole('button', { name: 'Deny' }).click()
 
-    await page.waitForURL(new RegExp(`^http://127\\.0\\.0\\.1:${REDIRECT_PORT}`))
+    await page.waitForURL(
+      new RegExp(`^http://127\\.0\\.0\\.1:${REDIRECT_PORT}`),
+    )
     const callbackUrl = new URL(page.url())
     expect(callbackUrl.searchParams.get('code')).toBeNull()
     expect(callbackUrl.searchParams.get('error')).toBe('access_denied')
