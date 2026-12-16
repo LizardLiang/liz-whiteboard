@@ -18,12 +18,13 @@ export async function uploadIssueAttachment(
   target: UploadTarget,
   doFetch: typeof fetch = fetch,
 ): Promise<UploadedAttachment> {
+  // The board and issue ride in the query so the server can check the role before it reads the body.
+  const query = new URLSearchParams({ boardId: target.boardId })
+  if (target.issueId !== undefined) query.set('issueId', target.issueId)
   const body = new FormData()
-  body.set('boardId', target.boardId)
-  if (target.issueId !== undefined) body.set('issueId', target.issueId)
   body.set('file', file, file.name)
 
-  const response = await doFetch('/api/issue-attachments', {
+  const response = await doFetch(`/api/issue-attachments?${query}`, {
     method: 'POST',
     body,
     credentials: 'same-origin',

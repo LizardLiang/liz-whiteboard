@@ -1,0 +1,217 @@
+// src/lib/api-route-helpers.ts
+// The parts every collab-JWT route (/api/issue-boards, /api/canvas-boards,
+// /api/mcp-lifecycle, /api/table-references) shares: JSON responses, the two rate-limit
+// buckets, the bearer-token prologue, a size-capped JSON body read, and the one 403 answer.
+//
+// Rate limit: 600/60s per IP before auth (a flood guard for the token check and the body
+// read), then 120/60s per JWT subject (the real per-actor budget). `extractClientIp` reads
+// x-forwarded-for and the MCP server calls these routes directly with no such header, so a
+// per-IP bucket alone would be one shared bucket for every MCP user.
+
+import type { z } from 'zod'
+import { createFixedWindowRateLimiter, extractClientIp } from '@/lib/rate-limit'
+
+/** The largest JSON body a lifecycle route reads. The biggest real field is 32 KB of notes. */
+export const MAX_JSON_BODY_BYTES = 256 * 1024
+
+export function jsonOk(data: unknown): Response {
+  return new Response(JSON.stringify(data), {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store',
+    },
+  })
+}
+
+export function jsonError(
+  error: string,
+  message: string,
+  status: number,
+  extraHeaders: Record<string, string> = {},
+  extra: Record<string, unknown> = {},
+): Response {
+  return new Response(
+    JSON.stringify({ error, error_description: message, message, ...extra }),
+    {
+      status,
+      headers: {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'no-store',
+        ...extraHeaders,
+      },
+    },
+  )
+}
+
+/**
+ * The answer for a row that does not exist and for a row the caller may not touch. One
+ * response for both, so a holder of a valid token cannot probe which ids exist (SEC-ERR-03).
+ */
+export function forbiddenResponse(): Response {
+  return jsonError(
+    'FORBIDDEN',
+    'You do not have access to perform this action, or it does not exist.',
+    403,
+  )
+}
+
+/** First Zod issue, rendered as "<path>: <message>" without echoing the value. */
+export function formatZodIssue(error: z.ZodError): string {
+  const rendered = error.issues
+    .slice(0, 1)
+    .map((issue) => {
+      const path = issue.path.join('.')
+      return path ? `${path}: ${issue.message}` : issue.message
+    })
+    .join('')
+  return rendered || 'Invalid request body'
+}
+
+/** The two in-process rate-limit buckets of one route. */
+export function createRouteRateLimits() {
+  const ip = createFixedWindowRateLimiter({ max: 600, windowMs: 60_000 })
+  const user = createFixedWindowRateLimiter({ max: 120, windowMs: 60_000 })
+  return {
+    checkIp: (key: string) => ip.check(key),
+    checkUser: (key: string) => user.check(key),
+    reset: () => {
+      ip.reset()
+      user.reset()
+    },
+  }
+}
+
+export type RouteRateLimits = ReturnType<typeof createRouteRateLimits>
+
+/**
+ * Pre-auth flood guard, bearer-token check and per-user budget. Returns the acting user (the
+ * JWT `sub`, never a body field) or the response to send.
+ */
+export async function authenticateCollabRequest(
+  request: Request,
+  limits: RouteRateLimits,
+): Promise<{ userId: string } | { response: Response }> {
+  if (!limits.checkIp(extractClientIp(request))) {
+    return {
+      response: jsonError(
+        'too_many_requests',
+        'Rate limit exceeded. Try again in 60 seconds.',
+        429,
+        { 'Retry-After': '60' },
+      ),
+    }
+  }
+
+  const authHeader = request.headers.get('authorization') ?? ''
+  const [scheme, token] = authHeader.split(' ')
+  if (scheme.toLowerCase() !== 'bearer' || !token) {
+    return {
+      response: jsonError(
+        'invalid_token',
+        'Authorization: Bearer <collab token> is required.',
+        401,
+      ),
+    }
+  }
+
+  const { validateCollabToken } = await import('@/lib/oauth/collab-verify')
+  let userId: string
+  try {
+    const payload = await validateCollabToken(token)
+    userId = payload.sub
+  } catch {
+    // The verifier's message names the failing claim; the caller is unauthenticated here.
+    return {
+      response: jsonError(
+        'invalid_token',
+        'The collaboration token is not valid.',
+        401,
+      ),
+    }
+  }
+
+  if (!limits.checkUser(userId)) {
+    return {
+      response: jsonError(
+        'too_many_requests',
+        'Rate limit exceeded for this user. Try again in 60 seconds.',
+        429,
+        { 'Retry-After': '60' },
+      ),
+    }
+  }
+  return { userId }
+}
+
+/**
+ * Reads the body, giving up the moment it passes `limit`. The count is of the bytes actually
+ * received, so a chunked body or one with a false Content-Length is stopped too. Returns null
+ * when the limit was passed; the rest of the stream is cancelled unread.
+ */
+export async function readBodyWithLimit(
+  request: Request,
+  limit: number,
+): Promise<Uint8Array<ArrayBuffer> | null> {
+  if (request.body === null) return new Uint8Array(0)
+  const reader = request.body.getReader()
+  const chunks: Array<Uint8Array> = []
+  let total = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    total += value.byteLength
+    if (total > limit) {
+      await reader.cancel().catch(() => undefined)
+      return null
+    }
+    chunks.push(value)
+  }
+  const out = new Uint8Array(total)
+  let at = 0
+  for (const chunk of chunks) {
+    out.set(chunk, at)
+    at += chunk.byteLength
+  }
+  return out
+}
+
+/** The JSON body of a request, capped at MAX_JSON_BODY_BYTES, or the response to send. */
+export async function readJsonBody(
+  request: Request,
+): Promise<{ body: unknown } | { response: Response }> {
+  const contentType = request.headers.get('content-type') ?? ''
+  if (!contentType.includes('application/json')) {
+    return {
+      response: jsonError(
+        'invalid_request',
+        'Content-Type must be application/json',
+        400,
+      ),
+    }
+  }
+  const declared = Number(request.headers.get('content-length'))
+  const tooLarge = {
+    response: jsonError(
+      'payload_too_large',
+      'The request body is larger than 256 KB.',
+      413,
+    ),
+  }
+  if (Number.isFinite(declared) && declared > MAX_JSON_BODY_BYTES) {
+    return tooLarge
+  }
+  const bytes = await readBodyWithLimit(request, MAX_JSON_BODY_BYTES)
+  if (bytes === null) return tooLarge
+  try {
+    return { body: JSON.parse(new TextDecoder().decode(bytes)) as unknown }
+  } catch {
+    return {
+      response: jsonError(
+        'invalid_request',
+        'Could not parse request body',
+        400,
+      ),
+    }
+  }
+}

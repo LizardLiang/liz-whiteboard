@@ -28,7 +28,7 @@ export const FILE_FALLBACK_MIME = 'application/octet-stream'
 export class AttachmentRejectedError extends Error {
   constructor(
     message: string,
-    readonly status: 413 | 415 | 400 = 415,
+    readonly status: 413 | 415 | 400 | 507 = 415,
   ) {
     super(message)
     this.name = 'AttachmentRejectedError'
@@ -87,16 +87,17 @@ const MIME_ALIASES: Record<string, string> = {
 const DOCUMENT_START =
   /^<(\?xml|svg|!doctype|html|head|body|script|iframe|xml|!--)/
 
-/** The last path segment, without control characters, at most 255 characters. */
+/**
+ * Control and format characters: C0/C1 controls, bidi overrides and isolates (U+202A..202E,
+ * U+2066..2069), zero-width characters, and the line and paragraph separators. A name with
+ * U+202E reads reversed, which turns `invoice<U+202E>fdp.exe` into "invoiceexe.pdf".
+ */
+const UNSAFE_NAME_CHARS = /[\p{Cc}\p{Cf}\u2028\u2029]/gu
+
+/** The last path segment, without control or bidi characters, at most 255 characters. */
 export function sanitizeFileName(raw: string): string {
   const base = raw.split(/[\\/]/).pop() ?? ''
-  let out = ''
-  for (const ch of base) {
-    const code = ch.codePointAt(0) ?? 0
-    if (code < 0x20 || code === 0x7f) continue
-    out += ch
-  }
-  out = out.trim().slice(0, 255)
+  const out = base.replace(UNSAFE_NAME_CHARS, '').trim().slice(0, 255).trim()
   return out.length > 0 ? out : 'attachment'
 }
 
@@ -184,7 +185,9 @@ export function classifyAttachment(input: {
     ? claimed
     : (EXTENSION_IMAGE[extension] ?? null)
 
-  if (claimedImage !== null) {
+  // An image type the browser cannot show inline (HEIC from a phone, BMP, TIFF) is stored as an
+  // inert download. Only a type that would render inline has to be proven by its bytes.
+  if (claimedImage !== null && isInlineImageMime(claimedImage)) {
     if (detected === null || detected !== claimedImage) {
       throw new AttachmentRejectedError(
         'The file contents do not match its image type.',

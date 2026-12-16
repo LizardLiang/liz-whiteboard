@@ -24,6 +24,7 @@ import {
 } from './validate'
 import { readBlob } from './storage'
 import { startAttachmentSweep } from './sweep'
+import { readBodyWithLimit } from '@/lib/api-route-helpers'
 import { createFixedWindowRateLimiter, extractClientIp } from '@/lib/rate-limit'
 import { getSessionFromCookie } from '@/lib/auth/cookies'
 import { requireServerFnRole } from '@/lib/auth/require-role'
@@ -104,6 +105,17 @@ function isBlobLike(value: unknown): value is UploadedBlobLike {
   )
 }
 
+/** The multipart envelope (boundary lines, headers) adds a little to the file itself. */
+const ENVELOPE_ALLOWANCE_BYTES = 1024 * 1024
+const MAX_UPLOAD_BODY_BYTES = MAX_ATTACHMENT_BYTES + ENVELOPE_ALLOWANCE_BYTES
+
+const FORBIDDEN_UPLOAD = 'You do not have access to attach files here.'
+
+/**
+ * POST /api/issue-attachments?boardId=<uuid>[&issueId=<uuid>], multipart body with one `file`.
+ * The board and issue ride in the query string so the session and the EDITOR role are checked
+ * before a single byte of the body is read.
+ */
 export async function handleUploadRequest(request: Request): Promise<Response> {
   if (!_ipUploadLimiter.check(extractClientIp(request))) {
     return fail(
@@ -129,62 +141,60 @@ export async function handleUploadRequest(request: Request): Promise<Response> {
     )
   }
 
-  // The multipart envelope adds a little to the file itself.
-  const declared = Number(request.headers.get('content-length') ?? '0')
-  if (declared > MAX_ATTACHMENT_BYTES + 1024 * 1024) {
-    return fail('payload_too_large', 'The file is larger than 25 MB.', 413)
-  }
-  if (
-    !(request.headers.get('content-type') ?? '').includes('multipart/form-data')
-  ) {
-    return fail('invalid_request', 'Send the file as multipart/form-data.', 400)
-  }
-
-  let form: FormData
-  try {
-    form = await request.formData()
-  } catch {
-    return fail('invalid_request', 'Could not read the upload.', 400)
-  }
-
-  const boardId = idSchema.safeParse(form.get('boardId'))
-  const issueRaw = form.get('issueId')
+  const query = new URL(request.url).searchParams
+  const boardId = idSchema.safeParse(query.get('boardId'))
+  const issueRaw = query.get('issueId')
   const issueParsed =
     issueRaw === null || issueRaw === '' ? null : idSchema.safeParse(issueRaw)
-  const file = form.get('file')
-  if (
-    !boardId.success ||
-    (issueParsed !== null && !issueParsed.success) ||
-    !isBlobLike(file)
-  ) {
+  if (!boardId.success || (issueParsed !== null && !issueParsed.success)) {
     return fail('invalid_request', 'file and boardId are required.', 400)
   }
-  if (file.size > MAX_ATTACHMENT_BYTES) {
-    return fail('payload_too_large', 'The file is larger than 25 MB.', 413)
-  }
 
-  // Role: EDITOR on the board's project. An unknown board and a board the user
-  // cannot see answer the same way (SEC-ERR-03).
+  // Role: EDITOR on the board's project, checked before the body is read. An unknown
+  // board and a board the user cannot see answer the same way (SEC-ERR-03).
   const projectId = await getIssueBoardProjectId(boardId.data)
   try {
     await requireServerFnRole(auth.user.id, projectId, 'EDITOR')
   } catch {
-    return fail(
-      'FORBIDDEN',
-      'You do not have access to attach files here.',
-      403,
-    )
+    return fail('FORBIDDEN', FORBIDDEN_UPLOAD, 403)
   }
   const issueIdValue = issueParsed?.success ? issueParsed.data : null
   if (
     issueIdValue !== null &&
     (await findIssueById(issueIdValue))?.boardId !== boardId.data
   ) {
-    return fail(
-      'FORBIDDEN',
-      'You do not have access to attach files here.',
-      403,
-    )
+    return fail('FORBIDDEN', FORBIDDEN_UPLOAD, 403)
+  }
+
+  const contentType = request.headers.get('content-type') ?? ''
+  if (!contentType.includes('multipart/form-data')) {
+    return fail('invalid_request', 'Send the file as multipart/form-data.', 400)
+  }
+  // A declared size over the limit is refused without reading anything; the counted read
+  // below catches a body that is chunked or understates its length.
+  const declared = Number(request.headers.get('content-length'))
+  if (Number.isFinite(declared) && declared > MAX_UPLOAD_BODY_BYTES) {
+    return fail('payload_too_large', 'The file is larger than 25 MB.', 413)
+  }
+  const body = await readBodyWithLimit(request, MAX_UPLOAD_BODY_BYTES)
+  if (body === null) {
+    return fail('payload_too_large', 'The file is larger than 25 MB.', 413)
+  }
+
+  let form: FormData
+  try {
+    form = await new Response(body, {
+      headers: { 'content-type': contentType },
+    }).formData()
+  } catch {
+    return fail('invalid_request', 'Could not read the upload.', 400)
+  }
+  const file = form.get('file')
+  if (!isBlobLike(file)) {
+    return fail('invalid_request', 'file and boardId are required.', 400)
+  }
+  if (file.size > MAX_ATTACHMENT_BYTES) {
+    return fail('payload_too_large', 'The file is larger than 25 MB.', 413)
   }
 
   startAttachmentSweep()
@@ -219,7 +229,6 @@ export async function handleUploadRequest(request: Request): Promise<Response> {
     return fail('server_error', 'The upload failed.', 500)
   }
 }
-
 /** ASCII fallback plus RFC 5987 name, so any file name survives the header. */
 function contentDisposition(
   disposition: 'inline' | 'attachment',

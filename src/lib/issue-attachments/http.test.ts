@@ -6,7 +6,7 @@
 import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   DOWNLOAD_SECURITY_HEADERS,
   _resetAttachmentRateLimitsForTests,
@@ -25,6 +25,7 @@ import {
   deleteIssueAttachment,
   findIssueAttachmentById,
   listIssueAttachments,
+  storeIssueAttachment,
   sweepIssueAttachments,
 } from '@/data/issue-attachment'
 import { db } from '@/db'
@@ -95,19 +96,18 @@ function upload(opts: {
   bytes: Uint8Array
 }): Request {
   const form = new FormData()
-  form.set('boardId', opts.boardId)
-  if (opts.issueId) form.set('issueId', opts.issueId)
   form.set(
     'file',
     new File([new Uint8Array(opts.bytes)], opts.name, { type: opts.type }),
   )
-  return new Request('http://localhost/api/issue-attachments', {
+  const query = new URLSearchParams({ boardId: opts.boardId })
+  if (opts.issueId) query.set('issueId', opts.issueId)
+  return new Request(`http://localhost/api/issue-attachments?${query}`, {
     method: 'POST',
     body: form,
     headers: opts.cookie ? { cookie: opts.cookie } : {},
   })
 }
-
 function download(id: string, cookie?: string): Promise<Response> {
   return handleDownloadRequest(
     new Request(`http://localhost/api/issue-attachments/${id}`, {
@@ -727,5 +727,246 @@ describe('Attachment uploads push to the board', () => {
     } finally {
       delete (globalThis as { __lizSocketIO?: unknown }).__lizSocketIO
     }
+  })
+})
+
+/** A chunked multipart request with no Content-Length, counting the chunks the server pulls. */
+function streamedUpload(opts: {
+  cookie?: string
+  boardId: string
+  chunks: number
+  chunkBytes: number
+  contentLength?: string
+}): { request: Request; pulled: () => number } {
+  let pulled = 0
+  const boundary = 'xBOUNDARYx'
+  const head = new TextEncoder().encode(
+    `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="big.bin"\r\nContent-Type: application/octet-stream\r\n\r\n`,
+  )
+  // highWaterMark 0: nothing is pulled until a reader asks, so a pull count of 0 means the
+  // server never touched the body.
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        if (pulled === 0) controller.enqueue(head)
+        if (pulled >= opts.chunks) {
+          controller.close()
+          return
+        }
+        pulled++
+        controller.enqueue(new Uint8Array(opts.chunkBytes))
+      },
+    },
+    { highWaterMark: 0 },
+  )
+  const headers: Record<string, string> = {
+    'content-type': `multipart/form-data; boundary=${boundary}`,
+  }
+  if (opts.cookie) headers.cookie = opts.cookie
+  if (opts.contentLength) headers['content-length'] = opts.contentLength
+  const request = new Request(
+    `http://localhost/api/issue-attachments?boardId=${opts.boardId}`,
+    {
+      method: 'POST',
+      body,
+      headers,
+      duplex: 'half',
+    } as RequestInit,
+  )
+  return { request, pulled: () => pulled }
+}
+
+describe('Upload body is bounded and gated before it is read', () => {
+  it('refuses a chunked body with no Content-Length once it passes the limit, without reading the rest', async () => {
+    const w = await world()
+    const { request, pulled } = streamedUpload({
+      cookie: w.cookies.editor,
+      boardId: w.board.id,
+      chunks: 200,
+      chunkBytes: 1024 * 1024,
+    })
+    const res = await handleUploadRequest(request)
+    expect(res.status).toBe(413)
+    // 25 MB + 1 MB envelope = 26 chunks of 1 MiB, plus the one that crossed the line.
+    expect(pulled()).toBeLessThan(40)
+    expect(attachmentRows()).toBe(0)
+  })
+
+  it('refuses a body that understates its Content-Length', async () => {
+    const w = await world()
+    const { request, pulled } = streamedUpload({
+      cookie: w.cookies.editor,
+      boardId: w.board.id,
+      chunks: 200,
+      chunkBytes: 1024 * 1024,
+      contentLength: '10',
+    })
+    const res = await handleUploadRequest(request)
+    expect(res.status).toBe(413)
+    expect(pulled()).toBeLessThan(40)
+  })
+
+  it('refuses a signed-in user with no role before reading any of the body', async () => {
+    const w = await world()
+    const { request, pulled } = streamedUpload({
+      cookie: w.cookies.outsider,
+      boardId: w.board.id,
+      chunks: 5,
+      chunkBytes: 1024,
+    })
+    const res = await handleUploadRequest(request)
+    expect(res.status).toBe(403)
+    expect(pulled()).toBe(0)
+  })
+
+  it('refuses a VIEWER and an unknown board before reading any of the body', async () => {
+    const w = await world()
+    const viewer = streamedUpload({
+      cookie: w.cookies.viewer,
+      boardId: w.board.id,
+      chunks: 5,
+      chunkBytes: 1024,
+    })
+    expect((await handleUploadRequest(viewer.request)).status).toBe(403)
+    expect(viewer.pulled()).toBe(0)
+
+    const unknown = streamedUpload({
+      cookie: w.cookies.editor,
+      boardId: '00000000-0000-4000-8000-000000000000',
+      chunks: 5,
+      chunkBytes: 1024,
+    })
+    expect((await handleUploadRequest(unknown.request)).status).toBe(403)
+    expect(unknown.pulled()).toBe(0)
+  })
+
+  it('refuses an anonymous caller before reading any of the body', async () => {
+    const w = await world()
+    const { request, pulled } = streamedUpload({
+      boardId: w.board.id,
+      chunks: 5,
+      chunkBytes: 1024,
+    })
+    expect((await handleUploadRequest(request)).status).toBe(401)
+    expect(pulled()).toBe(0)
+  })
+})
+
+describe('Attachment storage quotas', () => {
+  const envKeys = [
+    'ISSUE_ATTACHMENT_PROJECT_QUOTA_BYTES',
+    'ISSUE_ATTACHMENT_USER_QUOTA_BYTES',
+    'ISSUE_ATTACHMENT_MIN_FREE_DISK_BYTES',
+  ] as const
+  afterEach(() => {
+    for (const key of envKeys) delete process.env[key]
+  })
+
+  const send = (
+    w: Awaited<ReturnType<typeof world>>,
+    who: 'editor' | 'owner',
+    extra: number,
+  ) =>
+    handleUploadRequest(
+      upload({
+        cookie: w.cookies[who],
+        boardId: w.board.id,
+        name: 'f.bin',
+        type: '',
+        bytes: new Uint8Array(40).fill(extra),
+      }),
+    )
+
+  it('refuses an upload that would pass the per-user quota, and says why', async () => {
+    const w = await world()
+    process.env.ISSUE_ATTACHMENT_USER_QUOTA_BYTES = '100'
+    expect((await send(w, 'editor', 1)).status).toBe(201)
+    expect((await send(w, 'editor', 2)).status).toBe(201)
+    const over = await send(w, 'editor', 3)
+    expect(over.status).toBe(413)
+    expect(((await over.json()) as { message: string }).message).toMatch(
+      /attachment storage/,
+    )
+    expect(attachmentRows()).toBe(2)
+    expect(listBlobs()).toHaveLength(2)
+    // Another user still has room.
+    expect((await send(w, 'owner', 4)).status).toBe(201)
+  })
+
+  it('refuses an upload that would pass the per-project quota', async () => {
+    const w = await world()
+    process.env.ISSUE_ATTACHMENT_PROJECT_QUOTA_BYTES = '100'
+    expect((await send(w, 'editor', 1)).status).toBe(201)
+    expect((await send(w, 'owner', 2)).status).toBe(201)
+    const over = await send(w, 'editor', 3)
+    expect(over.status).toBe(413)
+    expect(((await over.json()) as { message: string }).message).toMatch(
+      /project/,
+    )
+  })
+
+  it('still answers a repeat upload of the same bytes once the quota is used', async () => {
+    const w = await world()
+    process.env.ISSUE_ATTACHMENT_USER_QUOTA_BYTES = '50'
+    expect((await send(w, 'editor', 1)).status).toBe(201)
+    expect((await send(w, 'editor', 1)).status).toBe(201)
+    expect(attachmentRows()).toBe(1)
+  })
+
+  it('refuses with 507 when free disk is under the floor', async () => {
+    const w = await world()
+    process.env.ISSUE_ATTACHMENT_MIN_FREE_DISK_BYTES = String(
+      Number.MAX_SAFE_INTEGER,
+    )
+    const res = await send(w, 'editor', 1)
+    expect(res.status).toBe(507)
+    expect(((await res.json()) as { message: string }).message).toMatch(
+      /disk space/,
+    )
+    expect(attachmentRows()).toBe(0)
+  })
+})
+
+describe('Storage failures and sweeps', () => {
+  it('removes the blob when the row insert after writeBlob fails', async () => {
+    const w = await world()
+    await expect(
+      storeIssueAttachment({
+        boardId: w.board.id,
+        issueId: null,
+        createdById: 'no-such-user',
+        fileName: 'a.bin',
+        claimedMime: '',
+        bytes: new Uint8Array([1, 2, 3]),
+      }),
+    ).rejects.toThrow()
+    expect(attachmentRows()).toBe(0)
+    expect(listBlobs()).toHaveLength(0)
+  })
+
+  it('gives a swept staged row the same one-hour blob grace as any orphan', async () => {
+    const w = await world()
+    const res = await handleUploadRequest(
+      upload({
+        cookie: w.cookies.editor,
+        boardId: w.board.id,
+        name: 'p.png',
+        type: 'image/png',
+        bytes: PNG,
+      }),
+    )
+    const stored = (await res.json()) as { id: string }
+    db.prepare(
+      'UPDATE "IssueAttachment" SET "createdAt" = 1 WHERE "id" = ?',
+    ).run(stored.id)
+    // The row is stale, but another process may have just refreshed the blob.
+    expect(sweepIssueAttachments()).toEqual({
+      stagedRemoved: 1,
+      blobsRemoved: 0,
+    })
+    expect(listBlobs()).toHaveLength(1)
+    expect(
+      sweepIssueAttachments(Date.now() + 2 * 60 * 60 * 1000).blobsRemoved,
+    ).toBe(1)
   })
 })

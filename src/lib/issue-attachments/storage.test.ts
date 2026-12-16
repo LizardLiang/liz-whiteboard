@@ -5,7 +5,14 @@
 // the test asserts the write was asked for mode 0o600 and the blob has no
 // extension.
 
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import * as nodeFs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, extname, join } from 'node:path'
@@ -113,5 +120,43 @@ describe('Uploaded file has no execute permission (storage)', () => {
     expect(listBlobs().map((b) => b.sha256)).toEqual([sha])
     removeBlob(sha)
     expect(listBlobs()).toHaveLength(0)
+  })
+
+  it('uses a private per-process directory in :memory: mode, never a shared /tmp name', () => {
+    delete process.env.ISSUE_ATTACHMENTS_DIR
+    const prior = process.env.DATABASE_URL
+    process.env.DATABASE_URL = ':memory:'
+    try {
+      const dir = attachmentsDir()
+      expect(dir).not.toBe(join(tmpdir(), 'liz-whiteboard-attachments'))
+      expect(
+        dir.startsWith(join(tmpdir(), 'liz-whiteboard-attachments-')),
+      ).toBe(true)
+      expect(attachmentsDir()).toBe(dir)
+      rmSync(dir, { recursive: true, force: true })
+    } finally {
+      process.env.DATABASE_URL = prior
+    }
+  })
+
+  it('refuses to serve anything that is not a regular file', () => {
+    const sha = sha256Hex(new Uint8Array([4, 2]))
+    ensureAttachmentsDir()
+    mkdirSync(blobPath(sha))
+    expect(readBlob(sha)).toBeNull()
+    expect(() => writeBlob(new Uint8Array([4, 2]))).toThrow(/regular file/)
+  })
+
+  it('refuses a symlink planted at a blob name', () => {
+    const secret = join(root, 'secret.txt')
+    writeFileSync(secret, 'secret')
+    const sha = sha256Hex(new Uint8Array([7, 7]))
+    ensureAttachmentsDir()
+    try {
+      symlinkSync(secret, blobPath(sha))
+    } catch {
+      return // Windows without the symlink privilege: the directory case above covers lstat.
+    }
+    expect(readBlob(sha)).toBeNull()
   })
 })

@@ -109,14 +109,33 @@ describe('magic bytes', () => {
     )
   })
 
-  it('refuses an image type outside the allow list', () => {
-    rejected(() =>
-      classifyAttachment({
-        fileName: 'a.bmp',
-        claimedMime: 'image/bmp',
-        bytes: text('BM......'),
-      }),
-    )
+  it.each([
+    ['photo.heic', 'image/heic'],
+    ['a.bmp', 'image/bmp'],
+    ['scan.tiff', 'image/tiff'],
+  ])(
+    'stores %s (%s) as an inert file instead of rejecting it',
+    (fileName, mime) => {
+      expect(
+        classifyAttachment({
+          fileName,
+          claimedMime: mime,
+          bytes: text('BM......'),
+        }),
+      ).toEqual({
+        kind: 'file',
+        mimeType: 'application/octet-stream',
+        fileName,
+      })
+    },
+  )
+
+  it('strips bidi, C1 control and line-separator characters from a file name', () => {
+    expect(sanitizeFileName('invoice\u202Efdp.exe')).toBe('invoicefdp.exe')
+    expect(
+      sanitizeFileName('a\u2066b\u2069c\u200Bd\u0085e\u2028f\u2029g.txt'),
+    ).toBe('abcdefg.txt')
+    expect(sanitizeFileName('\u202E\u200B')).toBe('attachment')
   })
 
   it('treats an image with no declared type as an image by its bytes', () => {

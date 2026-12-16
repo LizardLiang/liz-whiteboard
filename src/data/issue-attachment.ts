@@ -12,8 +12,12 @@
 
 import type { IssueAttachmentRecord } from './models'
 import { db, fromDbDate, genId, insert, nowMs } from '@/db'
-import { classifyAttachment } from '@/lib/issue-attachments/validate'
 import {
+  AttachmentRejectedError,
+  classifyAttachment,
+} from '@/lib/issue-attachments/validate'
+import {
+  freeDiskBytes,
   listBlobs,
   removeBlob,
   sha256Hex,
@@ -24,6 +28,74 @@ import {
 export const STAGED_TTL_MS = 24 * 60 * 60 * 1000
 /** An unreferenced blob younger than this is left alone (an upload may be mid-flight). */
 const ORPHAN_GRACE_MS = 60 * 60 * 1000
+
+const GIB = 1024 * 1024 * 1024
+
+function envBytes(name: string, fallback: number): number {
+  const value = Number(process.env[name])
+  return Number.isFinite(value) && value >= 0 && process.env[name] !== ''
+    ? value
+    : fallback
+}
+
+/**
+ * Storage limits, read per upload so a deployment can tune them with environment variables:
+ * ISSUE_ATTACHMENT_PROJECT_QUOTA_BYTES (2 GiB), ISSUE_ATTACHMENT_USER_QUOTA_BYTES (1 GiB) and
+ * ISSUE_ATTACHMENT_MIN_FREE_DISK_BYTES (1 GiB). A user's quota counts the files they uploaded
+ * across all projects; a project's counts every file on its boards.
+ */
+export function attachmentLimits(): {
+  projectBytes: number
+  userBytes: number
+  minFreeDiskBytes: number
+} {
+  return {
+    projectBytes: envBytes('ISSUE_ATTACHMENT_PROJECT_QUOTA_BYTES', 2 * GIB),
+    userBytes: envBytes('ISSUE_ATTACHMENT_USER_QUOTA_BYTES', 1 * GIB),
+    minFreeDiskBytes: envBytes('ISSUE_ATTACHMENT_MIN_FREE_DISK_BYTES', 1 * GIB),
+  }
+}
+
+/** Throws AttachmentRejectedError when storing `incoming` more bytes would pass a limit. */
+function assertStorageAvailable(
+  boardId: string,
+  userId: string,
+  incoming: number,
+): void {
+  const limits = attachmentLimits()
+  const user = db
+    .prepare(
+      'SELECT COALESCE(SUM("sizeBytes"), 0) AS n FROM "IssueAttachment" WHERE "createdById" = ?',
+    )
+    .get(userId) as { n: number }
+  if (Number(user.n) + incoming > limits.userBytes) {
+    throw new AttachmentRejectedError(
+      'You have used your attachment storage. Delete files or ask an admin to raise the limit.',
+      413,
+    )
+  }
+  const project = db
+    .prepare(
+      `SELECT COALESCE(SUM(a."sizeBytes"), 0) AS n
+       FROM "IssueAttachment" a
+       JOIN "IssueBoard" b ON b."id" = a."boardId"
+       WHERE b."projectId" = (SELECT "projectId" FROM "IssueBoard" WHERE "id" = ?)`,
+    )
+    .get(boardId) as { n: number }
+  if (Number(project.n) + incoming > limits.projectBytes) {
+    throw new AttachmentRejectedError(
+      'This project has used its attachment storage. Delete files or ask an admin to raise the limit.',
+      413,
+    )
+  }
+  const free = freeDiskBytes()
+  if (free !== null && free - incoming < limits.minFreeDiskBytes) {
+    throw new AttachmentRejectedError(
+      'The server is low on disk space, so files cannot be attached right now.',
+      507,
+    )
+  }
+}
 
 /** The URL an attachment is reached by; also what the notes embed. */
 export function attachmentUrl(id: string): string {
@@ -123,22 +195,30 @@ export async function storeIssueAttachment(input: {
     return mapAttachment(existing)
   }
 
+  assertStorageAvailable(input.boardId, input.createdById, input.bytes.length)
+
   // Blob first, row second, with no await between: an orphan scan running in
   // this process cannot see the blob without its row.
   writeBlob(input.bytes)
   const id = genId()
-  insert('IssueAttachment', {
-    id,
-    boardId: input.boardId,
-    issueId: input.issueId,
-    sha256,
-    fileName: classified.fileName,
-    mimeType: classified.mimeType,
-    sizeBytes: input.bytes.length,
-    kind: classified.kind,
-    createdById: input.createdById,
-    createdAt: nowMs(),
-  })
+  try {
+    insert('IssueAttachment', {
+      id,
+      boardId: input.boardId,
+      issueId: input.issueId,
+      sha256,
+      fileName: classified.fileName,
+      mimeType: classified.mimeType,
+      sizeBytes: input.bytes.length,
+      kind: classified.kind,
+      createdById: input.createdById,
+      createdAt: nowMs(),
+    })
+  } catch (error) {
+    // The blob was written for a row that never existed.
+    removeBlobIfUnreferenced(sha256)
+    throw error
+  }
   const row = db
     .prepare('SELECT * FROM "IssueAttachment" WHERE "id" = ?')
     .get(id)!
@@ -217,19 +297,19 @@ export interface SweepResult {
 
 /**
  * Delete unclaimed staged rows older than 24 h, then every blob no row
- * references (older than an hour, so an upload in flight is safe).
+ * references (older than an hour, so an upload in flight is safe). A staged
+ * row's blob goes through the same scan, so it gets the same grace.
  */
 export function sweepIssueAttachments(now: number = nowMs()): SweepResult {
   const stale = db
     .prepare(
-      'SELECT "id", "sha256" FROM "IssueAttachment" WHERE "issueId" IS NULL AND "createdAt" < ?',
+      'SELECT "id" FROM "IssueAttachment" WHERE "issueId" IS NULL AND "createdAt" < ?',
     )
-    .all(now - STAGED_TTL_MS) as Array<{ id: string; sha256: string }>
-  let blobsRemoved = 0
+    .all(now - STAGED_TTL_MS) as Array<{ id: string }>
   for (const row of stale) {
     db.prepare('DELETE FROM "IssueAttachment" WHERE "id" = ?').run(row.id)
-    if (removeBlobIfUnreferenced(row.sha256)) blobsRemoved++
   }
+  let blobsRemoved = 0
 
   const referenced = new Set(
     (

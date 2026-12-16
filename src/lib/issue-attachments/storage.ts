@@ -16,12 +16,15 @@ import { createHash, randomBytes } from 'node:crypto'
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   renameSync,
   rmSync,
   statSync,
+  statfsSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs'
@@ -35,6 +38,13 @@ export const BLOB_DIR_MODE = 0o700
 
 const SHA256 = /^[0-9a-f]{64}$/
 
+/** In-memory database mode: a private directory made once per process, never a shared name. */
+let memoryDir: string | null = null
+function memoryModeDir(): string {
+  memoryDir ??= mkdtempSync(join(tmpdir(), 'liz-whiteboard-attachments-'))
+  return memoryDir
+}
+
 /**
  * The attachments directory. `ISSUE_ATTACHMENTS_DIR` overrides it (tests, odd
  * deployments); otherwise it sits beside the database file, outside the web
@@ -45,7 +55,7 @@ export function attachmentsDir(): string {
   if (override) return resolve(override)
   const url = process.env.DATABASE_URL ?? 'file:./data/app.db'
   const path = url.startsWith('file:') ? url.slice('file:'.length) : url
-  if (path === ':memory:') return join(tmpdir(), 'liz-whiteboard-attachments')
+  if (path === ':memory:') return memoryModeDir()
   return join(dirname(resolve(path)), 'attachments')
 }
 
@@ -75,6 +85,8 @@ export function writeBlob(bytes: Uint8Array): string {
   const dir = ensureAttachmentsDir()
   const finalPath = join(dir, sha)
   if (existsSync(finalPath)) {
+    if (!isRegularFile(finalPath))
+      throw new Error('Attachment blob is not a regular file')
     // Refresh the age so an orphan scan running in another process leaves it
     // alone while its new row is being inserted.
     const now = new Date()
@@ -94,10 +106,21 @@ export function writeBlob(bytes: Uint8Array): string {
   return sha
 }
 
-/** The stored bytes, or null when the blob is missing. */
+/** True for a plain file; a symlink, directory or device is not. */
+function isRegularFile(path: string): boolean {
+  try {
+    return lstatSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
+/** The stored bytes, or null when the blob is missing or is not a regular file. */
 export function readBlob(sha256: string): Buffer | null {
   try {
-    return readFileSync(blobPath(sha256))
+    const path = blobPath(sha256)
+    if (!isRegularFile(path)) return null
+    return readFileSync(path)
   } catch {
     return null
   }
@@ -121,4 +144,16 @@ export function listBlobs(): Array<{ sha256: string; modifiedMs: number }> {
     }
   }
   return out
+}
+
+/**
+ * Bytes free on the volume holding the attachments, or null when the platform cannot say.
+ */
+export function freeDiskBytes(): number | null {
+  try {
+    const stats = statfsSync(ensureAttachmentsDir())
+    return Number(stats.bavail) * Number(stats.bsize)
+  } catch {
+    return null
+  }
 }

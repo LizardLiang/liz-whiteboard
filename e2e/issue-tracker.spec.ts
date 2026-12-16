@@ -176,7 +176,7 @@ test.describe('Issue tracker journey', () => {
     const uploaded = page.waitForResponse(
       (r) =>
         r.request().method() === 'POST' &&
-        r.url().endsWith('/api/issue-attachments'),
+        new URL(r.url()).pathname === '/api/issue-attachments',
     )
     await pasteImage(page)
     expect((await uploaded).status()).toBe(201)

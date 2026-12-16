@@ -64,7 +64,7 @@ test.describe('Issue attachments', () => {
     const uploaded = page.waitForResponse(
       (r) =>
         r.request().method() === 'POST' &&
-        r.url().endsWith('/api/issue-attachments'),
+        new URL(r.url()).pathname === '/api/issue-attachments',
     )
     await pasteFile(page, {
       name: 'pasted.png',
