@@ -1,17 +1,28 @@
-node_modules
-.output
-.vinxi
-.nitro
-.tanstack
-dist
-prisma/*.db
-prisma/*.db-journal
-.env
-.env.*
-*.log
-.DS_Store
-Thumbs.db
-dogfood-output
-scripts
-specs
-coverage
+# Allow-list: nothing enters the build context unless it is named here, so
+# local state (data/ with the dev database and attachments, .env*, test
+# output, caches, tsconfig.tsbuildinfo) can never reach an image layer.
+# A new top-level file the build needs must be added below.
+*
+!package.json
+!bun.lock
+!tsconfig.json
+!vite.config.ts
+!server.prod.ts
+!entrypoint.sh
+!src
+!public
+
+# Local state that could sit inside an allowed directory.
+**/node_modules
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.db-journal
+**/*.sqlite
+**/*.sqlite3
+**/attachments
+**/.env
+**/.env.*
+**/*.log
+**/.DS_Store
+**/Thumbs.db

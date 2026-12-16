@@ -86,6 +86,20 @@ bun run docker:run        # docker run --rm -p 3000:3000 liz-whiteboard:test
 
 The image bundles the web app, the OAuth Authorization Server, and the real-time collaboration server in one container with an embedded SQLite database. For a **full stack behind a single domain** (app + AI/MCP server fronted by a reverse proxy), see the Docker Compose setup in [liz-whiteboard-mcp](https://github.com/LizardLiang/liz-whiteboard-mcp).
 
+### Check that the image carries no local data
+
+`.dockerignore` is an allow-list: only the source the build needs enters the image. `bun run docker:check` (after `bun run docker:build`) fails when the image holds a SQLite file, a populated `/app/data`, an `.env` file or a `.git` directory.
+
+**If you deployed from an image built on a development machine before this check existed**, that image carried the developer's `data/` (users with password hashes, live sessions, attachments), and Docker seeds an empty named volume from the image on its first start. Check the volume, without changing it:
+
+```bash
+docker run --rm -v <appdata-volume>:/d:ro oven/bun:1 bun -e '
+  const { Database } = require("bun:sqlite");
+  const db = new Database("/d/app.db", { readonly: true });
+  console.log(db.query("SELECT COUNT(*) AS users FROM User").get(), db.query("SELECT COUNT(*) AS sessions FROM Session").get());'
+```
+
+Compare both counts with the accounts and sessions you expect. Extra users, or sessions you never opened, mean the volume was seeded from a development database: rotate the passwords of every account (the hashes were in the image), delete the sessions, and remove the old image from every registry it was pushed to.
 ### Container user, volumes and hardening settings
 
 The server runs as the unprivileged `bun` user, not root. The container still starts as root for one step: `entrypoint.sh` hands `/app/data` (the folder of `DATABASE_URL`) and `ISSUE_ATTACHMENTS_DIR`, when set, to `bun`, then re-runs itself as `bun`. A data volume written by an older, root-running image therefore keeps working with no manual `chown`. The chown never follows a symbolic link or hard link, a data directory of `/`, `/app` or any directory that holds the application is refused, and the server runs with `no_new_privs`. If you start the container with `--user`, nothing is chowned and the volumes must already be writable by that user.

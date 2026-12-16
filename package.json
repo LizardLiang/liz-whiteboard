@@ -20,6 +20,7 @@
     "db:seed": "dotenv -e .env.local -- bun seed.ts",
     "docker:build": "docker build -t liz-whiteboard:test .",
     "docker:run": "docker run --rm -p 3000:3000 liz-whiteboard:test",
+    "docker:check": "sh scripts/check-image-clean.sh liz-whiteboard:test",
     "prepare": "bunx simple-git-hooks"
   },
   "simple-git-hooks": {
