@@ -326,19 +326,10 @@ function setupWhiteboardNamespace(ioServer: SocketIOServer): void {
         socketId: socket.id,
       })
 
-      // Get active collaborators
-      const activeUsers = await findActiveCollaborators(whiteboardId)
-
-      // Notify other users of new connection
-      socket.broadcast.emit('user:connected', {
-        userId,
-        sessionId: session.id,
-      })
-
-      // Setup event handlers
-      setupCollaborationEventHandlers(socket, whiteboardId, userId)
-
-      // Handle disconnection
+      // Handle disconnection. Registered the moment the session row exists: a
+      // throw in anything below disconnects the socket, and this removes the
+      // row and tells the peers, instead of leaving ghost presence until the
+      // stale-session sweep.
       socket.on('disconnect', async () => {
         console.log(
           `User ${userId} disconnected from whiteboard ${whiteboardId}`,
@@ -351,6 +342,18 @@ function setupWhiteboardNamespace(ioServer: SocketIOServer): void {
           console.error('Failed to cleanup session on disconnect:', error)
         }
       })
+
+      // Get active collaborators
+      const activeUsers = await findActiveCollaborators(whiteboardId)
+
+      // Notify other users of new connection
+      socket.broadcast.emit('user:connected', {
+        userId,
+        sessionId: session.id,
+      })
+
+      // Setup event handlers
+      setupCollaborationEventHandlers(socket, whiteboardId, userId)
 
       // Last: the client flushes the writes it queued on this event, so every
       // handler must exist and everything that can throw must have run.

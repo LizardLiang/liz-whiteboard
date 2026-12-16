@@ -14,7 +14,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { _resetClientStoreForTests, registerClient } from '@/lib/oauth/clients'
 import { _resetCimdCacheForTests } from '@/lib/oauth/cimd'
-import { _resetCodesForTests, consumeAuthCode, issueAuthCode } from '@/lib/oauth/codes'
+import {
+  _resetCodesForTests,
+  consumeAuthCode,
+  issueAuthCode,
+} from '@/lib/oauth/codes'
 import { getOAuthConfig, redirectUriAllowed } from '@/lib/oauth/config'
 import { resolveClient } from '@/lib/oauth/resolve-client'
 import { buildSetCookieHeader, parseSessionCookie } from '@/lib/auth/cookies'
@@ -43,14 +47,20 @@ async function handleAuthorize(
   const client = await resolveClient(params.clientId)
   if (!client) {
     return new Response(
-      JSON.stringify({ error: 'unauthorized_client', description: 'Unknown client_id' }),
+      JSON.stringify({
+        error: 'unauthorized_client',
+        description: 'Unknown client_id',
+      }),
       { status: 400, headers: { 'Content-Type': 'application/json' } },
     )
   }
 
   if (!redirectUriAllowed(client.redirectUris, params.redirectUri)) {
     return new Response(
-      JSON.stringify({ error: 'invalid_request', description: 'redirect_uri mismatch' }),
+      JSON.stringify({
+        error: 'invalid_request',
+        description: 'redirect_uri mismatch',
+      }),
       { status: 400, headers: { 'Content-Type': 'application/json' } },
     )
   }
@@ -60,7 +70,8 @@ async function handleAuthorize(
     return new Response(
       JSON.stringify({
         error: 'unauthorized_client',
-        error_description: 'This client is not verified for this authorization server.',
+        error_description:
+          'This client is not verified for this authorization server.',
       }),
       { status: 403, headers: { 'Content-Type': 'application/json' } },
     )
@@ -111,10 +122,17 @@ afterEach(() => {
   vi.stubEnv('OAUTH_ISSUER', TEST_ISSUER)
 })
 
-async function loggedInRequest(): Promise<{ request: Request; userId: string }> {
+async function loggedInRequest(): Promise<{
+  request: Request
+  userId: string
+}> {
   const user = makeUser()
   const { token } = await createUserSession(user.id, false)
-  const cookie = buildSetCookieHeader(token, false).split(';')[0] // "session_token=..."
+  const cookie = buildSetCookieHeader(
+    token,
+    false,
+    new Request('http://localhost/'),
+  ).split(';')[0] // "session_token=..."
   const request = new Request('http://localhost:3000/authorize', {
     headers: { cookie },
   })

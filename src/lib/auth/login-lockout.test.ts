@@ -1,10 +1,10 @@
-// src/lib/auth/rate-limit.test.ts
+// src/lib/auth/login-lockout.test.ts
 // Integration tests for account lockout rate limiting (TC-P2-14 through TC-P2-16).
 // Runs against an in-memory SQLite DB. lockedUntil is stored as unix-ms or null.
 
 import { beforeEach, describe, expect, it } from 'vitest'
 
-import { checkLockout, clearLockout, recordFailedLogin } from './rate-limit'
+import { checkLockout, clearLockout, recordFailedLogin } from './login-lockout'
 import { db } from '@/db'
 import { makeUser, resetDb } from '@/test/db-helpers'
 

@@ -2,7 +2,7 @@
 // Client-side retry for a socket the server could not check (its database was
 // unreachable): the handshake answers SERVER_ERROR, or an open socket is cut
 // with a `server_error` event. socket.io-client treats both as final and never
-// reconnects by itself, so each hook asks for the reconnect here.
+// reconnects by itself, so wireServerErrorRetry asks for the reconnect for every hook.
 //
 // The delay grows with each attempt, is capped, and is jittered so every client
 // cut on the same server tick does not return on the same tick. The retry never
@@ -11,8 +11,8 @@
 // the delay ceiling, one handshake per client every 7.5 to 15 seconds. The
 // browser coming back online, or the tab becoming visible, retries at once.
 // Every attempt is a fresh handshake, so a user whose access was removed is
-// refused again and a session that ended answers UNAUTHORIZED (which the hook
-// handles by cancelling the retry).
+// refused again and a session that ended answers UNAUTHORIZED, which
+// wireServerErrorRetry handles by cancelling the retry.
 
 import {
   CONNECTED_EVENT,
@@ -147,6 +147,8 @@ export interface ServerErrorWiring {
   retry: ServerErrorRetry
   /** True from a server fault until the next transport connect. */
   cutByServerError: () => boolean
+  /** True for a connect_error this wiring already handled (retry or sign-in). */
+  handlesConnectError: (error: { message?: string }) => boolean
 }
 
 /**
@@ -198,5 +200,11 @@ export function wireServerErrorRetry(
     }
   })
 
-  return { retry, cutByServerError: () => cut }
+  return {
+    retry,
+    cutByServerError: () => cut,
+    handlesConnectError: (error) =>
+      error.message === SERVER_ERROR_HANDSHAKE ||
+      error.message === UNAUTHORIZED_HANDSHAKE,
+  }
 }

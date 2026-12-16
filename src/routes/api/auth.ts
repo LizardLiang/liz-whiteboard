@@ -29,7 +29,11 @@ export const registerUser = createServerFn({ method: 'POST' })
     const { hashPassword } = await import('@/lib/auth/password')
     const { createUserSession } = await import('@/lib/auth/session')
     const { buildSetCookieHeader } = await import('@/lib/auth/cookies')
+    const { assertAllowedOrigin } = await import('@/lib/auth/origin-guard')
     const { findUserByEmail, findUserByUsername } = await import('@/data/user')
+
+    // A foreign Origin is refused before anything is read or written.
+    assertAllowedOrigin(getRequest())
 
     // Check for duplicate email (anti-enumeration)
     const existingUser = await findUserByEmail(data.email)
@@ -111,11 +115,14 @@ export const loginUser = createServerFn({ method: 'POST' })
     )
     const { createUserSession } = await import('@/lib/auth/session')
     const { buildSetCookieHeader } = await import('@/lib/auth/cookies')
+    const { assertAllowedOrigin } = await import('@/lib/auth/origin-guard')
     const { checkLockout, recordFailedLogin, clearLockout } = await import(
-      '@/lib/auth/rate-limit'
+      '@/lib/auth/login-lockout'
     )
     const { findUserByEmail } = await import('@/data/user')
     const { verifyPassword } = await import('@/lib/auth/password')
+
+    assertAllowedOrigin(getRequest())
 
     // Find user (return generic error if not found — anti-enumeration)
     const user = await findUserByEmail(data.email)
@@ -179,13 +186,15 @@ export const logoutUser = createServerFn({ method: 'POST' }).handler(
     const { getRequest, setResponseHeader } = await import(
       '@tanstack/react-start/server'
     )
-    const { buildClearCookieHeader } = await import('@/lib/auth/cookies')
+    const { buildClearCookieHeaders } = await import('@/lib/auth/cookies')
+    const { assertAllowedOrigin } = await import('@/lib/auth/origin-guard')
     const { endSessionFromCookie } = await import('@/lib/auth/logout')
 
+    assertAllowedOrigin(getRequest())
     // Throws when the session row survives: no Set-Cookie then, the user is
     // still signed in and the Header says so.
     await endSessionFromCookie(getRequest().headers.get('cookie'))
-    setResponseHeader('Set-Cookie', buildClearCookieHeader(getRequest()))
+    setResponseHeader('Set-Cookie', buildClearCookieHeaders(getRequest()))
     return { success: true, redirect: '/login' }
   },
 )
@@ -199,7 +208,9 @@ export const logoutUser = createServerFn({ method: 'POST' }).handler(
 export const getCurrentUser = createServerFn({ method: 'GET' }).handler(
   async () => {
     const { getRequest } = await import('@tanstack/react-start/server')
-    const { parseSessionCookie } = await import('@/lib/auth/cookies')
+    const { parseSessionCookie, upgradeLegacySessionCookie } = await import(
+      '@/lib/auth/cookies'
+    )
     const { validateSessionToken } = await import('@/lib/auth/session')
 
     const request = getRequest()
@@ -211,6 +222,7 @@ export const getCurrentUser = createServerFn({ method: 'GET' }).handler(
     const authResult = await validateSessionToken(token)
     if (!authResult) return null
 
+    await upgradeLegacySessionCookie(request, authResult.session)
     return { user: authResult.user }
   },
 )

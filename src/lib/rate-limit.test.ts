@@ -8,9 +8,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createFixedWindowRateLimiter,
   extractClientIp,
-  parseTrustedHops,
   resetSharedEdgeWarning,
 } from './rate-limit'
+import { parseTrustedHops } from '@/lib/net/proxy'
 
 describe('extractClientIp: a client keyed by an address inside the stack (R6-2)', () => {
   const savedSubnet = process.env.STACK_SUBNET

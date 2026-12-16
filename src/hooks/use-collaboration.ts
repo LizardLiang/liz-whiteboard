@@ -3,14 +3,10 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { io } from 'socket.io-client'
+import { toast } from 'sonner'
 import type { Socket } from 'socket.io-client'
 import type { CursorPosition } from '@/data/schema'
-import {
-  CONNECTED_EVENT,
-  SERVER_ERROR_HANDSHAKE,
-  SESSION_EXPIRED_EVENT,
-  UNAUTHORIZED_HANDSHAKE,
-} from '@/lib/socket-protocol'
+import { CONNECTED_EVENT, SESSION_EXPIRED_EVENT } from '@/lib/socket-protocol'
 import { wireServerErrorRetry } from '@/lib/socket-retry'
 
 /**
@@ -32,10 +28,15 @@ const PENDING_EMIT_TIMEOUT_MS = 5_000
 
 /**
  * The most writes held while the socket connects. A burst past this (a long drag
- * made during the handshake) is refused with a visible error instead of being
- * flushed to the server as one flood.
+ * made during the handshake) is refused instead of being flushed to the server
+ * as one flood, and the user is told: a write with an ack callback gets the
+ * failure result (its caller rolls back and shows the message), a write without
+ * one (	able:move, column:create, ...) gets a toast.
  */
 const MAX_PENDING_EMITS = 100
+
+const QUEUE_FULL_MESSAGE = 'Too many changes are waiting for the connection.'
+const QUEUE_FULL_TOAST_ID = 'collaboration-queue-full'
 
 const NOT_CONNECTED_RESULT = {
   ok: false,
@@ -244,20 +245,22 @@ export function useCollaboration(
     // long as it takes. A server fault reads as connecting (the amber banner)
     // until the outage is long (`announced`); then the banner turns to
     // disconnected and stays so between attempts, until a connect succeeds.
-    const { retry: serverErrorRetry, cutByServerError } = wireServerErrorRetry(
-      socket,
-      {
-        onLongOutage: () => {
-          console.error('Server still cannot verify the connection - retrying')
-          setConnectionState('disconnected')
-        },
-        onServerFault: () => {
-          console.warn('Server could not verify the connection - reconnecting')
-          if (!serverErrorRetry.announced()) setConnectionState('connecting')
-        },
-        onUnauthorized: expireSession,
+    const {
+      retry: serverErrorRetry,
+      cutByServerError,
+      handlesConnectError,
+    } = wireServerErrorRetry(socket, {
+      onLongOutage: () => {
+        console.error('Server still cannot verify the connection - retrying')
+        setConnectionState('disconnected')
       },
-    )
+      onServerFault: () => {
+        // Runs on a socket event, after this destructuring has assigned serverErrorRetry.
+        console.warn('Server could not verify the connection - reconnecting')
+        if (!serverErrorRetry.announced()) setConnectionState('connecting')
+      },
+      onUnauthorized: expireSession,
+    })
 
     // Connection handlers
     socket.on('connect', () => {
@@ -308,12 +311,7 @@ export function useCollaboration(
       console.error('Connection error:', error)
       // SERVER_ERROR (retry) and UNAUTHORIZED (sign-in modal) are handled by
       // wireServerErrorRetry; anything else counts toward giving up.
-      if (
-        error.message === SERVER_ERROR_HANDSHAKE ||
-        error.message === UNAUTHORIZED_HANDSHAKE
-      ) {
-        return
-      }
+      if (handlesConnectError(error)) return
       reconnectionAttempts.current += 1
 
       if (reconnectionAttempts.current >= maxReconnectionAttempts) {
@@ -477,10 +475,13 @@ export function useCollaboration(
       if (socketRef.current?.active || awaitingAdmissionRef.current) {
         if (pendingEmitsRef.current.length >= MAX_PENDING_EMITS) {
           console.warn(`Cannot emit ${event}: too many changes waiting`)
-          ack?.({
-            ...NOT_CONNECTED_RESULT,
-            message: 'Too many changes are waiting for the connection.',
-          })
+          if (ack) {
+            ack({ ...NOT_CONNECTED_RESULT, message: QUEUE_FULL_MESSAGE })
+          } else {
+            toast.error(`${QUEUE_FULL_MESSAGE} This change was not saved.`, {
+              id: QUEUE_FULL_TOAST_ID,
+            })
+          }
           return
         }
         const entry = {

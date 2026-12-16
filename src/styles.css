@@ -7,10 +7,11 @@
 @import './styles/react-flow-theme.css';
 
 /* Tailwind scans every file under the project root that git does not ignore.
-   These lines keep the build output out of that scan whether or not a
-   .gitignore is present (a Docker build without one would otherwise scan the
-   client bundle in .output/ and emit a different stylesheet than the one the
-   browser is given). */
+   The @source not lines below keep the directories this project's build and
+   tools write (the client bundle in .output/ above all) out of that scan
+   whether or not a .gitignore is present: a Docker build without one would
+   otherwise scan the client bundle and emit a different stylesheet than the
+   one the browser is given. Other directories are left to .gitignore. */
 @source not '../.output';
 @source not '../dist';
 @source not '../.vinxi';

@@ -24,6 +24,7 @@
 import { isIP } from 'node:net'
 import { lookup } from 'node:dns/promises'
 import { getCimdTestOrigins } from './cimd-origins'
+import { ipv4ToInt } from '@/lib/net/ipv4'
 
 /**
  * Hostname suffixes that never resolve to a public host. Blocked before DNS
@@ -34,19 +35,6 @@ const BLOCKED_SUFFIXES = ['.local', '.internal', '.localhost', '.home.arpa']
 /** Bare hostnames with no dot (e.g. `db`, `redis`) — container/LAN names. */
 function isBareHostname(hostname: string): boolean {
   return !hostname.includes('.')
-}
-
-export function ipv4ToInt(ip: string): number | null {
-  const parts = ip.split('.')
-  if (parts.length !== 4) return null
-  let value = 0
-  for (const part of parts) {
-    if (!/^\d{1,3}$/.test(part)) return null
-    const octet = Number(part)
-    if (octet > 255) return null
-    value = value * 256 + octet
-  }
-  return value
 }
 
 /** CIDR ranges that must never be fetched. */

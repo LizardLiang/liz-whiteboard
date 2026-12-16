@@ -23,15 +23,8 @@
 //
 // This is the only place a client IP is derived.
 
-import { ipv4ToInt } from '@/lib/oauth/ssrf-guard'
-
-/** Trusted proxy hop count from a TRUST_PROXY value; 0 means untrusted. */
-export function parseTrustedHops(value: string | undefined): number {
-  const flag = (value ?? '').trim().toLowerCase()
-  if (flag === '1' || flag === 'true') return 1
-  if (/^[1-9]\d{0,2}$/.test(flag)) return Number(flag)
-  return 0
-}
+import { ipv4ToInt } from '@/lib/net/ipv4'
+import { trustedForwardedEntry } from '@/lib/net/proxy'
 
 let warnedSharedEdgeAddress = false
 let warnedUnusableSubnet = false
@@ -65,6 +58,7 @@ function parseSubnet(subnet: string): { start: number; mask: number } | null {
 // and every client behind it shares one bucket. This holds for any edge
 // topology, so it is checked here instead of listing the topologies; say so once.
 function warnWhenKeyIsInsideStack(ip: string): void {
+  if (warnedSharedEdgeAddress) return
   const subnet = (process.env.STACK_SUBNET ?? '').trim()
   if (!subnet) return
   const range = parseSubnet(subnet)
@@ -77,7 +71,6 @@ function warnWhenKeyIsInsideStack(ip: string): void {
     )
     return
   }
-  if (warnedSharedEdgeAddress) return
   const address = clientIpv4(ip)
   if (
     address === null ||
@@ -97,16 +90,11 @@ function warnWhenKeyIsInsideStack(ip: string): void {
 }
 
 export function extractClientIp(request: Request): string {
-  const hopCount = parseTrustedHops(process.env.TRUST_PROXY)
-  if (hopCount === 0) return 'unknown'
-  const hops = (request.headers.get('x-forwarded-for') ?? '')
-    .split(',')
-    .map((hop) => hop.trim())
-    .filter(Boolean)
-  // Fewer entries than trusted hops: the request skipped a proxy, so no entry
-  // is known to be proxy-written.
-  if (hops.length < hopCount) return 'unknown'
-  const ip = hops[hops.length - hopCount]
+  const ip = trustedForwardedEntry(
+    request.headers.get('x-forwarded-for'),
+    process.env.TRUST_PROXY,
+  )
+  if (ip === null) return 'unknown'
   warnWhenKeyIsInsideStack(ip)
   return ip
 }

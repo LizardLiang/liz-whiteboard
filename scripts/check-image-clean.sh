@@ -34,13 +34,15 @@ fi
 echo "PASS  $IMAGE carries no database, attachment, .env or .git"
 
 # Runs inside the container (bun is in the image, curl may not be), so no host
-# port is published and nothing on the host can collide with the check.
+# port is published and nothing on the host can collide with the check. Every
+# fetch has a 3 s timeout, so a server that accepts and never answers fails the
+# check instead of hanging it.
 PROBE='
 const base = "http://127.0.0.1:3000"
 let html = ""
 for (let i = 0; i < 90; i++) {
   try {
-    const res = await fetch(base + "/login")
+    const res = await fetch(base + "/login", { signal: AbortSignal.timeout(3000) })
     if (res.status === 200) { html = await res.text(); break }
   } catch {}
   await Bun.sleep(1000)
@@ -50,7 +52,7 @@ const assets = [...new Set([...html.matchAll(/(?:href|src)="(\/assets\/[^"?#]+\.
 if (!assets.some((a) => a.endsWith(".css"))) { console.log("/login links no stylesheet"); process.exit(1) }
 let bad = 0
 for (const asset of assets) {
-  const res = await fetch(base + asset, { redirect: "manual" })
+  const res = await fetch(base + asset, { redirect: "manual", signal: AbortSignal.timeout(3000) })
   const type = res.headers.get("content-type") ?? ""
   const want = asset.endsWith(".css") ? /text\/css/ : /javascript/
   if (res.status !== 200 || !want.test(type)) { console.log(asset + " -> " + res.status + " " + type); bad++ }
@@ -63,7 +65,11 @@ CONTAINERS=""
 cleanup() {
   [ -z "$CONTAINERS" ] || docker rm -f $CONTAINERS >/dev/null 2>&1 || true
 }
-trap cleanup EXIT INT TERM
+# In POSIX sh a trap that returns resumes the script, so INT and TERM must exit;
+# the EXIT trap then removes the containers.
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # boot <label> [docker run args...]: start the image detached, run the probe.
 boot_and_probe() {
@@ -87,6 +93,9 @@ boot_and_probe() {
 boot_and_probe "SSR assets of /login exist"
 boot_and_probe "SEED_ON_START=true boots (seed.ts is in the image)" \
   -e SEED_ON_START=true
+# ${CONTAINERS##* } is the last container started (the list is space-separated).
+# "Created project" is the line seed.ts logs after it wrote its project; change
+# both together.
 if ! docker logs "${CONTAINERS##* }" 2>&1 | grep -q 'Created project'; then
   echo 'FAIL  SEED_ON_START=true did not seed the database' >&2
   exit 1

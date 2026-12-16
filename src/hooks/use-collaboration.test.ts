@@ -10,8 +10,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
 
+import { toast } from 'sonner'
 import { useCollaboration } from './use-collaboration'
 import { HTTP_UNAUTHORIZED, httpAuthEvents } from '@/lib/auth/http-events'
+import {
+  CONNECTED_EVENT,
+  SERVER_ERROR_EVENT,
+  SERVER_ERROR_HANDSHAKE,
+  SESSION_EXPIRED_EVENT,
+  UNAUTHORIZED_HANDSHAKE,
+} from '@/lib/socket-protocol'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Mock socket.io-client
@@ -41,6 +49,8 @@ const mockSocket = {
 vi.mock('socket.io-client', () => ({
   io: vi.fn(() => mockSocket),
 }))
+
+vi.mock('sonner', () => ({ toast: { error: vi.fn() } }))
 
 // Helper: simulate an event on the mock socket
 function simulateSocketEvent(event: string, ...args: Array<unknown>) {
@@ -72,7 +82,7 @@ describe('TC-MODAL-01: session_expired fires onSessionExpired exactly once (use-
 
     // Simulate the WebSocket server emitting session_expired
     act(() => {
-      simulateSocketEvent('session_expired')
+      simulateSocketEvent(SESSION_EXPIRED_EVENT)
     })
 
     expect(onSessionExpired).toHaveBeenCalledTimes(1)
@@ -93,8 +103,8 @@ describe('TC-MODAL-01: session_expired fires onSessionExpired exactly once (use-
     renderHook(() => useCollaboration('wb-test', 'user-test', onSessionExpired))
 
     act(() => {
-      simulateSocketEvent('session_expired')
-      simulateSocketEvent('session_expired')
+      simulateSocketEvent(SESSION_EXPIRED_EVENT)
+      simulateSocketEvent(SESSION_EXPIRED_EVENT)
     })
 
     // Both fires invoke callback (once per event)
@@ -289,7 +299,7 @@ describe('TC-MODAL-02: onSessionExpired is called synchronously (enabling focus 
     callOrder.push('before-event')
 
     act(() => {
-      simulateSocketEvent('session_expired')
+      simulateSocketEvent(SESSION_EXPIRED_EVENT)
     })
 
     callOrder.push('after-event')
@@ -400,7 +410,7 @@ describe('server_error: reconnect instead of the session-expired modal', () => {
     mockSocket.connected = false
 
     act(() => {
-      simulateSocketEvent('server_error')
+      simulateSocketEvent(SERVER_ERROR_EVENT)
       simulateSocketEvent('disconnect', 'io server disconnect')
     })
 
@@ -439,7 +449,7 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
     )
 
     act(() => {
-      simulateSocketEvent('connect_error', new Error('SERVER_ERROR'))
+      simulateSocketEvent('connect_error', new Error(SERVER_ERROR_HANDSHAKE))
     })
     expect(result.current.connectionState).toBe('connecting')
     expect(mockSocket.connect).not.toHaveBeenCalled()
@@ -451,7 +461,7 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
 
     // The retry is refused again: it backs off further and keeps trying.
     act(() => {
-      simulateSocketEvent('connect_error', new Error('SERVER_ERROR'))
+      simulateSocketEvent('connect_error', new Error(SERVER_ERROR_HANDSHAKE))
       vi.advanceTimersByTime(4000)
     })
     expect(mockSocket.connect).toHaveBeenCalledTimes(2)
@@ -466,7 +476,7 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
 
     for (let i = 0; i < 6; i++) {
       act(() => {
-        simulateSocketEvent('connect_error', new Error('SERVER_ERROR'))
+        simulateSocketEvent('connect_error', new Error(SERVER_ERROR_HANDSHAKE))
         vi.advanceTimersByTime(60_000)
       })
     }
@@ -474,7 +484,7 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
     expect(result.current.connectionState).toBe('connecting')
 
     act(() => {
-      simulateSocketEvent('connect_error', new Error('SERVER_ERROR'))
+      simulateSocketEvent('connect_error', new Error(SERVER_ERROR_HANDSHAKE))
     })
     expect(result.current.connectionState).toBe('disconnected')
     act(() => {
@@ -484,7 +494,7 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
 
     // Still refused: it stays disconnected (no flicker back to connecting) and goes on.
     act(() => {
-      simulateSocketEvent('connect_error', new Error('SERVER_ERROR'))
+      simulateSocketEvent('connect_error', new Error(SERVER_ERROR_HANDSHAKE))
     })
     expect(result.current.connectionState).toBe('disconnected')
     act(() => {
@@ -494,7 +504,7 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
 
     act(() => {
       simulateSocketEvent('connect')
-      simulateSocketEvent('connected', { sessionId: 's', activeUsers: [] })
+      simulateSocketEvent(CONNECTED_EVENT, { sessionId: 's', activeUsers: [] })
     })
     expect(result.current.connectionState).toBe('connected')
     expect(onSessionExpired).not.toHaveBeenCalled()
@@ -504,13 +514,13 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
     renderHook(() => useCollaboration('wb-test', 'user-test', vi.fn()))
     for (let i = 0; i < 7; i++) {
       act(() => {
-        simulateSocketEvent('connect_error', new Error('SERVER_ERROR'))
+        simulateSocketEvent('connect_error', new Error(SERVER_ERROR_HANDSHAKE))
         vi.advanceTimersByTime(60_000)
       })
     }
     const before = mockSocket.connect.mock.calls.length
     act(() => {
-      simulateSocketEvent('connect_error', new Error('SERVER_ERROR'))
+      simulateSocketEvent('connect_error', new Error(SERVER_ERROR_HANDSHAKE))
       window.dispatchEvent(new Event('online'))
     })
     expect(mockSocket.connect).toHaveBeenCalledTimes(before + 1)
@@ -530,7 +540,7 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
     expect(result.current.isUnauthorized).toBe(true)
     act(() => {
       simulateSocketEvent('connect')
-      simulateSocketEvent('connected', { sessionId: 's', activeUsers: [] })
+      simulateSocketEvent(CONNECTED_EVENT, { sessionId: 's', activeUsers: [] })
     })
     expect(result.current.isUnauthorized).toBe(false)
   })
@@ -541,19 +551,19 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
     )
     for (let i = 0; i < 5; i++) {
       act(() => {
-        simulateSocketEvent('connect_error', new Error('SERVER_ERROR'))
+        simulateSocketEvent('connect_error', new Error(SERVER_ERROR_HANDSHAKE))
         vi.advanceTimersByTime(60_000)
       })
     }
     act(() => {
       simulateSocketEvent('connect')
-      simulateSocketEvent('connected', { sessionId: 's', activeUsers: [] })
+      simulateSocketEvent(CONNECTED_EVENT, { sessionId: 's', activeUsers: [] })
     })
     expect(result.current.connectionState).toBe('connected')
 
     for (let i = 0; i < 6; i++) {
       act(() => {
-        simulateSocketEvent('connect_error', new Error('SERVER_ERROR'))
+        simulateSocketEvent('connect_error', new Error(SERVER_ERROR_HANDSHAKE))
         vi.advanceTimersByTime(60_000)
       })
     }
@@ -567,7 +577,7 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
     )
 
     act(() => {
-      simulateSocketEvent('connect_error', new Error('UNAUTHORIZED'))
+      simulateSocketEvent('connect_error', new Error(UNAUTHORIZED_HANDSHAKE))
       vi.advanceTimersByTime(60_000)
     })
 
@@ -581,7 +591,7 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
     renderHook(() => useCollaboration('wb-test', 'user-test', onSessionExpired))
 
     act(() => {
-      simulateSocketEvent('server_error')
+      simulateSocketEvent(SERVER_ERROR_EVENT)
       simulateSocketEvent('disconnect', 'io server disconnect')
     })
     act(() => {
@@ -590,7 +600,7 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
     expect(mockSocket.connect).toHaveBeenCalledTimes(1)
 
     act(() => {
-      simulateSocketEvent('connect_error', new Error('UNAUTHORIZED'))
+      simulateSocketEvent('connect_error', new Error(UNAUTHORIZED_HANDSHAKE))
       vi.advanceTimersByTime(60_000)
     })
     expect(onSessionExpired).toHaveBeenCalledTimes(1)
@@ -631,7 +641,7 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
       useCollaboration('wb-test', 'user-test', vi.fn()),
     )
     act(() => {
-      simulateSocketEvent('connect_error', new Error('SERVER_ERROR'))
+      simulateSocketEvent('connect_error', new Error(SERVER_ERROR_HANDSHAKE))
       vi.advanceTimersByTime(2000)
     })
     expect(mockSocket.connect).toHaveBeenCalledTimes(1)
@@ -660,7 +670,7 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
   it('a transport close does not cancel an armed retry', () => {
     renderHook(() => useCollaboration('wb-test', 'user-test', vi.fn()))
     act(() => {
-      simulateSocketEvent('connect_error', new Error('SERVER_ERROR'))
+      simulateSocketEvent('connect_error', new Error(SERVER_ERROR_HANDSHAKE))
       simulateSocketEvent('disconnect', 'transport close')
       vi.advanceTimersByTime(2000)
     })
@@ -691,7 +701,7 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
     expect(mockSocket.emit).not.toHaveBeenCalled()
 
     act(() => {
-      simulateSocketEvent('connected', { sessionId: 's', activeUsers: [] })
+      simulateSocketEvent(CONNECTED_EVENT, { sessionId: 's', activeUsers: [] })
     })
     expect(mockSocket.emit).toHaveBeenCalledWith('shape:update', {
       shapeId: 's1',
@@ -721,7 +731,32 @@ describe('connect_error: SERVER_ERROR retries, UNAUTHORIZED shows the modal', ()
     )
 
     act(() => {
-      simulateSocketEvent('connected', { sessionId: 's', activeUsers: [] })
+      simulateSocketEvent(CONNECTED_EVENT, { sessionId: 's', activeUsers: [] })
+    })
+    expect(mockSocket.emit).toHaveBeenCalledTimes(100)
+    Object.assign(mockSocket, { active: undefined })
+    mockSocket.connected = true
+  })
+
+  it('tells the user when a write without an ack is refused at the cap (N-4)', () => {
+    const { result } = renderHook(() =>
+      useCollaboration('wb-test', 'user-test', vi.fn()),
+    )
+    mockSocket.connected = false
+    Object.assign(mockSocket, { active: true })
+    act(() => {
+      for (let i = 0; i < 100; i++) result.current.emit('table:move', { i })
+    })
+    expect(toast.error).not.toHaveBeenCalled()
+    act(() => {
+      result.current.emit('table:move', { i: 100 })
+    })
+    expect(toast.error).toHaveBeenCalledWith(
+      expect.stringContaining('Too many changes'),
+      expect.anything(),
+    )
+    act(() => {
+      simulateSocketEvent(CONNECTED_EVENT, { sessionId: 's', activeUsers: [] })
     })
     expect(mockSocket.emit).toHaveBeenCalledTimes(100)
     Object.assign(mockSocket, { active: undefined })

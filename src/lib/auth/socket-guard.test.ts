@@ -1,10 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import {
-  boardNamespaceRegex,
-  configuredOrigins,
-  isOriginAllowed,
-} from './socket-guard'
+import { boardNamespaceRegex } from './socket-guard'
+import { configuredOrigins, isOriginAllowed } from '@/lib/net/origins'
 
 const prod = (extra: Record<string, string> = {}) =>
   ({ NODE_ENV: 'production', ...extra }) as NodeJS.ProcessEnv

@@ -1,31 +1,73 @@
 // src/lib/auth/cookies.ts
 // Cookie utilities for session management
 //
-// The `Secure` flag is set when the app is reached over HTTPS (see
-// `isSecureDeployment`) and left off for plain-HTTP LAN and localhost use,
-// where a Secure cookie would never be sent back.
+// `Secure` is decided PER REQUEST (see `isSecureRequest`): a cookie set over
+// https is Secure and named `__Host-session_token`; one set over plain HTTP
+// (LAN, localhost) keeps the name `session_token` and no Secure flag, because
+// a Secure cookie would never be sent back. Readers accept both names.
 
-import { configuredOrigins } from './socket-guard'
 import { validateSessionToken } from './session'
 import type { AuthSession, AuthUser } from './session'
-import { parseTrustedHops } from '@/lib/rate-limit'
+import { configuredOrigins, originScheme } from '@/lib/net/origins'
+import { trustedForwardedEntry } from '@/lib/net/proxy'
 
-const COOKIE_NAME = 'session_token'
+/** Cookie name over plain HTTP. */
+const PLAIN_COOKIE = 'session_token'
+/**
+ * Cookie name over https. The `__Host-` prefix makes a browser accept it only
+ * when it is Secure, has Path=/ and no Domain, so a network attacker or a
+ * sibling subdomain cannot plant or shadow it.
+ */
+const HOST_COOKIE = '__Host-session_token'
+
+function readCookie(cookieHeader: string, name: string): string | null {
+  const match = cookieHeader
+    .split(';')
+    .map((c) => c.trim())
+    .find((c) => c.startsWith(`${name}=`))
+  const value = match?.slice(name.length + 1)
+  return value ? value : null
+}
 
 /**
- * Parse the session token from a Cookie header string.
+ * The session token in a Cookie header and the name it came in. The `__Host-`
+ * cookie wins when both are present: it cannot have been planted over http.
+ */
+function readSessionCookie(
+  cookieHeader: string | null,
+): { token: string; name: string } | null {
+  if (!cookieHeader) return null
+  for (const name of [HOST_COOKIE, PLAIN_COOKIE]) {
+    const token = readCookie(cookieHeader, name)
+    if (token) return { token, name }
+  }
+  return null
+}
+
+/**
+ * Parse the session token from a Cookie header string (either cookie name).
+ * Every reader of the session cookie goes through this function.
  *
  * @param cookieHeader - Value of the Cookie request header (or null)
  * @returns Raw session token string, or null if not present
  */
 export function parseSessionCookie(cookieHeader: string | null): string | null {
-  if (!cookieHeader) return null
-  const match = cookieHeader
-    .split(';')
-    .map((c) => c.trim())
-    .find((c) => c.startsWith(`${COOKIE_NAME}=`))
-  if (!match) return null
-  return match.slice(COOKIE_NAME.length + 1)
+  return readSessionCookie(cookieHeader)?.token ?? null
+}
+
+/**
+ * Every distinct session token in a Cookie header, __Host- first. Logout ends
+ * all of them: a stale plain cookie left beside the __Host- one still names a
+ * live session, and the response clears both cookies.
+ */
+export function parseSessionCookies(
+  cookieHeader: string | null,
+): Array<string> {
+  if (!cookieHeader) return []
+  const tokens = [HOST_COOKIE, PLAIN_COOKIE]
+    .map((name) => readCookie(cookieHeader, name))
+    .filter((token): token is string => token !== null)
+  return [...new Set(tokens)]
 }
 
 /**
@@ -37,66 +79,135 @@ export function parseSessionCookie(cookieHeader: string | null): string | null {
 export async function getSessionFromCookie(
   request: Request,
 ): Promise<{ user: AuthUser; session: AuthSession } | null> {
-  const cookieHeader = request.headers.get('cookie')
-  const token = parseSessionCookie(cookieHeader)
+  const token = parseSessionCookie(request.headers.get('cookie'))
   if (!token) return null
   return validateSessionToken(token)
 }
 
 /**
- * True when the browser reached the app over HTTPS: every configured public
- * origin (APP_BASE_URL, CLIENT_URL) is https, or the request itself was https.
- * `x-forwarded-proto` counts only when TRUST_PROXY names a trusted hop, and
- * then only its last entry, the one the nearest trusted proxy wrote.
+ * The scheme the browser used, from request evidence only: the `Origin` header
+ * (a browser sends it on every POST and page script cannot forge it; a missing
+ * value or `null` is unknown), then the `x-forwarded-proto` entry the outermost
+ * trusted proxy wrote, only when TRUST_PROXY names a trusted hop. Null when the
+ * request says nothing. `request.url` is not consulted: the adapter builds it
+ * from any `x-forwarded-proto` and the app never terminates TLS itself.
  */
-export function isSecureDeployment(
-  request?: Request,
-  env: NodeJS.ProcessEnv = process.env,
-): boolean {
-  const origins = [...configuredOrigins(env)]
-  if (origins.length > 0 && origins.every((o) => o.startsWith('https://'))) {
-    return true
-  }
-  if (!request) return false
-  try {
-    if (new URL(request.url).protocol === 'https:') return true
-  } catch {
-    // an unparseable request URL carries no protocol
-  }
-  if (parseTrustedHops(env.TRUST_PROXY) === 0) return false
-  const protos = (request.headers.get('x-forwarded-proto') ?? '')
-    .split(',')
-    .map((p) => p.trim().toLowerCase())
-    .filter(Boolean)
-  return protos[protos.length - 1] === 'https'
+function requestScheme(
+  request: Request,
+  env: NodeJS.ProcessEnv,
+): 'https' | 'http' | null {
+  const scheme = originScheme(request.headers.get('origin'))
+  if (scheme) return scheme
+  const proto = trustedForwardedEntry(
+    request.headers.get('x-forwarded-proto'),
+    env.TRUST_PROXY,
+  )?.toLowerCase()
+  return proto === 'https' || proto === 'http' ? proto : null
 }
 
-const secureAttribute = (request?: Request): string =>
-  isSecureDeployment(request) ? '; Secure' : ''
+/**
+ * True when the cookie for this response must be Secure: the request's own
+ * evidence (`requestScheme`), else the configured origins (APP_BASE_URL,
+ * CLIENT_URL), all of them https. Decided per request, so one deployment
+ * serves an https user and a plain-http LAN user each correctly.
+ */
+function isSecureRequest(
+  request: Request,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const scheme = requestScheme(request, env)
+  if (scheme) return scheme === 'https'
+  const origins = [...configuredOrigins(env)]
+  return origins.length > 0 && origins.every((o) => o.startsWith('https://'))
+}
+function formatCookie(
+  name: string,
+  value: string,
+  maxAge: number,
+  secure: boolean,
+): string {
+  return `${name}=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secure ? '; Secure' : ''}`
+}
 
 /**
- * Build a Set-Cookie header value for the session token.
- * HttpOnly and SameSite=Lax are always set; Secure follows `isSecureDeployment`.
+ * Build a Set-Cookie header value for the session token. HttpOnly and
+ * SameSite=Lax are always set; over https the cookie is `__Host-session_token`
+ * with Secure, otherwise `session_token` without it.
  *
  * @param token - Raw session token
  * @param rememberMe - true = 30-day Max-Age; false = 24-hour Max-Age
- * @param request - The request being answered, for the https check
+ * @param request - The request being answered, for the https decision
  * @returns Set-Cookie header value string
  */
 export function buildSetCookieHeader(
   token: string,
   rememberMe: boolean,
-  request?: Request,
+  request: Request,
 ): string {
   const maxAge = rememberMe ? 30 * 24 * 60 * 60 : 24 * 60 * 60
-  return `${COOKIE_NAME}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secureAttribute(request)}`
+  const secure = isSecureRequest(request)
+  return formatCookie(
+    secure ? HOST_COOKIE : PLAIN_COOKIE,
+    token,
+    maxAge,
+    secure,
+  )
 }
 
 /**
- * Build a Set-Cookie header value that clears the session cookie.
- *
- * @returns Set-Cookie header value string with Max-Age=0
+ * Build the Set-Cookie header values that clear the session cookie under both
+ * names. A browser drops the `__Host-` clear when the request was plain http,
+ * and it never sends that cookie over http in the first place.
  */
-export function buildClearCookieHeader(request?: Request): string {
-  return `${COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureAttribute(request)}`
+export function buildClearCookieHeaders(request: Request): Array<string> {
+  const secure = isSecureRequest(request)
+  return [
+    formatCookie(HOST_COOKIE, '', 0, true),
+    formatCookie(PLAIN_COOKIE, '', 0, secure),
+  ]
+}
+
+/**
+ * Set-Cookie header values that move a session cookie issued before the
+ * `__Host-` name existed onto it, or null when there is nothing to move. Runs
+ * for an authenticated request over https that arrived with the plain cookie:
+ * the same token (so nobody is logged out) is re-issued as `__Host-` with
+ * Secure and the remaining lifetime, and the plain cookie is cleared.
+ */
+export function legacyCookieUpgrade(
+  request: Request,
+  session: { expiresAt: Date },
+  env: NodeJS.ProcessEnv = process.env,
+): Array<string> | null {
+  const cookieHeader = request.headers.get('cookie')
+  const current = readSessionCookie(cookieHeader)
+  if (!cookieHeader || !current) return null
+  if (!readCookie(cookieHeader, PLAIN_COOKIE)) return null
+  // Only a request that PROVES https moves the cookie: the configured origins
+  // would put a Secure cookie on a plain-http LAN visit, which the browser drops.
+  if (requestScheme(request, env) !== 'https') return null
+  const clearPlain = formatCookie(PLAIN_COOKIE, '', 0, true)
+  if (current.name === HOST_COOKIE) return [clearPlain]
+  const remaining = Math.floor(
+    (session.expiresAt.getTime() - Date.now()) / 1000,
+  )
+  return [
+    formatCookie(HOST_COOKIE, current.token, Math.max(1, remaining), true),
+    clearPlain,
+  ]
+}
+
+/**
+ * Call after a session validated: move a legacy plain cookie onto `__Host-`
+ * (see `legacyCookieUpgrade`) through the response of the running server
+ * function.
+ */
+export async function upgradeLegacySessionCookie(
+  request: Request,
+  session: { expiresAt: Date },
+): Promise<void> {
+  const headers = legacyCookieUpgrade(request, session)
+  if (!headers) return
+  const { setResponseHeader } = await import('@tanstack/react-start/server')
+  setResponseHeader('Set-Cookie', headers)
 }

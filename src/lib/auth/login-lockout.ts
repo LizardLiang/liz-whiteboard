@@ -1,4 +1,4 @@
-// src/lib/auth/rate-limit.ts
+// src/lib/auth/login-lockout.ts
 // Account lockout and rate limiting for login attempts
 //
 // Lockout fields (failedLoginAttempts, lockedUntil) live on the User model.

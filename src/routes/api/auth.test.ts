@@ -33,14 +33,14 @@ import { LOGOUT_FAILED, endSessionFromCookie } from '@/lib/auth/logout'
 import { hashPassword, verifyPassword } from '@/lib/auth/password'
 import { createUserSession, validateSessionToken } from '@/lib/auth/session'
 import {
-  buildClearCookieHeader,
+  buildClearCookieHeaders,
   buildSetCookieHeader,
 } from '@/lib/auth/cookies'
 import {
   checkLockout,
   clearLockout,
   recordFailedLogin,
-} from '@/lib/auth/rate-limit'
+} from '@/lib/auth/login-lockout'
 import { makeProject, makeUser, resetDb } from '@/test/db-helpers'
 
 const GENERIC_AUTH_ERROR = 'Invalid email or password'
@@ -100,7 +100,10 @@ async function registerUserHandler(data: {
   })
 
   const { token } = await createUserSession(user.id, false)
-  ;(setResponseHeader as any)('Set-Cookie', buildSetCookieHeader(token, false))
+  ;(setResponseHeader as any)(
+    'Set-Cookie',
+    buildSetCookieHeader(token, false, (getRequest as any)()),
+  )
 
   return { success: true, redirect: '/', newUser: true }
 }
@@ -150,7 +153,7 @@ async function loginUserHandler(data: {
   const { token } = await createUserSession(user.id, data.rememberMe)
   ;(setResponseHeader as any)(
     'Set-Cookie',
-    buildSetCookieHeader(token, data.rememberMe),
+    buildSetCookieHeader(token, data.rememberMe, (getRequest as any)()),
   )
 
   return { success: true, redirect: '/' }
@@ -158,7 +161,10 @@ async function loginUserHandler(data: {
 
 async function logoutUserHandler() {
   await endSessionFromCookie((getRequest as any)().headers.get('cookie'))
-  ;(setResponseHeader as any)('Set-Cookie', buildClearCookieHeader())
+  ;(setResponseHeader as any)(
+    'Set-Cookie',
+    buildClearCookieHeaders((getRequest as any)()),
+  )
   return { success: true, redirect: '/login' }
 }
 // ─────────────────────────────────────────────────────────────────────────────
@@ -447,11 +453,29 @@ describe('logoutUser', () => {
 
     // Session row is gone.
     expect(countSessionsForUser(user.id)).toBe(0)
-    expect(setResponseHeader).toHaveBeenCalledWith(
-      'Set-Cookie',
-      expect.stringContaining('Max-Age=0'),
-    )
+    expect(setResponseHeader).toHaveBeenCalledWith('Set-Cookie', [
+      expect.stringMatching(/^__Host-session_token=;.*Max-Age=0/),
+      expect.stringMatching(/^session_token=;.*Max-Age=0/),
+    ])
     expect(result.redirect).toBe('/login')
+  })
+
+  it('ends both sessions when a stale plain cookie sits beside the __Host- one', async () => {
+    const user = makeUser({ email: 'alice@example.com' })
+    const current = await createUserSession(user.id, false)
+    const stale = await createUserSession(user.id, false)
+    ;(getRequest as any).mockReturnValue(
+      new Request('http://localhost/', {
+        headers: {
+          cookie: `__Host-session_token=${current.token}; session_token=${stale.token}`,
+        },
+      }),
+    )
+
+    await logoutUserHandler()
+
+    expect(await validateSessionToken(current.token)).toBeNull()
+    expect(await validateSessionToken(stale.token)).toBeNull()
   })
 
   // TC-P3-24: after logout the former token can no longer be validated
@@ -481,10 +505,10 @@ describe('logoutUser', () => {
     const result = await logoutUserHandler()
 
     expect(countSessionsForUser(user.id)).toBe(1)
-    expect(setResponseHeader).toHaveBeenCalledWith(
-      'Set-Cookie',
-      expect.stringContaining('Max-Age=0'),
-    )
+    expect(setResponseHeader).toHaveBeenCalledWith('Set-Cookie', [
+      expect.stringMatching(/^__Host-session_token=;.*Max-Age=0/),
+      expect.stringMatching(/^session_token=;.*Max-Age=0/),
+    ])
     expect(result.redirect).toBe('/login')
   })
 

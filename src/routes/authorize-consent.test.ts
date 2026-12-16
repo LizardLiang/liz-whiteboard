@@ -254,7 +254,11 @@ describe('session fixtures still match authorize.test.ts shape', () => {
   it('createUserSession + buildSetCookieHeader produce a parseable cookie', async () => {
     const { id: userId } = makeUser()
     const { token } = await createUserSession(userId, false)
-    const cookie = buildSetCookieHeader(token, false)
+    const cookie = buildSetCookieHeader(
+      token,
+      false,
+      new Request('http://localhost/'),
+    )
     expect(cookie).toContain('session_token=')
   })
 })

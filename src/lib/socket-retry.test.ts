@@ -7,6 +7,12 @@ import {
   serverErrorDelayMs,
   wireServerErrorRetry,
 } from './socket-retry'
+import {
+  CONNECTED_EVENT,
+  SERVER_ERROR_EVENT,
+  SERVER_ERROR_HANDSHAKE,
+  UNAUTHORIZED_HANDSHAKE,
+} from '@/lib/socket-protocol'
 
 describe('serverErrorDelayMs', () => {
   it('grows with the attempt, is capped, and is jittered into [50%, 100%)', () => {
@@ -202,7 +208,7 @@ describe('wireServerErrorRetry (the glue both socket hooks share)', () => {
       { onLongOutage: vi.fn(), onServerFault, onAdmitted },
       () => 0,
     )
-    fire('connect_error', new Error('SERVER_ERROR'))
+    fire('connect_error', new Error(SERVER_ERROR_HANDSHAKE))
     expect(onServerFault).toHaveBeenCalledTimes(1)
     expect(wiring.cutByServerError()).toBe(true)
     vi.advanceTimersByTime(1000)
@@ -210,7 +216,7 @@ describe('wireServerErrorRetry (the glue both socket hooks share)', () => {
 
     fire('connect')
     expect(wiring.cutByServerError()).toBe(false)
-    fire('connected', {})
+    fire(CONNECTED_EVENT, {})
     expect(onAdmitted).toHaveBeenCalledTimes(1)
   })
 
@@ -218,7 +224,7 @@ describe('wireServerErrorRetry (the glue both socket hooks share)', () => {
     const { socket, fire } = fakeSocket()
     const onRefused = vi.fn()
     wireServerErrorRetry(socket, { onLongOutage: vi.fn(), onRefused }, () => 0)
-    fire('server_error')
+    fire(SERVER_ERROR_EVENT)
     fire('disconnect', 'io server disconnect')
     vi.advanceTimersByTime(2000)
     expect(socket.connect).toHaveBeenCalledTimes(1)
@@ -238,13 +244,13 @@ describe('wireServerErrorRetry (the glue both socket hooks share)', () => {
       { onLongOutage: vi.fn(), onUnauthorized },
       () => 0,
     )
-    fire('connect_error', new Error('SERVER_ERROR'))
+    fire('connect_error', new Error(SERVER_ERROR_HANDSHAKE))
     fire('disconnect', 'transport close')
     vi.advanceTimersByTime(1000)
     expect(socket.connect).toHaveBeenCalledTimes(1)
 
-    fire('connect_error', new Error('SERVER_ERROR'))
-    fire('connect_error', new Error('UNAUTHORIZED'))
+    fire('connect_error', new Error(SERVER_ERROR_HANDSHAKE))
+    fire('connect_error', new Error(UNAUTHORIZED_HANDSHAKE))
     expect(onUnauthorized).toHaveBeenCalledTimes(1)
     vi.advanceTimersByTime(60_000)
     expect(socket.connect).toHaveBeenCalledTimes(1)

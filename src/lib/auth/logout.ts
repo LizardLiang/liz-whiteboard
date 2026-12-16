@@ -6,7 +6,7 @@ import {
   deleteAuthSessionStrict,
   findAuthSessionByTokenHash,
 } from '@/data/session'
-import { parseSessionCookie } from '@/lib/auth/cookies'
+import { parseSessionCookies } from '@/lib/auth/cookies'
 import { hashToken } from '@/lib/auth/session'
 import { disconnectSession } from '@/lib/auth/socket-guard'
 
@@ -28,21 +28,23 @@ export async function endSessionByToken(token: string): Promise<string | null> {
 export const LOGOUT_FAILED = 'LOGOUT_FAILED'
 
 /**
- * End the session named by a request's cookie header. Resolves when the caller
- * may clear the cookie (the session is gone, or there never was one). Throws
- * `LOGOUT_FAILED` when the session row survives: the token still works, so the
- * caller must keep the cookie and answer an error instead of "logged out".
+ * End the sessions named by a request's cookie header (the `__Host-` cookie and
+ * a plain one left from before it existed, when both are present). Resolves
+ * when the caller may clear the cookie (the sessions are gone, or there never
+ * was one). Throws `LOGOUT_FAILED` when a session row survives: the token still
+ * works, so the caller must keep the cookie and answer an error instead of
+ * "logged out".
  */
 export async function endSessionFromCookie(
   cookieHeader: string | null,
 ): Promise<void> {
-  const token = parseSessionCookie(cookieHeader)
-  if (!token) return
-  try {
-    const userId = await endSessionByToken(token)
-    if (userId) console.log(`[auth] User logged out: ${userId}`)
-  } catch (error) {
-    console.error('[auth] Logout failed, session not deleted:', error)
-    throw new Error(LOGOUT_FAILED)
+  for (const token of parseSessionCookies(cookieHeader)) {
+    try {
+      const userId = await endSessionByToken(token)
+      if (userId) console.log(`[auth] User logged out: ${userId}`)
+    } catch (error) {
+      console.error('[auth] Logout failed, session not deleted:', error)
+      throw new Error(LOGOUT_FAILED)
+    }
   }
 }
