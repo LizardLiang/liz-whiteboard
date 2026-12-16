@@ -7,11 +7,31 @@
 // absolute URL whose origin was checked (`sanitizeRedirectHref`), never the raw
 // input and never a relative string the browser would parse a second time.
 
+import { z } from 'zod'
+
+/**
+ * The `redirect` search param of /login and /register. The router JSON-parses
+ * search values, so `?redirect=123` arrives as a number: anything that is not
+ * a string becomes `/` instead of failing the page.
+ */
+export const redirectSearchSchema = z.object({
+  redirect: z.string().optional().default('/').catch('/'),
+})
+
 /** A stand-in origin for resolving a path where there is no `location`. */
 const PLACEHOLDER_ORIGIN = 'http://redirect-check.invalid'
 
 /** How many times a path is percent-decoded before it is refused as too deep. */
 const MAX_DECODE_ROUNDS = 4
+
+/** True when `value` has a character the URL parser strips or rewrites: control, space, tab, LF, CR, `\`. */
+function isUnsafe(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x20 || code === 0x5c || code === 0x7f) return true
+  }
+  return false
+}
 
 /**
  * True when `path` holds an unsafe character raw, or in the path part (before
@@ -20,14 +40,6 @@ const MAX_DECODE_ROUNDS = 4
  * round trip), and only the path decides the host.
  */
 function hasUnsafeCharacter(path: string): boolean {
-  // A character the URL parser strips or rewrites: control, space, tab, LF, CR, `\`.
-  const isUnsafe = (value: string): boolean => {
-    for (let i = 0; i < value.length; i++) {
-      const code = value.charCodeAt(i)
-      if (code <= 0x20 || code === 0x5c || code === 0x7f) return true
-    }
-    return false
-  }
   if (isUnsafe(path)) return true
   let current = path.split(/[?#]/, 1)[0]
   for (let round = 0; round < MAX_DECODE_ROUNDS; round++) {

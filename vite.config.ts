@@ -100,7 +100,7 @@ function tanstackStartClientVirtualModules(): Plugin {
 // `dotenv -e .env.local`, so read that one file here (not `loadEnv`, which also
 // reads .env and .env.[mode]).
 const SOCKET_IO_DEV_PORT = socketIoDevPort(
-  readDevEnv('.env.local', process.env),
+  readDevEnv('.env.local', process.env, { tag: 'vite' }),
 )
 
 const ATTACHMENT_CSP = "sandbox; default-src 'none'"

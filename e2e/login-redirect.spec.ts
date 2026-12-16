@@ -76,11 +76,8 @@ test.describe('Login redirect (GH #115)', () => {
     await expect(page.getByRole('textbox', { name: 'Email' })).not.toBeVisible()
   })
 
-  // The URL parser drops tab, LF and CR before it resolves, so a prefix check
-  // on "/%09/evil.example" (decoded to "/<TAB>/evil.example" by the router) let
-  // the browser resolve "//evil.example". It also drops "." and ".." segments,
-  // so "/.//evil.example" resolves to "//evil.example". Any host that is not
-  // local is aborted, so a regression fails the test and reaches nothing.
+  // Any host that is not local is aborted, so a regression fails the test and
+  // reaches nothing.
   async function signInExpectingNoEgress(page: Page, redirectQuery: string) {
     const foreign: Array<string> = []
     await page.context().route(
@@ -96,6 +93,9 @@ test.describe('Login redirect (GH #115)', () => {
     return foreign
   }
 
+  // The URL parser drops tab, LF and CR before it resolves, so a prefix check
+  // on "/%09/evil.example" (decoded to "/<TAB>/evil.example" by the router) let
+  // the browser resolve "//evil.example".
   for (const encoded of ['%09', '%0A', '%0D']) {
     test(`redirect=/${encoded}/evil.example stays on this site`, async ({
       page,
@@ -111,6 +111,8 @@ test.describe('Login redirect (GH #115)', () => {
     })
   }
 
+  // The parser also drops "." and ".." segments, so "/.//evil.example"
+  // resolves to "//evil.example".
   const dotSegmentPaths = [
     '/.//evil.example/pwned',
     '/..//evil.example/pwned',

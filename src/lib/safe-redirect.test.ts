@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   isSafeRedirect,
+  redirectSearchSchema,
   sanitizeRedirect,
   sanitizeRedirectHref,
 } from './safe-redirect'
@@ -140,4 +141,21 @@ describe('sanitizeRedirect', () => {
   it('supports a custom fallback', () => {
     expect(sanitizeRedirect('//evil.com', '/dashboard')).toBe('/dashboard')
   })
+})
+
+describe('redirectSearchSchema', () => {
+  it('keeps a string and defaults a missing value to /', () => {
+    expect(redirectSearchSchema.parse({ redirect: '/a?b=1' }).redirect).toBe(
+      '/a?b=1',
+    )
+    expect(redirectSearchSchema.parse({}).redirect).toBe('/')
+  })
+
+  // The router JSON-parses search values, so these arrive as non-strings.
+  it.each([123, true, null, {}, [], 1.5, ['/x']])(
+    'turns the non-string %j into / instead of failing the page',
+    (value) => {
+      expect(redirectSearchSchema.parse({ redirect: value }).redirect).toBe('/')
+    },
+  )
 })

@@ -230,9 +230,10 @@ const INSECURE_RISK =
 
 /**
  * Production refuses plain http on a DNS name unless the operator opted in.
- * Returns the entries the operator accepted.
+ * Returns the entries the operator accepted, so the name says "accepted" and
+ * the refusal is the throw.
  */
-function assertNoInsecureHostnames(env: NodeJS.ProcessEnv): Array<string> {
+function acceptedInsecureEntries(env: NodeJS.ProcessEnv): Array<string> {
   const entries = insecureHostnameEntries(env)
   if (entries.length === 0 || insecureHostnamesAllowed(env)) return entries
   throw new Error(
@@ -259,14 +260,17 @@ export function assertDeploymentOrigins(
 ): Array<string> {
   assertConsistentOrigins(env)
   if (!isProduction(env)) return []
-  const accepted = assertNoInsecureHostnames(env)
+  const accepted = acceptedInsecureEntries(env)
   if (configuredOrigins(env).size > 0) return accepted
   const unusable = (['APP_BASE_URL', 'CLIENT_URL'] as const)
     .filter((name) => (env[name] ?? '').trim() !== '')
-    .map(
-      (name) =>
-        `${name} is set to "${(env[name] ?? '').replace(/[^/\s,]*@/g, '@')}", which has no origin in it`,
-    )
+    .map((name) => {
+      // A value with "@" may hold a password (user:secret@host) in any shape,
+      // so it is never echoed, not even in part.
+      const value = env[name] ?? ''
+      const shown = value.includes('@') ? '(hidden: contains "@")' : value
+      return `${name} is set to "${shown}", which has no origin in it`
+    })
   const why =
     unusable.length > 0
       ? `${unusable.join('; ')}: write each address with its scheme, for example https://board.example.com.`

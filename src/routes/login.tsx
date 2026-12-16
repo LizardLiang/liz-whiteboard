@@ -3,7 +3,6 @@
 
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
-import { z } from 'zod'
 import { getSessionCookieConflict, loginUser } from './api/auth'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -14,14 +13,10 @@ import {
   GENERIC_AUTH_FAILURE_MESSAGE,
   SESSION_COOKIE_CONFLICT_MESSAGE,
 } from '@/lib/auth/errors'
-import { sanitizeRedirectHref } from '@/lib/safe-redirect'
-
-const searchSchema = z.object({
-  redirect: z.string().optional().default('/'),
-})
+import { redirectSearchSchema, sanitizeRedirectHref } from '@/lib/safe-redirect'
 
 export const Route = createFileRoute('/login')({
-  validateSearch: searchSchema,
+  validateSearch: redirectSearchSchema,
   loader: () => getSessionCookieConflict(),
   component: LoginPage,
 })
@@ -127,7 +122,12 @@ function LoginPage() {
           <p className="text-muted-foreground mt-1">Sign in to your account</p>
         </div>
 
-        <form onSubmit={handleSubmit} aria-busy={isSubmitting} noValidate>
+        <form
+          method="post"
+          onSubmit={handleSubmit}
+          aria-busy={isSubmitting}
+          noValidate
+        >
           {/* Error message */}
           {notice && (
             <div

@@ -119,12 +119,10 @@ export function InvitePage() {
             {redeemMutation.isPending ? 'Accepting...' : 'Accept invite'}
           </Button>
         ) : (
-          // S1 note: this redirect is always same-origin-relative by
-          // construction — the "/invite/" prefix is a literal, not derived
-          // from `token`, so the resulting string can never become
-          // protocol-relative ("//host/...") regardless of token content.
-          // No sanitizeRedirect() call needed here (unlike register.tsx/
-          // login.tsx, which forward a caller-supplied search param).
+          // The "/invite/" prefix is a literal, so this starts with a single
+          // "/" whatever `token` holds. A token with dot segments
+          // ("../..//host") could still resolve to "//host" in the browser;
+          // login's sanitizeRedirectHref catches that before it navigates.
           <div className="mt-6 flex flex-col gap-2">
             <Button asChild className="w-full">
               <Link to="/login" search={{ redirect: `/invite/${token}` }}>

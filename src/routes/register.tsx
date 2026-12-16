@@ -3,7 +3,6 @@
 
 import { Link, createFileRoute, useRouter } from '@tanstack/react-router'
 import { useRef, useState } from 'react'
-import { z } from 'zod'
 import { registerUser } from './api/auth'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -14,14 +13,10 @@ import {
   AUTH_ERROR_CODES,
   GENERIC_AUTH_FAILURE_MESSAGE,
 } from '@/lib/auth/errors'
-import { sanitizeRedirect } from '@/lib/safe-redirect'
-
-const searchSchema = z.object({
-  redirect: z.string().optional().default('/'),
-})
+import { redirectSearchSchema, sanitizeRedirect } from '@/lib/safe-redirect'
 
 export const Route = createFileRoute('/register')({
-  validateSearch: searchSchema,
+  validateSearch: redirectSearchSchema,
   component: RegisterPage,
 })
 
@@ -175,7 +170,12 @@ function RegisterPage() {
           <p className="text-muted-foreground mt-1">Create your account</p>
         </div>
 
-        <form onSubmit={handleSubmit} aria-busy={isSubmitting} noValidate>
+        <form
+          method="post"
+          onSubmit={handleSubmit}
+          aria-busy={isSubmitting}
+          noValidate
+        >
           {/* Form-level error */}
           {errors.form && (
             <div

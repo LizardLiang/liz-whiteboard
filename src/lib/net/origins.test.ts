@@ -372,8 +372,25 @@ describe('assertDeploymentOrigins: plain http on a DNS name', () => {
       assertDeploymentOrigins(
         prod({ APP_BASE_URL: 'admin:s3cret@board.example.com' }),
       ),
-    ).toThrow(/is set to "@board\.example\.com"/)
+    ).toThrow(/is set to "\(hidden: contains "@"\)"/)
   })
+
+  it.each(['alice:SEC/@host', 'alice:SEC,@x', 'alice:SEC @x', 'alice:Zq9@C@x'])(
+    'never prints a value with an @ in it: %s',
+    (value) => {
+      const secret = value.split('@')[0].replace('alice:', '')
+      let message = ''
+      try {
+        assertDeploymentOrigins(prod({ CLIENT_URL: value }))
+      } catch (error) {
+        message = (error as Error).message
+      }
+      expect(message).toContain('has no origin in it')
+      expect(message).not.toContain(secret)
+      expect(message).not.toContain('@x')
+      expect(message).not.toContain('@host')
+    },
+  )
 
   it('returns the entries an opted-in operator accepted', () => {
     expect(

@@ -14,26 +14,28 @@ type EnvValues = Record<string, string | undefined>
  * dotenv-cli), with `${VAR}` references expanded across the result, as
  * dotenv-cli expands them. A file that cannot be read (a directory made by a
  * Docker bind mount of a missing file, a permission error) is skipped with a
- * warning: it must not stop `vite build` or `vite dev`.
+ * warning: it must not stop `vite build` or `vite dev`. The warning starts
+ * with `[tag]` (the caller's name). A `${...}` inside a shell value is not
+ * expanded again, so a nested reference there is kept as written.
  */
 export function readDevEnv(
   file: string,
   shell: EnvValues,
   io: {
-    read?: (path: string) => string
+    tag?: string
     warn?: (message: string) => void
   } = {},
 ): EnvValues {
-  const read = io.read ?? ((path: string) => readFileSync(path, 'utf8'))
+  const tag = io.tag ?? 'dev-env'
   const warn = io.warn ?? ((message: string) => console.warn(message))
   let fromFile: Record<string, string> = {}
   try {
-    fromFile = parse(read(file))
+    fromFile = parse(readFileSync(file, 'utf8'))
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (code !== 'ENOENT') {
       warn(
-        `[vite] WARNING: ${file} could not be read (${code ?? String(error)}); the dev proxy uses the shell environment only.`,
+        `[${tag}] WARNING: ${file} could not be read (${code ?? String(error)}); the shell environment is used alone.`,
       )
     }
   }
