@@ -28,23 +28,25 @@ export async function endSessionByToken(token: string): Promise<string | null> {
 export const LOGOUT_FAILED = 'LOGOUT_FAILED'
 
 /**
- * End the sessions named by a request's cookie header (the `__Host-` cookie and
- * a plain one left from before it existed, when both are present). Resolves
- * when the caller may clear the cookie (the sessions are gone, or there never
- * was one). Throws `LOGOUT_FAILED` when a session row survives: the token still
- * works, so the caller must keep the cookie and answer an error instead of
- * "logged out".
+ * End the sessions named by a request's cookie header (every `__Host-` and
+ * plain cookie it carries). Every token is tried, so one failure does not leave
+ * the others alive. Resolves when the caller may clear the cookie (the sessions
+ * are gone, or there never was one). Throws `LOGOUT_FAILED`, after all were
+ * tried, when a session row survives: the token still works, so the caller must
+ * keep the cookie and answer an error instead of "logged out".
  */
 export async function endSessionFromCookie(
   cookieHeader: string | null,
 ): Promise<void> {
+  let failed = false
   for (const token of parseSessionCookies(cookieHeader)) {
     try {
       const userId = await endSessionByToken(token)
       if (userId) console.log(`[auth] User logged out: ${userId}`)
     } catch (error) {
       console.error('[auth] Logout failed, session not deleted:', error)
-      throw new Error(LOGOUT_FAILED)
+      failed = true
     }
   }
+  if (failed) throw new Error(LOGOUT_FAILED)
 }

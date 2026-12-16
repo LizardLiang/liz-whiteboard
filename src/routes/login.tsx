@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { readAutofilledValue, useAutofillSync } from '@/hooks/use-autofill-sync'
+import { authFailureMessage } from '@/lib/auth/errors'
 import { sanitizeRedirect } from '@/lib/safe-redirect'
 
 const searchSchema = z.object({
@@ -98,8 +99,8 @@ function LoginPage() {
       } else {
         setError(result.message)
       }
-    } catch {
-      setError('Something went wrong. Please try again.')
+    } catch (failure) {
+      setError(authFailureMessage(failure))
     } finally {
       setIsSubmitting(false)
     }

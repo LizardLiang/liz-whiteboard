@@ -12,7 +12,7 @@
 // admission, `requireRole` / `requireCanvasBoardRole` per event) — an
 // authenticated user is not thereby authorised for any particular board.
 
-import { parseSessionCookie } from '@/lib/auth/cookies'
+import { parseSessionCookie, requestSchemeOf } from '@/lib/auth/cookies'
 import { validateSessionToken } from '@/lib/auth/session'
 import { validateCollabToken } from '@/lib/oauth/collab-verify'
 import {
@@ -24,7 +24,11 @@ import {
 export interface HandshakeSocket {
   handshake: {
     auth: unknown
-    headers: { cookie?: string }
+    headers: {
+      cookie?: string
+      origin?: string
+      'x-forwarded-proto'?: string
+    }
   }
   data: Record<string, unknown>
 }
@@ -41,8 +45,9 @@ export interface HandshakeSocket {
  *    sub=User.id, exp=now+120s. On success: socket.data.userId=sub,
  *    socket.data.sessionExpiresAt=exp*1000.
  *
- * 2. Cookie path (browser app): reads the session_token cookie from the
- *    handshake headers and validates via validateSessionToken.
+ * 2. Cookie path (browser app): reads the session cookie from the handshake
+ *    headers (the name its scheme allows, see parseSessionCookie) and
+ *    validates via validateSessionToken.
  *
  * The two paths are mutually exclusive per connection; the JWT path is tried
  * first.
@@ -84,7 +89,13 @@ export async function authenticateSocketHandshake(
 
     // --- Cookie path (browser app) ---
     const cookieHeader = socket.handshake.headers.cookie ?? ''
-    const token = parseSessionCookie(cookieHeader)
+    const token = parseSessionCookie(
+      cookieHeader,
+      requestSchemeOf(
+        socket.handshake.headers.origin,
+        socket.handshake.headers['x-forwarded-proto'],
+      ),
+    )
     if (!token) {
       return next(new Error(UNAUTHORIZED_HANDSHAKE))
     }

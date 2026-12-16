@@ -3,7 +3,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { getSessionFromCookie, upgradeLegacySessionCookie } from './cookies'
+import { getSessionFromCookie, settleSessionCookies } from './cookies'
 import {
   isForbiddenError,
   isUnauthorizedError,
@@ -18,7 +18,7 @@ vi.mock('@tanstack/react-start/server', () => ({
 // Mock getSessionFromCookie used by the middleware
 vi.mock('./cookies', () => ({
   getSessionFromCookie: vi.fn(),
-  upgradeLegacySessionCookie: vi.fn(),
+  settleSessionCookies: vi.fn(),
 }))
 
 const mockUser = {
@@ -51,7 +51,8 @@ describe('requireAuth', () => {
 
     expect(result).toEqual({ error: 'UNAUTHORIZED', status: 401 })
     expect(innerHandler).not.toHaveBeenCalled()
-    expect(upgradeLegacySessionCookie).not.toHaveBeenCalled()
+    // The plain-cookie clear still goes out for a request that is refused.
+    expect(settleSessionCookies).toHaveBeenCalledWith(expect.any(Request))
   })
 
   // TC-P3-02: passes user and session to handler for valid session
@@ -62,9 +63,9 @@ describe('requireAuth', () => {
     })
 
     const capturedCtx: Array<any> = []
-    const innerHandler = vi.fn().mockImplementation(async (ctx: any) => {
+    const innerHandler = vi.fn().mockImplementation((ctx: any) => {
       capturedCtx.push(ctx)
-      return { success: true }
+      return Promise.resolve({ success: true })
     })
     const wrappedHandler = requireAuth(innerHandler)
 
@@ -76,11 +77,7 @@ describe('requireAuth', () => {
       session: expect.objectContaining({ id: 'session-id' }),
     })
     expect(result).toEqual({ success: true })
-    // S3: a valid session gets its legacy cookie moved onto __Host-.
-    expect(upgradeLegacySessionCookie).toHaveBeenCalledWith(
-      expect.any(Request),
-      mockSession,
-    )
+    expect(settleSessionCookies).toHaveBeenCalledWith(expect.any(Request))
   })
 })
 

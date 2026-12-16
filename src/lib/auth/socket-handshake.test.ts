@@ -22,6 +22,7 @@ vi.mock('@/lib/auth/session', () => ({ validateSessionToken: vi.fn() }))
 vi.mock('@/lib/oauth/collab-verify', () => ({ validateCollabToken: vi.fn() }))
 vi.mock('@/lib/auth/cookies', () => ({
   parseSessionCookie: (cookie: string) => (cookie ? 'tok' : null),
+  requestSchemeOf: () => null,
 }))
 
 describe('isSocketSessionExpired', () => {

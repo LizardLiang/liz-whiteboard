@@ -22,13 +22,12 @@ const GENERIC_AUTH_ERROR = 'Invalid email or password'
 export const registerUser = createServerFn({ method: 'POST' })
   .inputValidator((data: unknown) => registerInputSchema.parse(data))
   .handler(async ({ data }) => {
-    const { getRequest, setResponseHeader } = await import(
-      '@tanstack/react-start/server'
-    )
+    const { getRequest } = await import('@tanstack/react-start/server')
     const { transaction, db, genId, nowMs, mapUser } = await import('@/db')
     const { hashPassword } = await import('@/lib/auth/password')
     const { createUserSession } = await import('@/lib/auth/session')
-    const { buildSetCookieHeader } = await import('@/lib/auth/cookies')
+    const { appendSetCookies, buildSetCookieHeader, settleSessionCookies } =
+      await import('@/lib/auth/cookies')
     const { assertAllowedOrigin } = await import('@/lib/auth/origin-guard')
     const { findUserByEmail, findUserByUsername } = await import('@/data/user')
 
@@ -86,10 +85,8 @@ export const registerUser = createServerFn({ method: 'POST' })
     // Create session and set cookie
     const { token } = await createUserSession(user.id, false)
 
-    setResponseHeader(
-      'Set-Cookie',
-      buildSetCookieHeader(token, false, getRequest()),
-    )
+    await settleSessionCookies(getRequest())
+    await appendSetCookies([buildSetCookieHeader(token, false, getRequest())])
 
     console.log(`[auth] User registered: ${user.id}`)
 
@@ -110,11 +107,10 @@ export const registerUser = createServerFn({ method: 'POST' })
 export const loginUser = createServerFn({ method: 'POST' })
   .inputValidator((data: unknown) => loginInputSchema.parse(data))
   .handler(async ({ data }) => {
-    const { getRequest, setResponseHeader } = await import(
-      '@tanstack/react-start/server'
-    )
+    const { getRequest } = await import('@tanstack/react-start/server')
     const { createUserSession } = await import('@/lib/auth/session')
-    const { buildSetCookieHeader } = await import('@/lib/auth/cookies')
+    const { appendSetCookies, buildSetCookieHeader, settleSessionCookies } =
+      await import('@/lib/auth/cookies')
     const { assertAllowedOrigin } = await import('@/lib/auth/origin-guard')
     const { checkLockout, recordFailedLogin, clearLockout } = await import(
       '@/lib/auth/login-lockout'
@@ -122,6 +118,7 @@ export const loginUser = createServerFn({ method: 'POST' })
     const { findUserByEmail } = await import('@/data/user')
     const { verifyPassword } = await import('@/lib/auth/password')
 
+    // A foreign Origin is refused before anything is read or written.
     assertAllowedOrigin(getRequest())
 
     // Find user (return generic error if not found — anti-enumeration)
@@ -166,10 +163,10 @@ export const loginUser = createServerFn({ method: 'POST' })
     await clearLockout(user.id)
     const { token } = await createUserSession(user.id, data.rememberMe)
 
-    setResponseHeader(
-      'Set-Cookie',
+    await settleSessionCookies(getRequest())
+    await appendSetCookies([
       buildSetCookieHeader(token, data.rememberMe, getRequest()),
-    )
+    ])
 
     console.log(`[auth] User logged in: ${user.id}`)
 
@@ -183,18 +180,20 @@ export const loginUser = createServerFn({ method: 'POST' })
  */
 export const logoutUser = createServerFn({ method: 'POST' }).handler(
   async () => {
-    const { getRequest, setResponseHeader } = await import(
-      '@tanstack/react-start/server'
+    const { getRequest } = await import('@tanstack/react-start/server')
+    const { appendSetCookies, buildClearCookieHeaders } = await import(
+      '@/lib/auth/cookies'
     )
-    const { buildClearCookieHeaders } = await import('@/lib/auth/cookies')
     const { assertAllowedOrigin } = await import('@/lib/auth/origin-guard')
     const { endSessionFromCookie } = await import('@/lib/auth/logout')
 
+    // A foreign Origin is refused before anything is read or written.
     assertAllowedOrigin(getRequest())
+
     // Throws when the session row survives: no Set-Cookie then, the user is
     // still signed in and the Header says so.
     await endSessionFromCookie(getRequest().headers.get('cookie'))
-    setResponseHeader('Set-Cookie', buildClearCookieHeaders(getRequest()))
+    await appendSetCookies(buildClearCookieHeaders(getRequest()))
     return { success: true, redirect: '/login' }
   },
 )
@@ -208,21 +207,13 @@ export const logoutUser = createServerFn({ method: 'POST' }).handler(
 export const getCurrentUser = createServerFn({ method: 'GET' }).handler(
   async () => {
     const { getRequest } = await import('@tanstack/react-start/server')
-    const { parseSessionCookie, upgradeLegacySessionCookie } = await import(
+    const { getSessionFromCookie, settleSessionCookies } = await import(
       '@/lib/auth/cookies'
     )
-    const { validateSessionToken } = await import('@/lib/auth/session')
 
     const request = getRequest()
-    const cookieHeader = request.headers.get('cookie')
-    const token = parseSessionCookie(cookieHeader)
-
-    if (!token) return null
-
-    const authResult = await validateSessionToken(token)
-    if (!authResult) return null
-
-    await upgradeLegacySessionCookie(request, authResult.session)
-    return { user: authResult.user }
+    await settleSessionCookies(request)
+    const authResult = await getSessionFromCookie(request)
+    return authResult ? { user: authResult.user } : null
   },
 )

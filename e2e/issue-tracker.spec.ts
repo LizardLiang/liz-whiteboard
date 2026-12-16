@@ -19,6 +19,7 @@
 import { execFileSync } from 'node:child_process'
 import { expect, test } from '@playwright/test'
 import { E2E_VIEWER_USER, IDS } from './fixtures'
+import { signIn } from './helpers'
 import type { Browser, Locator, Page } from '@playwright/test'
 
 test.use({ viewport: { width: 1600, height: 1000 } })
@@ -121,17 +122,7 @@ async function loginAsViewer(browser: Browser): Promise<Page> {
     viewport: { width: 1600, height: 1000 },
   })
   const page = await context.newPage()
-  await page.goto('/login')
-  await page.waitForLoadState('networkidle')
-  const email = page.getByRole('textbox', { name: 'Email' })
-  const password = page.getByRole('textbox', { name: 'Password' })
-  await email.click()
-  await email.pressSequentially(E2E_VIEWER_USER.email)
-  await password.click()
-  await password.pressSequentially(E2E_VIEWER_USER.password)
-  const signIn = page.getByRole('button', { name: 'Sign in' })
-  await expect(signIn).toBeEnabled({ timeout: 10_000 })
-  await signIn.click()
+  await signIn(page, E2E_VIEWER_USER)
   await expect
     .poll(
       async () =>

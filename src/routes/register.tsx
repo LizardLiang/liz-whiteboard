@@ -10,7 +10,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { registerInputSchema } from '@/data/schema'
 import { readAutofilledValue, useAutofillSync } from '@/hooks/use-autofill-sync'
-import { AUTH_ERROR_CODES } from '@/lib/auth/errors'
+import { AUTH_ERROR_CODES, authFailureMessage } from '@/lib/auth/errors'
 import { sanitizeRedirect } from '@/lib/safe-redirect'
 
 const searchSchema = z.object({
@@ -136,8 +136,8 @@ function RegisterPage() {
         // Unrecognized response — do not show false success
         setErrors({ form: 'Something went wrong. Please try again.' })
       }
-    } catch {
-      setErrors({ form: 'Something went wrong. Please try again.' })
+    } catch (failure) {
+      setErrors({ form: authFailureMessage(failure) })
     } finally {
       setIsSubmitting(false)
     }

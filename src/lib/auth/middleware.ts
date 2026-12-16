@@ -38,15 +38,15 @@ export function requireAuth<TInput, TResult>(
     data: TInput
   }): Promise<TResult | AuthErrorResponse> => {
     const { getRequest } = await import('@tanstack/react-start/server')
-    const { getSessionFromCookie, upgradeLegacySessionCookie } = await import(
+    const { getSessionFromCookie, settleSessionCookies } = await import(
       './cookies'
     )
     const request = getRequest()
+    await settleSessionCookies(request)
     const authResult = await getSessionFromCookie(request)
     if (!authResult) {
       return { error: 'UNAUTHORIZED', status: 401 } as AuthErrorResponse
     }
-    await upgradeLegacySessionCookie(request, authResult.session)
     return handler({ user: authResult.user, session: authResult.session }, data)
   }
 }

@@ -4,8 +4,6 @@
 // login/register/logout Origin check (auth/origin-guard.ts). A leaf module: it
 // imports nothing from the app.
 
-import { trustedForwardedEntry } from './proxy'
-
 /** The origin (`scheme://host[:port]`) of a URL string, or null. */
 export function toOrigin(value: string): string | null {
   try {
@@ -28,20 +26,28 @@ export function originScheme(
   return null
 }
 
+/** The last answer of configuredOrigins, reused while the variables are unchanged. */
+let originsMemo: { key: string; origins: ReadonlySet<string> } | null = null
+
 /**
  * Origins named by configuration: CLIENT_URL (a comma list is allowed) and
  * APP_BASE_URL, the public address the app already advertises.
  */
 export function configuredOrigins(
   env: NodeJS.ProcessEnv = process.env,
-): Set<string> {
+): ReadonlySet<string> {
+  const key = `${env.CLIENT_URL ?? ''}\n${env.APP_BASE_URL ?? ''}`
+  if (originsMemo?.key === key) return originsMemo.origins
   const origins = new Set<string>()
-  const raw = [...(env.CLIENT_URL ?? '').split(','), env.APP_BASE_URL ?? '']
-  for (const entry of raw) {
+  for (const entry of [
+    ...(env.CLIENT_URL ?? '').split(','),
+    env.APP_BASE_URL ?? '',
+  ]) {
     if (!entry.trim()) continue
     const origin = toOrigin(entry)
     if (origin) origins.add(origin)
   }
+  originsMemo = { key, origins }
   return origins
 }
 
@@ -62,12 +68,37 @@ export function isDevOrigin(origin: string): boolean {
   }
 }
 
+/** Hosts (`host[:port]`, lower case) of the configured origins. */
+function configuredHosts(env: NodeJS.ProcessEnv): Set<string> {
+  return new Set([...configuredOrigins(env)].map((o) => new URL(o).host))
+}
+
 /**
- * True when a browser at `origin` may use the socket. A missing Origin
- * (a non-browser client such as the MCP server) is allowed: browsers always
- * send Origin on a cross-site socket request, and the handshake still needs a
- * session cookie or a collab JWT. The request's own Host counts as same-origin
- * so a deployment without CLIENT_URL works from its public address.
+ * True when `normalized` (an origin, already parsed by `toOrigin`) is one the
+ * deployment names: a configured origin, or outside production a localhost or
+ * LAN address. The one rule behind the login Origin check, the socket
+ * handshake and the CORS reflection.
+ */
+export function isAllowedOriginName(
+  normalized: string,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (configuredOrigins(env).has(normalized)) return true
+  return env.NODE_ENV !== 'production' && isDevOrigin(normalized)
+}
+
+/**
+ * True when a browser at `origin` may call this server. A missing Origin (a
+ * non-browser client such as the MCP server) is allowed: browsers always send
+ * Origin on a cross-site request, and the socket handshake still needs a
+ * session cookie or a collab JWT.
+ *
+ * An origin that is not named by configuration passes only as same-origin with
+ * the request's own Host. In production with configured origins the Host must
+ * itself be a configured host: otherwise a DNS-rebinding page, whose Origin and
+ * Host both carry the attacker's name, would count as same-origin. With
+ * nothing configured (or outside production) the Host match stands, so a
+ * deployment without CLIENT_URL still works from its public address.
  */
 export function isOriginAllowed(
   origin: string | undefined,
@@ -77,35 +108,12 @@ export function isOriginAllowed(
   if (!origin) return true
   const normalized = toOrigin(origin)
   if (!normalized) return false
-  if (configuredOrigins(env).has(normalized)) return true
-  if (env.NODE_ENV !== 'production' && isDevOrigin(normalized)) return true
-  if (host) {
-    try {
-      return new URL(normalized).host.toLowerCase() === host.toLowerCase()
-    } catch {
-      return false
-    }
-  }
-  return false
-}
-
-/**
- * `isOriginAllowed` for an HTTP request: the Origin header against the
- * allowlist, with the request's Host and, when TRUST_PROXY names a trusted hop,
- * the X-Forwarded-Host the proxy wrote as the same-origin hosts (a proxy that
- * rewrites Host leaves the public name in X-Forwarded-Host).
- */
-export function isRequestOriginAllowed(
-  headers: Headers,
-  env: NodeJS.ProcessEnv = process.env,
-): boolean {
-  const origin = headers.get('origin') ?? undefined
-  if (isOriginAllowed(origin, headers.get('host') ?? undefined, env)) {
-    return true
-  }
-  const forwarded = trustedForwardedEntry(
-    headers.get('x-forwarded-host'),
-    env.TRUST_PROXY,
-  )
-  return forwarded !== null && isOriginAllowed(origin, forwarded, env)
+  if (isAllowedOriginName(normalized, env)) return true
+  if (!host) return false
+  const originHost = new URL(normalized).host.toLowerCase()
+  const requestHost = host.toLowerCase()
+  if (originHost !== requestHost) return false
+  const mustBeConfigured =
+    env.NODE_ENV === 'production' && configuredOrigins(env).size > 0
+  return !mustBeConfigured || configuredHosts(env).has(requestHost)
 }

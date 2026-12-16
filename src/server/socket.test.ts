@@ -21,6 +21,7 @@ import { findEffectiveRole } from '@/data/permission'
 
 vi.mock('@/lib/auth/cookies', () => ({
   parseSessionCookie: vi.fn(),
+  requestSchemeOf: vi.fn(() => null),
 }))
 
 vi.mock('@/lib/auth/session', () => ({

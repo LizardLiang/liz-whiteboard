@@ -21,8 +21,7 @@ import { hasMinimumRole } from '@/lib/auth/permissions'
 import { RoleLookupFailedError } from '@/lib/auth/require-role'
 import { isSocketSessionExpired } from '@/lib/auth/socket-handshake'
 import {
-  configuredOrigins,
-  isDevOrigin,
+  isAllowedOriginName,
   isOriginAllowed,
   toOrigin,
 } from '@/lib/net/origins'
@@ -65,11 +64,7 @@ export function corsOrigin(
 ): void {
   if (!origin) return callback(null, true)
   const normalized = toOrigin(origin)
-  const allowed =
-    normalized !== null &&
-    (configuredOrigins().has(normalized) ||
-      (process.env.NODE_ENV !== 'production' && isDevOrigin(normalized)))
-  callback(null, allowed)
+  callback(null, normalized !== null && isAllowedOriginName(normalized))
 }
 
 // ─── Live socket registry ───────────────────────────────────────────────────

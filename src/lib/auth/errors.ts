@@ -12,6 +12,20 @@ export const AUTH_ERROR_CODES = {
   LOCKED: 'LOCKED',
 } as const
 
+/** Body of the 403 the login/register/logout Origin check answers with. */
+export const ORIGIN_REFUSED_BODY = 'Forbidden: Origin not allowed'
+
+/** What the sign-in and register pages show for that 403. */
+export const ORIGIN_REFUSED_MESSAGE =
+  "This address isn't an allowed origin for this server — ask the admin to add it."
+
+/** The message a sign-in or register page shows for a thrown server-function error. */
+export function authFailureMessage(error: unknown): string {
+  return error instanceof Error && error.message.includes(ORIGIN_REFUSED_BODY)
+    ? ORIGIN_REFUSED_MESSAGE
+    : 'Something went wrong. Please try again.'
+}
+
 export type AuthErrorCode =
   (typeof AUTH_ERROR_CODES)[keyof typeof AUTH_ERROR_CODES]
 

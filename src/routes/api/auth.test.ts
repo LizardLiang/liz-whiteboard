@@ -534,6 +534,29 @@ describe('logoutUser', () => {
     expect(log).toHaveBeenCalled()
     log.mockRestore()
   })
+
+  it('tries every token when the first delete fails, then throws once', async () => {
+    const user = makeUser({ email: 'alice@example.com' })
+    const first = await createUserSession(user.id, false)
+    const second = await createUserSession(user.id, false)
+    ;(getRequest as any).mockReturnValue(
+      new Request('http://localhost/', {
+        headers: {
+          cookie: `__Host-session_token=${first.token}; session_token=${second.token}`,
+        },
+      }),
+    )
+    vi.mocked(deleteAuthSessionStrict).mockRejectedValueOnce(
+      new Error('database is locked'),
+    )
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await expect(logoutUserHandler()).rejects.toThrow(LOGOUT_FAILED)
+
+    expect(await validateSessionToken(first.token)).not.toBeNull()
+    expect(await validateSessionToken(second.token)).toBeNull()
+    log.mockRestore()
+  })
 })
 
 // ─────────────────────────────────────────────────────────────────────────────

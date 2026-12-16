@@ -15,29 +15,20 @@
 // — so it overrides the shared storageState saved by global-setup (which
 // logs in a different, already-authenticated context for the rest of the
 // suite).
-import {  expect, test } from '@playwright/test'
+import { expect, test } from '@playwright/test'
 import { E2E_USER, IDS } from './fixtures'
-import type {Page} from '@playwright/test';
+import { signIn } from './helpers'
+import type { Page } from '@playwright/test'
 
 test.use({ storageState: { cookies: [], origins: [] } })
 
 async function loginWithRedirect(page: Page, redirectParam: string) {
-  await page.goto(`/login?redirect=${encodeURIComponent(redirectParam)}`)
-  await page.waitForLoadState('networkidle')
-
-  const email = page.getByRole('textbox', { name: 'Email' })
-  const password = page.getByRole('textbox', { name: 'Password' })
-  const signIn = page.getByRole('button', { name: 'Sign in' })
-
-  // Type (not just fill) so React's controlled onChange fires post-hydration —
-  // mirrors global-setup's login flow. The enablement wait is now ordering
-  // only: the button stopped gating on emptiness (see auth-autofill.spec.ts).
-  await email.click()
-  await email.pressSequentially(E2E_USER.email)
-  await password.click()
-  await password.pressSequentially(E2E_USER.password)
-  await expect(signIn).toBeEnabled({ timeout: 10_000 })
-  await signIn.click()
+  await signIn(
+    page,
+    E2E_USER,
+    '',
+    `/login?redirect=${encodeURIComponent(redirectParam)}`,
+  )
 }
 
 test.describe('Login redirect (GH #115)', () => {
@@ -52,9 +43,7 @@ test.describe('Login redirect (GH #115)', () => {
     // guard saw the freshly-set session cookie on this very navigation.
     await expect(page.getByRole('button', { name: 'Log out' })).toBeVisible()
     // The login form is gone (not merely hidden behind a bounce-and-flash).
-    await expect(
-      page.getByRole('textbox', { name: 'Email' }),
-    ).not.toBeVisible()
+    await expect(page.getByRole('textbox', { name: 'Email' })).not.toBeVisible()
   })
 
   test('redirect to a real authed route lands there directly', async ({
@@ -87,8 +76,6 @@ test.describe('Login redirect (GH #115)', () => {
     expect(new URL(page.url()).host).not.toBe('evil.example')
 
     await expect(page.getByRole('button', { name: 'Log out' })).toBeVisible()
-    await expect(
-      page.getByRole('textbox', { name: 'Email' }),
-    ).not.toBeVisible()
+    await expect(page.getByRole('textbox', { name: 'Email' })).not.toBeVisible()
   })
 })

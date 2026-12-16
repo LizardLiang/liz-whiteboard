@@ -2,7 +2,8 @@
 // Client-side retry for a socket the server could not check (its database was
 // unreachable): the handshake answers SERVER_ERROR, or an open socket is cut
 // with a `server_error` event. socket.io-client treats both as final and never
-// reconnects by itself, so wireServerErrorRetry asks for the reconnect for every hook.
+// reconnects by itself, so wireServerErrorRetry (shared by every socket hook)
+// asks for the reconnect.
 //
 // The delay grows with each attempt, is capped, and is jittered so every client
 // cut on the same server tick does not return on the same tick. The retry never
@@ -20,6 +21,15 @@ import {
   SERVER_ERROR_HANDSHAKE,
   UNAUTHORIZED_HANDSHAKE,
 } from '@/lib/socket-protocol'
+
+/** What a `connect_error` says about the handshake, or null for any other error. */
+function handshakeErrorKind(error: {
+  message?: string
+}): 'server' | 'unauthorized' | null {
+  if (error.message === SERVER_ERROR_HANDSHAKE) return 'server'
+  if (error.message === UNAUTHORIZED_HANDSHAKE) return 'unauthorized'
+  return null
+}
 
 export const SERVER_ERROR_BASE_DELAY_MS = 1_000
 export const SERVER_ERROR_MAX_DELAY_MS = 15_000
@@ -190,11 +200,12 @@ export function wireServerErrorRetry(
     }
   })
   socket.on('connect_error', (error: { message?: string }) => {
-    if (error.message === SERVER_ERROR_HANDSHAKE) {
+    const kind = handshakeErrorKind(error)
+    if (kind === 'server') {
       cut = true
       options.onServerFault?.()
       retry.schedule()
-    } else if (error.message === UNAUTHORIZED_HANDSHAKE) {
+    } else if (kind === 'unauthorized') {
       retry.cancel()
       options.onUnauthorized?.()
     }
@@ -203,8 +214,6 @@ export function wireServerErrorRetry(
   return {
     retry,
     cutByServerError: () => cut,
-    handlesConnectError: (error) =>
-      error.message === SERVER_ERROR_HANDSHAKE ||
-      error.message === UNAUTHORIZED_HANDSHAKE,
+    handlesConnectError: (error) => handshakeErrorKind(error) !== null,
   }
 }

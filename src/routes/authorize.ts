@@ -137,7 +137,7 @@ async function resolveClientForAuthorize(
 }
 
 /**
- * Validate the session_token cookie. Moved before the trust gate (consent,
+ * Validate the session cookie. Moved before the trust gate (consent,
  * like a login redirect, must never be shown to a logged-out user): an
  * anonymous request for ANY client (trusted or not) is bounced to /login
  * first, then re-enters this same handler with a valid session on the way
@@ -147,7 +147,9 @@ async function requireSessionUser(
   request: Request,
   url: URL,
 ): Promise<{ user: AuthUser } | { redirectResponse: Response }> {
-  const { parseSessionCookie } = await import('@/lib/auth/cookies')
+  const { parseSessionCookie, requestScheme } = await import(
+    '@/lib/auth/cookies'
+  )
   const { validateSessionToken } = await import('@/lib/auth/session')
 
   const toLoginRedirect = (): Response => {
@@ -157,7 +159,7 @@ async function requireSessionUser(
   }
 
   const cookieHeader = request.headers.get('cookie')
-  const sessionToken = parseSessionCookie(cookieHeader)
+  const sessionToken = parseSessionCookie(cookieHeader, requestScheme(request))
   if (!sessionToken) {
     return { redirectResponse: toLoginRedirect() }
   }

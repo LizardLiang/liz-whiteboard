@@ -1,11 +1,13 @@
 // @vitest-environment node
 // src/lib/auth/cookies.test.ts
-// Unit tests for cookie utilities (TC-P2-11 through TC-P2-13) and the
-// per-request Secure / __Host- decision (P-8, R8 S1 S2 S3 S4).
+// Unit tests for cookie utilities (TC-P2-11 through TC-P2-13): the per-request
+// Secure / __Host- decision on what is written, and which cookie name is
+// honoured on what is read.
 //
 // The Secure tests drive the REAL srvx node adapter (`toNodeHandler`), the one
 // server.prod.ts runs behind: it builds `request.url` from any
-// `x-forwarded-proto`, which a hand-built Request cannot reproduce.
+// `x-forwarded-proto`, which a hand-built Request cannot reproduce. srvx is
+// pinned exactly in package.json so this adapter matches the bundled one.
 
 import { createServer, request as httpRequest } from 'node:http'
 import { toNodeHandler } from 'srvx/node'
@@ -13,30 +15,27 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import {
   buildClearCookieHeaders,
   buildSetCookieHeader,
-  legacyCookieUpgrade,
   parseSessionCookie,
   parseSessionCookies,
+  requestScheme,
+  untrustedCookiePlan,
 } from './cookies'
 import type { AddressInfo } from 'node:net'
 import type { RequestListener, Server } from 'node:http'
 
-type Issue = 'set' | 'clear' | 'upgrade'
+type Issue = 'set' | 'clear'
 
 let server: Server
 let port: number
 
 beforeAll(async () => {
-  const handler = toNodeHandler(async (request: Request) => {
+  const handler = toNodeHandler((request: Request) => {
     const headers = new Headers({ 'content-type': 'text/plain' })
     const issue = new URL(request.url, 'http://x').searchParams.get('issue')
     const values =
       issue === 'clear'
         ? buildClearCookieHeaders(request)
-        : issue === 'upgrade'
-          ? (legacyCookieUpgrade(request, {
-              expiresAt: new Date(Date.now() + 3600_000),
-            }) ?? [])
-          : [buildSetCookieHeader('tok', false, request)]
+        : [buildSetCookieHeader('tok', false, request)]
     for (const value of values) headers.append('set-cookie', value)
     return new Response('ok', { headers })
   })
@@ -122,46 +121,73 @@ describe('buildSetCookieHeader flags', () => {
   })
 })
 
-describe('parseSessionCookie reads both names', () => {
-  it('extracts the plain token from a multi-cookie header', () => {
-    expect(parseSessionCookie('session_token=abc123; other=xyz')).toBe('abc123')
-  })
-
-  it('extracts the __Host- token', () => {
-    expect(parseSessionCookie('a=b; __Host-session_token=hosttok')).toBe(
-      'hosttok',
+describe('parseSessionCookie: the name a request may use', () => {
+  it('reads the plain token over http', () => {
+    expect(parseSessionCookie('session_token=abc123; other=xyz', 'http')).toBe(
+      'abc123',
     )
   })
 
-  it('prefers the __Host- token when both are present', () => {
+  it('reads only the __Host- token over https', () => {
     expect(
-      parseSessionCookie('session_token=planted; __Host-session_token=real'),
+      parseSessionCookie('a=b; __Host-session_token=hosttok', 'https'),
+    ).toBe('hosttok')
+  })
+
+  it('ignores a plain token over https, with or without a __Host- one', () => {
+    expect(parseSessionCookie('session_token=planted', 'https')).toBeNull()
+    expect(
+      parseSessionCookie(
+        'session_token=planted; __Host-session_token=real',
+        'https',
+      ),
     ).toBe('real')
   })
 
-  it('falls back to the plain token when the __Host- value is empty', () => {
-    expect(
-      parseSessionCookie('__Host-session_token=; session_token=plain'),
-    ).toBe('plain')
+  it('ignores a __Host- token over plain http', () => {
+    expect(parseSessionCookie('__Host-session_token=x', 'http')).toBeNull()
   })
 
-  it('lists every distinct token, __Host- first', () => {
+  it('treats two plain tokens over http as unauthenticated (cookie tossing)', () => {
+    expect(
+      parseSessionCookie('session_token=mine; session_token=planted', 'http'),
+    ).toBeNull()
+  })
+
+  it('with no scheme proof: __Host- first, else one plain token, never two', () => {
+    expect(parseSessionCookie('session_token=p; __Host-session_token=h')).toBe(
+      'h',
+    )
+    expect(parseSessionCookie('session_token=p')).toBe('p')
+    expect(parseSessionCookie('session_token=a; session_token=b')).toBeNull()
+  })
+
+  it('an empty __Host- value does not fall back to the plain token over https', () => {
+    expect(
+      parseSessionCookie('__Host-session_token=; session_token=plain', 'https'),
+    ).toBeNull()
+  })
+
+  it('lists every distinct token under either name, __Host- first', () => {
     expect(
       parseSessionCookies('session_token=a; __Host-session_token=b'),
     ).toEqual(['b', 'a'])
     expect(
       parseSessionCookies('session_token=a; __Host-session_token=a'),
     ).toEqual(['a'])
+    expect(parseSessionCookies('session_token=a; session_token=c')).toEqual([
+      'a',
+      'c',
+    ])
     expect(parseSessionCookies(null)).toEqual([])
   })
 
   it('returns null when no session cookie, wrong case, or null header', () => {
-    expect(parseSessionCookie('other=xyz')).toBeNull()
-    expect(parseSessionCookie('SESSION_TOKEN=abc')).toBeNull()
-    expect(parseSessionCookie(null)).toBeNull()
+    expect(parseSessionCookie('other=xyz', 'http')).toBeNull()
+    expect(parseSessionCookie('SESSION_TOKEN=abc', 'http')).toBeNull()
+    expect(parseSessionCookie(null, 'https')).toBeNull()
   })
 })
-
 describe('Secure follows each request (through the real srvx adapter)', () => {
   it('https Origin: __Host- cookie with Secure', async () => {
     config({})
@@ -260,82 +286,67 @@ describe('logout clears both cookie names', () => {
   })
 })
 
-describe('legacy cookie upgrade (S3: pre-fix cookies, nobody logged out)', () => {
+describe('untrustedCookiePlan: a plain cookie is never honoured over https', () => {
   const https = { origin: 'https://board.example.com' }
+  const plan = (headers: Record<string, string>, env = {}) =>
+    untrustedCookiePlan(
+      new Request('http://app/', { headers }),
+      env as NodeJS.ProcessEnv,
+    )
 
-  it('re-issues the plain cookie as __Host- with Secure and clears the old one', async () => {
-    config({})
-    const cookies = await call('upgrade', {
-      ...https,
-      cookie: 'session_token=tok',
-    })
-    expect(cookies).toHaveLength(2)
-    expect(cookies[0]).toMatch(/^__Host-session_token=tok;.*; Secure$/)
-    expect(cookies[0]).toMatch(/Max-Age=(3600|3599)\b/)
-    expect(cookies[1]).toMatch(/^session_token=;.*Max-Age=0; Secure$/)
+  it('over https: clears the plain cookie once and ends its session, never promotes it', () => {
+    const result = plan({ ...https, cookie: 'session_token=tok' })
+    expect(result?.clear).toEqual([
+      expect.stringMatching(/^session_token=;.*Max-Age=0; Secure$/),
+    ])
+    expect(result?.endTokens).toEqual(['tok'])
+    expect(result?.clear.join()).not.toContain('__Host-')
   })
 
-  it('does nothing over plain http', async () => {
-    config({ APP_BASE_URL: 'https://board.example.com' })
-    expect(
-      await call('upgrade', {
-        origin: 'http://192.168.1.20:3000',
-        cookie: 'session_token=tok',
-      }),
-    ).toEqual([])
-  })
-
-  it('does nothing when the request shows no scheme, even if every configured origin is https', async () => {
-    config({ APP_BASE_URL: 'https://board.example.com' })
-    expect(await call('upgrade', { cookie: 'session_token=tok' })).toEqual([])
-  })
-
-  it('upgrades on a trusted proxy that says https, with no Origin', async () => {
-    config({ TRUST_PROXY: '1' })
-    const cookies = await call('upgrade', {
-      'x-forwarded-proto': 'https',
-      cookie: 'session_token=tok',
-    })
-    expect(cookies[0]).toMatch(/^__Host-session_token=tok;.*; Secure$/)
-    config({})
-    expect(
-      await call('upgrade', {
-        'x-forwarded-proto': 'https',
-        cookie: 'session_token=tok',
-      }),
-    ).toEqual([])
-  })
-
-  it('does nothing when the request has no plain cookie', async () => {
-    config({})
-    expect(await call('upgrade', https)).toEqual([])
-    expect(
-      await call('upgrade', { ...https, cookie: '__Host-session_token=tok' }),
-    ).toEqual([])
-  })
-
-  it('only clears a stale plain cookie when the __Host- one is in use', async () => {
-    config({})
-    const cookies = await call('upgrade', {
+  it('over https with a __Host- cookie beside it: the plain one is still cleared and ended', () => {
+    const result = plan({
       ...https,
       cookie: 'session_token=old; __Host-session_token=tok',
     })
-    expect(cookies).toHaveLength(1)
-    expect(cookies[0]).toMatch(/^session_token=;.*Max-Age=0; Secure$/)
+    expect(result?.endTokens).toEqual(['old'])
   })
 
-  it('keeps the remaining lifetime of a remember-me session', () => {
-    const request = new Request('http://app/', {
-      headers: {
-        origin: 'https://board.example.com',
-        cookie: 'session_token=tok',
-      },
+  it('a trusted proxy that says https counts as proof; an untrusted one does not', () => {
+    const headers = {
+      'x-forwarded-proto': 'https',
+      cookie: 'session_token=tok',
+    }
+    expect(plan(headers, { TRUST_PROXY: '1' })?.endTokens).toEqual(['tok'])
+    expect(plan(headers)).toBeNull()
+  })
+
+  it('over plain http one plain cookie is the LAN user: nothing to do', () => {
+    expect(
+      plan({ origin: 'http://192.168.1.20:3000', cookie: 'session_token=tok' }),
+    ).toBeNull()
+  })
+
+  it('over plain http two plain cookies: cleared without Secure, no session ended', () => {
+    const result = plan({
+      origin: 'http://192.168.1.20:3000',
+      cookie: 'session_token=mine; session_token=planted',
     })
-    const [issued] = legacyCookieUpgrade(request, {
-      expiresAt: new Date(Date.now() + 20 * 24 * 3600_000),
-    })!
-    const maxAge = Number(/Max-Age=(\d+)/.exec(issued)![1])
-    expect(maxAge).toBeGreaterThan(20 * 24 * 3600 - 5)
-    expect(maxAge).toBeLessThanOrEqual(20 * 24 * 3600)
+    expect(result?.clear).toEqual([
+      expect.stringMatching(/^session_token=;.*Max-Age=0$/),
+    ])
+    expect(result?.endTokens).toEqual([])
+  })
+
+  it('with no scheme proof, or no plain cookie: nothing to do', () => {
+    expect(plan({ cookie: 'session_token=tok' })).toBeNull()
+    expect(plan({ ...https, cookie: '__Host-session_token=tok' })).toBeNull()
+    expect(plan(https)).toBeNull()
+  })
+
+  it('requestScheme reads the Origin, then a trusted forwarded proto', () => {
+    expect(requestScheme(new Request('http://app/', { headers: https }))).toBe(
+      'https',
+    )
+    expect(requestScheme(new Request('http://app/'))).toBeNull()
   })
 })
