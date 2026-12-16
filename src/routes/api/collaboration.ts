@@ -87,6 +87,14 @@ import {
   isSocketSessionExpired,
 } from '@/lib/auth/socket-handshake'
 import { requireRole } from '@/lib/auth/require-role'
+import {
+  allowSocketRequest,
+  bindSocketProject,
+  boardNamespaceRegex,
+  corsOrigin,
+  startSocketRecheck,
+  trackSocket,
+} from '@/lib/auth/socket-guard'
 import { findEffectiveRole } from '@/data/permission'
 import { hasMinimumRole } from '@/lib/auth/permissions'
 import { getWhiteboardProjectId } from '@/data/resolve-project'
@@ -184,10 +192,16 @@ export function initializeSocketIO(httpServer: HTTPServer): SocketIOServer {
 
   io = new SocketIOServer(httpServer, {
     cors: {
-      origin: process.env.CLIENT_URL || true,
+      // Allowlist, not a reflected Origin: see src/lib/auth/socket-guard.ts.
+      origin: corsOrigin,
       methods: ['GET', 'POST'],
       credentials: true, // Required for cookies to be sent with handshake
     },
+    // The CORS headers only steer the browser; this refuses the handshake.
+    allowRequest: allowSocketRequest,
+    // Board namespaces are created per attempted name, before auth runs;
+    // drop them once their last socket leaves.
+    cleanupEmptyChildNamespaces: true,
     transports: ['websocket', 'polling'],
   })
   // Bridge for callers running in a different module instantiation (see the
@@ -207,6 +221,9 @@ export function initializeSocketIO(httpServer: HTTPServer): SocketIOServer {
 
   // Issue boards: receive-only push namespace, see src/lib/issue-board/emit.ts.
   setupIssueNamespace(io)
+
+  // Disconnect sockets whose session ended or whose member role was revoked.
+  startSocketRecheck()
 
   // Attachment storage directory + the 24 h staged-upload sweep.
   startAttachmentSweep()
@@ -259,7 +276,7 @@ export function getSocketIO(): SocketIOServer | null {
  */
 function setupWhiteboardNamespace(ioServer: SocketIOServer): void {
   // Dynamic namespace for whiteboards
-  const whiteboardNsp = ioServer.of(/^\/whiteboard\/[\w-]+$/)
+  const whiteboardNsp = ioServer.of(boardNamespaceRegex('whiteboard'))
 
   // Auth middleware: runs on EVERY connection attempt to this namespace.
   // Shared with the canvas namespace — see src/lib/auth/socket-handshake.ts
@@ -296,6 +313,14 @@ function setupWhiteboardNamespace(ioServer: SocketIOServer): void {
       socket.disconnect(true)
       return
     }
+
+    const projectId = await getWhiteboardProjectId(whiteboardId)
+    if (!projectId) {
+      socket.disconnect(true)
+      return
+    }
+    bindSocketProject(socket, projectId)
+    trackSocket(socket)
 
     try {
       // Create collaboration session

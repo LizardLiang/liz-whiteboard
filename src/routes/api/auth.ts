@@ -178,6 +178,7 @@ export const logoutUser = createServerFn({ method: 'POST' }).handler(
     )
     const { deleteAuthSession } = await import('@/data/session')
     const { hashToken } = await import('@/lib/auth/session')
+    const { disconnectSession } = await import('@/lib/auth/socket-guard')
 
     const request = getRequest()
     const cookieHeader = request.headers.get('cookie')
@@ -191,6 +192,7 @@ export const logoutUser = createServerFn({ method: 'POST' }).handler(
         .get(tokenHash) as { id: string; userId: string } | undefined
       if (session) {
         await deleteAuthSession(session.id)
+        disconnectSession(session.id)
         console.log(`[auth] User logged out: ${session.userId}`)
       }
     }

@@ -10,6 +10,7 @@ import {
   findProjectMembers,
   upsertProjectMember,
 } from '@/data/permission'
+import { disconnectUserFromProject } from '@/lib/auth/socket-guard'
 import { findUserByEmail, findUserById } from '@/data/user'
 import { findProjectById } from '@/data/project'
 import {
@@ -112,6 +113,7 @@ export const grantPermission = createServerFn({ method: 'POST' })
         userId: targetUser.id,
         role: data.role,
       })
+      disconnectUserFromProject(targetUser.id, data.projectId)
 
       return { success: true, member }
     }),
@@ -151,6 +153,7 @@ export const updatePermission = createServerFn({ method: 'POST' })
         userId: data.userId,
         role: data.role,
       })
+      disconnectUserFromProject(data.userId, data.projectId)
 
       return { success: true, member }
     }),
@@ -198,6 +201,7 @@ export const revokePermission = createServerFn({ method: 'POST' })
       }
 
       await deleteProjectMember(data.projectId, data.userId)
+      disconnectUserFromProject(data.userId, data.projectId)
       return { success: true }
     }),
   )

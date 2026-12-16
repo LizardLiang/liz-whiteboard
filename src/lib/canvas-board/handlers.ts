@@ -40,6 +40,12 @@ import {
   isSocketSessionExpired,
 } from '@/lib/auth/socket-handshake'
 import { requireCanvasBoardRole } from '@/lib/auth/require-role'
+import { getCanvasBoardProjectId } from '@/data/resolve-project'
+import {
+  bindSocketProject,
+  boardNamespaceRegex,
+  trackSocket,
+} from '@/lib/auth/socket-guard'
 
 /**
  * Ack payload for canvas mutations. Structurally the same union
@@ -398,7 +404,7 @@ export function registerCanvasElementHandlers(
  * refused every write.
  */
 export function setupCanvasNamespace(ioServer: SocketIOServer): void {
-  const canvasNsp = ioServer.of(/^\/canvas\/[\w-]+$/)
+  const canvasNsp = ioServer.of(boardNamespaceRegex('canvas'))
 
   canvasNsp.use(authenticateSocketHandshake)
 
@@ -417,6 +423,14 @@ export function setupCanvasNamespace(ioServer: SocketIOServer): void {
       socket.disconnect(true)
       return
     }
+
+    const projectId = await getCanvasBoardProjectId(boardId)
+    if (!projectId) {
+      socket.disconnect(true)
+      return
+    }
+    bindSocketProject(socket, projectId)
+    trackSocket(socket)
 
     // No CollaborationSession row and no active-user list: that table
     // foreign-keys Whiteboard, and presence is out of scope (plan E2). The

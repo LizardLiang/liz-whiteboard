@@ -26,6 +26,7 @@ interface FakeSocket {
   disconnected: boolean
   emit: (event: string, payload: unknown) => void
   disconnect: (close?: boolean) => void
+  on: (event: string, listener: () => void) => void
   rooms: Array<string>
   join: (room: string) => Promise<void>
 }
@@ -47,6 +48,7 @@ function fakeSocket(boardId: string, userId?: string): FakeSocket {
     disconnect: () => {
       socket.disconnected = true
     },
+    on: () => undefined,
   }
   return socket
 }
@@ -92,6 +94,7 @@ describe('issue namespace — who may connect', () => {
     expect(pattern.test('/canvas/abc')).toBe(false)
     expect(pattern.test('/issues/')).toBe(false)
     expect(pattern.test('/issues/a/b')).toBe(false)
+    expect(pattern.test('/issues/not-a-uuid')).toBe(false)
     expect(nsp.use).toHaveBeenCalledTimes(1)
   })
 
