@@ -77,8 +77,8 @@ function suppressedSummary(): string {
  * Log a refused request, at most once per window for each distinct origin and
  * at most `LOG_LINES_PER_WINDOW` lines per window in all, so a client that sends
  * a fresh junk Origin per request cannot grow the log without bound. The first
- * refusal of the next window writes one line saying how many refusals were not
- * logged. The window rolls forward when the clock steps backwards too.
+ * refusal of the next window writes one line saying how many refusals the
+ * line budget dropped (repeats of an origin already logged are not counted). The window rolls forward when the clock steps backwards too.
  */
 export function warnRefusedOrigin(
   origin: string | undefined,

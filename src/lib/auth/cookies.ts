@@ -326,7 +326,8 @@ function sentPaths(request: Request): Array<string> {
   let prefix = ''
   for (const segment of pathname.split('/').filter(Boolean).slice(0, 4)) {
     prefix += `/${segment}`
-    paths.push(prefix)
+    // A Path may end in a slash and still match: both spellings are separate cookies.
+    paths.push(prefix, `/${prefix.slice(1)}/`)
   }
   return paths
 }
@@ -337,7 +338,7 @@ function sentPaths(request: Request): Array<string> {
  * the user's own. The server cannot tell which cookie is which, but a cookie the
  * browser sent with this request has a Domain that is the host or one of its
  * parents and a Path that is a prefix of the request path, so every such
- * combination is cleared except the host-only ``Path=/`` cookie the app itself
+ * combination (up to four path segments, with and without a trailing slash) is cleared except the host-only ``Path=/`` cookie the app itself
  * sets. A plant that is itself host-only on ``/`` replaced the user's cookie, so
  * there are no two cookies then.
  */

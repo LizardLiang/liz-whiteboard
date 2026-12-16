@@ -586,6 +586,7 @@ describe('conflicting plain cookies on a plain-http host: the clears', () => {
     const values = clears('http://app.parent.test:3000/_serverFn/abc')
     for (const wanted of [
       'Path=/_serverFn; Max-Age=0',
+      'Path=/_serverFn/; Max-Age=0',
       'Path=/_serverFn/abc; Max-Age=0',
       'Path=/; Max-Age=0; Domain=parent.test',
       'Path=/_serverFn; Max-Age=0; Domain=parent.test',

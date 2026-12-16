@@ -45,9 +45,10 @@ export function SessionExpiredModal() {
       // The first failing call already asked the browser to drop the extra
       // cookie (see settleSessionCookies), so a plant that is gone leaves the
       // user's own session working: ask who the request is now.
-      if (await getSessionCookieConflict()) return 'conflict'
+      const conflict = await getSessionCookieConflict()
       const state = await getCurrentUser()
-      return state && 'user' in state ? 'recovered' : 'expired'
+      if (state && 'user' in state) return 'recovered'
+      return conflict ? 'conflict' : 'expired'
     }
     decide().then(
       (result) => {
