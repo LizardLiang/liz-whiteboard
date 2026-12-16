@@ -1,5 +1,5 @@
 // ImageWidget.ts
-// The inline image of the live-preview editor: what `![alt](app-media://...)` becomes when the
+// The inline image of the live-preview editor: what `![alt](/api/issue-attachments/<uuid>)` becomes when the
 // cursor is not on its line.
 //
 // The widget is deliberately self-contained. Its styling is inline rather than in a stylesheet

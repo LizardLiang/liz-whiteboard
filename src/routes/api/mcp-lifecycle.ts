@@ -39,10 +39,9 @@
 //       folder      EDITOR+          EDITOR+   EDITOR+
 //       whiteboard  EDITOR+          EDITOR+   EDITOR+
 //
-//   - Rate limit: two buckets, NOT the single per-IP bucket the other
-//     routes use. 600/60s per IP pre-auth as a flood guard, 120/60s per
-//     JWT subject post-auth as the real per-actor budget. See the block
-//     above the limiters for why the single bucket is wrong here.
+//   - Rate limit: 600/60s per IP pre-auth as a flood guard, 120/60s per
+//     JWT subject post-auth as the real per-actor budget. See
+//     src/lib/api-route-helpers.ts for why one per-IP bucket is wrong here.
 //
 // KNOWN WIDENING (flagged for security review): a collab-audience JWT already
 // meant "may join a collaboration namespace" and, since the canvas board wave,

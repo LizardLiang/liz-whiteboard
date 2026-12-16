@@ -23,8 +23,8 @@
 //   - Authorization: `requireServerFnRole(sub, projectId, 'EDITOR')` for the
 //     writes, VIEWER for `list` — the same role model the session path uses.
 //   - Rate limit: 600/60s per IP pre-auth (flood guard) plus 120/60s per JWT
-//     subject post-auth (the real per-actor budget). See the block above the
-//     limiters for why a single per-IP bucket is wrong here.
+//     subject post-auth (the real per-actor budget). See
+//     src/lib/api-route-helpers.ts for why one per-IP bucket is wrong here.
 //
 // SAME-PROJECT SCOPE: enforced in the data layer, not here. The role check
 // below only proves the caller may write to the board they named; it says

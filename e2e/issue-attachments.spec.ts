@@ -148,7 +148,7 @@ test.describe('Issue attachments', () => {
     expect(home.headers()['content-security-policy']).toContain(
       "img-src 'self'",
     )
-    // The canvas and ERD pages still load: the policy only limits images.
+    // The policy only limits images, so the app shell still loads.
     await page.goto('/')
     await expect(
       page.getByRole('button', { name: /toggle e2e project tree/i }),

@@ -2,7 +2,7 @@
 // HTTP handlers for issue attachments, kept out of the route files so the unit
 // tests call the real code path and the route modules stay thin.
 //
-//   POST /api/issue-attachments        multipart: file, boardId, issueId?
+//   POST /api/issue-attachments?boardId=<uuid>[&issueId=<uuid>]   multipart: file
 //   GET  /api/issue-attachments/$id    the stored bytes
 //
 // Safety model (user rule, 2026-12-15: an uploaded file must never run):

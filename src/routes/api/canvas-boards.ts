@@ -28,8 +28,8 @@
 //   - Authorization: `requireServerFnRole(sub, projectId, 'EDITOR')`, the same
 //     guard and the same role model the session-cookie server functions use.
 //   - Rate limit: 600/60s per IP pre-auth (flood guard) plus 120/60s per
-//     JWT subject post-auth (the real per-actor budget). See the block
-//     above the limiters.
+//     JWT subject post-auth (the real per-actor budget). See
+//     src/lib/api-route-helpers.ts.
 //
 // KNOWN WIDENING (flagged for security review): a collab-audience JWT used to
 // mean "may join a collaboration namespace". It now also means "may create or
