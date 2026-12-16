@@ -31,7 +31,7 @@ const PENDING_EMIT_TIMEOUT_MS = 5_000
  * made during the handshake) is refused instead of being flushed to the server
  * as one flood, and the user is told: a write with an ack callback gets the
  * failure result (its caller rolls back and shows the message), a write without
- * one (	able:move, column:create, ...) gets a toast.
+ * one (table:move, column:create, ...) gets a toast.
  */
 const MAX_PENDING_EMITS = 100
 

@@ -46,7 +46,7 @@ function readSessionCookie(
 
 /**
  * Parse the session token from a Cookie header string (either cookie name).
- * Every reader of the session cookie goes through this function.
+ * Every reader of the session token goes through this function or parseSessionCookies.
  *
  * @param cookieHeader - Value of the Cookie request header (or null)
  * @returns Raw session token string, or null if not present
