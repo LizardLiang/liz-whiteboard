@@ -1,7 +1,8 @@
 // src/lib/auth/grant-permission.ts
 // The rules of granting, updating and revoking a project role, apart from the caller's
-// own ADMIN check (that stays in the server function). Grant, update and revoke share
-// one owner guard and one "only an OWNER may change an ADMIN" rule, so they cannot drift. Server-only: it lives outside the route file so
+// own ADMIN check (that stays in the server function). Grant, update and revoke each
+// apply the owner guard and the "only an OWNER may change an ADMIN" rule; one test file
+// covers all three, so a copy that drifts fails there. Server-only: it lives outside the route file so
 // the client bundle never pulls the data layer in through an exported helper.
 
 import type { z } from 'zod'

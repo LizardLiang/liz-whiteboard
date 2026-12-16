@@ -35,8 +35,7 @@ give_to_user() {
 }
 
 # The absolute form of a path, with repeated slashes, "." segments and a
-# trailing slash removed. A ".." segment is refused: it can step through a link,
-# and the link checks below compare against this lexical form.
+# trailing slash removed. The link checks below compare against this lexical form.
 normalize_path() {
   case "$1" in
     /*) _p="$1" ;;
@@ -46,11 +45,8 @@ normalize_path() {
     *"
 "*) die "a path contains a newline: $1" ;;
   esac
-  case "/$_p/" in
-    */../*) die "refusing a path with a '..' segment: $1" ;;
-  esac
   printf '%s\n' "$_p" |
-    sed -e 's://*:/:g' -e ':a' -e 's:/\./:/:' -e 'ta' -e 's:/\.$::' -e 's:\(.\)/$:\1:'
+    sed -e 's://*:/:g' -e ':a' -e 's:/\./:/:' -e 'ta' -e 's:/\.$:/:' -e 's:\(.\)/$:\1:'
 }
 
 # The longest leading part of a path that exists (the mount a directory that is
@@ -140,9 +136,14 @@ case "${DATABASE_URL:-}" in
     ;;
 esac
 DATA_DIR="$(normalize_path "$(dirname "$DB_PATH")")"
+ATT_DIR_RAW="${ISSUE_ATTACHMENTS_DIR:-}"
 ATT_DIR="$(normalize_path "${ISSUE_ATTACHMENTS_DIR:-$DATA_DIR/attachments}")"
 
 if [ "$(id -u)" = "0" ]; then
+  # A ".." segment can step through a link, which the link checks cannot see.
+  case "/$DB_PATH/$ATT_DIR_RAW/" in
+    */../*) die "refusing a path with a '..' segment: $DB_PATH, $ATT_DIR_RAW" ;;
+  esac
   # Both directories are checked before either is created, so nothing is made
   # or changed through a link.
   require_plain_path "$DATA_DIR" "the data directory"

@@ -94,9 +94,9 @@ verdict "R3-3: attachments dir through a link in the middle refuses" refuse "$RC
 reset
 mkdir -p /app/data
 ln -s /usr/local/share /app/data/db
-run_ep root DATABASE_URL=file:/app/data/db/app.db
+run_ep root DATABASE_URL=file:/app/data/db/sub/app.db
 verdict "R3-3: database dir through a link in the middle refuses" refuse "$RC" "$OUT"
-[ ! -e /usr/local/share/attachments ] && pass "R3-3: no attachments dir created behind the link" || fail "R3-3: /usr/local/share/attachments was created"
+[ ! -e /usr/local/share/sub ] && [ ! -e /usr/local/share/attachments ] && pass "R3-3: no attachments dir created behind the link" || fail "R3-3: something was created behind the link"
 
 reset
 mkdir -p /app/data
@@ -113,6 +113,14 @@ verdict "R3-3: the same nested layout with real directories boots" boot "$RC" "$
 reset
 run_ep root DATABASE_URL=file:/app/data/app.db ISSUE_ATTACHMENTS_DIR=/app/data/x/../../etc/att
 verdict "R3-3: a .. segment refuses" refuse "$RC" "$OUT"
+
+# a .. segment only matters to root (it can step through a link); other users are not refused
+reset
+run_ep bun DATABASE_URL=file:/app/data/x/../app.db
+verdict "non-root: a .. segment is not refused" boot "$RC" "$OUT"
+reset
+run_ep root DATABASE_URL=file:/app/data/app.db ISSUE_ATTACHMENTS_DIR=/.
+verdict "root: ISSUE_ATTACHMENTS_DIR=/. is refused as /" refuse "$RC" "$OUT"
 
 # --- R3-T1: mount paths with escapes in /proc/mounts --------------------------
 TAB="$(printf '\t')"

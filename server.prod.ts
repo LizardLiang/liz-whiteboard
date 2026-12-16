@@ -121,6 +121,11 @@ process.on('uncaughtException', (error) => {
 // Attach Socket.IO to the HTTP server (sets up namespaces, auth, etc.)
 initializeSocketIO(server)
 
+server.on('error', (error) => {
+  console.error('[server] cannot listen', error)
+  process.exit(1)
+})
+
 server.listen(port, host, () => {
   console.log(`Server listening on http://${host}:${port}`)
 })
