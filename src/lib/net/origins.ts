@@ -228,7 +228,7 @@ function isLoopbackName(name: string): boolean {
  *   - `NODE_ENV=production` under the dev server: the production rules apply to
  *     a server that was not built for them.
  *   - Bound beyond loopback (`host` other than a loopback name, or Vite's
- *     `allowedHosts` set) without APP_BASE_URL / CLIENT_URL listing the
+ *     `allowedHosts` naming a non-loopback host) without APP_BASE_URL / CLIENT_URL listing the
  *     addresses users open: behind an https tunnel on a shared parent domain a
  *     sibling's planted cookie is read for a visitor who has no `__Host-` one.
  *     Listing the tunnel's https origin makes the dev server read only the

@@ -79,7 +79,8 @@ function suppressedSummary(): string {
  * per request cannot grow the log without bound. The first line of the next
  * window says how many the line budget dropped (repeats of a key already logged
  * are not counted). The window rolls forward when the clock steps backwards too.
- * Every log line a request can trigger with its own text goes through here.
+ * The refusal lines and the /authorize redirect line share this budget; the
+ * summary counts a dropped /authorize redirect line as a refusal.
  */
 function logWithinBudget(key: string, line: string, now: number): void {
   if (now < state.windowStart || now - state.windowStart >= LOG_WINDOW_MS) {
