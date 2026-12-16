@@ -28,8 +28,8 @@ function hasUnsafeChar(value: string): boolean {
     try {
       decoded = decodeURIComponent(current)
     } catch {
-      // A malformed escape cannot decode to anything, but fail closed on '%5c' style leftovers.
-      return /%(?:0[0-9a-f]|1[0-9a-f]|20|5c|7f)/i.test(current)
+      // A malformed escape cannot be read, so the path is refused.
+      return true
     }
     if (decoded === current) return false
     current = decoded

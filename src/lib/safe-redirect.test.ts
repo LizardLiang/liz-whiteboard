@@ -41,6 +41,7 @@ describe('isSafeRedirect', () => {
     '/%0D/evil.example',
     '/%5Cevil.example',
     '/%2509/evil.example',
+    '/%2509/evil.example%',
     '/a b',
   ])('rejects %j (tab, LF, CR, backslash, raw or encoded)', (value) => {
     expect(isSafeRedirect(value)).toBe(false)

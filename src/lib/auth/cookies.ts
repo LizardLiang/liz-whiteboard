@@ -257,8 +257,7 @@ export function serializeSetCookie(cookie: {
   return `${cookie.name}=${cookie.value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${cookie.maxAge}${cookie.secure ? '; Secure' : ''}` as SetCookieValue
 }
 
-/** The Set-Cookie value that expires the session cookie 
-ame. */
+/** The Set-Cookie value that expires the session cookie called `name`. */
 function clearSessionCookie(name: string, secure: boolean): SetCookieValue {
   return serializeSetCookie({ name, value: '', maxAge: 0, secure })
 }

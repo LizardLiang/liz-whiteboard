@@ -1,4 +1,6 @@
-import { defineConfig, loadEnv } from 'vite'
+import { existsSync, readFileSync } from 'node:fs'
+import { parse } from 'dotenv'
+import { defineConfig } from 'vite'
 import { tanstackStart } from '@tanstack/react-start/plugin/vite'
 import { nitro } from 'nitro/vite'
 import viteReact from '@vitejs/plugin-react'
@@ -95,11 +97,13 @@ function tanstackStartClientVirtualModules(): Plugin {
   }
 }
 
-// Bun does not pass .env.local to a child of `bun run`, so read it here the
-// way server.dev.ts gets it from `dotenv -e .env.local`.
-const SOCKET_IO_DEV_PORT = socketIoDevPort(
-  loadEnv(process.env.NODE_ENV ?? 'development', process.cwd(), ''),
-)
+// Bun does not pass .env.local to a child of `bun run`. server.dev.ts gets it from
+// `dotenv -e .env.local`, so read that one file here (not `loadEnv`, which also
+// reads .env and .env.[mode]); a value in the shell wins, as it does for dotenv.
+const SOCKET_IO_DEV_PORT = socketIoDevPort({
+  ...(existsSync('.env.local') ? parse(readFileSync('.env.local')) : {}),
+  ...process.env,
+})
 
 const ATTACHMENT_CSP = "sandbox; default-src 'none'"
 
