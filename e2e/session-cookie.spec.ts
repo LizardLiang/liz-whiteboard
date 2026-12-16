@@ -13,30 +13,14 @@
 // E2E_LAN_URL (for example http://192.168.1.20:3000) names the LAN address of
 // the server under test; without it the first private (10.x, 172.16-31.x or
 // 192.168.x) IPv4 address of this machine on the BASE_URL port is used. A
-// public address is never picked: the dev server only trusts LAN origins.
-import { networkInterfaces } from 'node:os'
+// public address is never picked. playwright.config.ts lists that address in
+// CLIENT_URL: a deployment signs in only on the addresses it lists.
 import { expect, test } from '@playwright/test'
-import { BASE_URL, E2E_USER } from './fixtures'
+import { BASE_URL, E2E_USER, lanUrl } from './fixtures'
 import { signIn } from './helpers'
 import type { Page } from '@playwright/test'
 
 test.use({ storageState: { cookies: [], origins: [] } })
-
-const PRIVATE_IPV4 =
-  /^(10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)$/
-
-function lanUrl(): string | null {
-  if (process.env.E2E_LAN_URL) return process.env.E2E_LAN_URL
-  const port = new URL(BASE_URL).port || '80'
-  for (const addresses of Object.values(networkInterfaces())) {
-    for (const a of addresses ?? []) {
-      if (a.family === 'IPv4' && !a.internal && PRIVATE_IPV4.test(a.address)) {
-        return `http://${a.address}:${port}`
-      }
-    }
-  }
-  return null
-}
 
 async function sessionCookies(page: Page, base: string) {
   return (await page.context().cookies(base)).filter((c) =>

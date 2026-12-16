@@ -190,7 +190,7 @@ describe('requestScheme: the deployment decides, not the request', () => {
     )
   const configured = { CLIENT_URL: 'https://board.example.com' }
 
-  it('a host listed as https is https whatever the request carries (R10-S1)', () => {
+  it('a host listed as https is https whatever the request carries ', () => {
     // No Origin, no proxy header: a page load, a GET, /authorize, a handshake.
     expect(scheme({ host: 'board.example.com' }, configured)).toBe('https')
     expect(scheme({ host: 'board.example.com:8443' }, configured)).toBe('https')
@@ -223,10 +223,14 @@ describe('requestScheme: the deployment decides, not the request', () => {
     ).toBe('http')
   })
 
-  it('a host the deployment does not list is http unless the request proves https', () => {
+  it('outside production, a host the deployment does not list is http unless the request proves https', () => {
     expect(scheme({ host: 'localhost:3000' }, configured)).toBe('http')
     expect(scheme({ host: 'lan:3000' })).toBe('http')
     expect(scheme({ host: 'x', origin: 'https://x' })).toBe('https')
+    expect(scheme({ host: 'x', cookie: '__Host-session_token=v' })).toBe(
+      'https',
+    )
+    expect(scheme({ host: 'x', cookie: 'session_token=v' })).toBe('http')
     expect(scheme({ host: 'x', origin: 'null' })).toBe('http')
     expect(scheme({ host: 'x', 'x-forwarded-proto': 'https' })).toBe('http')
     expect(
@@ -244,6 +248,25 @@ describe('requestScheme: the deployment decides, not the request', () => {
         { TRUST_PROXY: '2' },
       ),
     ).toBe('https')
+  })
+
+  it('in production a host the deployment does not list has no scheme, whatever the request proves', () => {
+    const prod = { ...configured, NODE_ENV: 'production', TRUST_PROXY: '1' }
+    expect(scheme({ host: 'alias.example.com' }, prod)).toBeNull()
+    expect(scheme({ host: '192.168.1.20:3000' }, prod)).toBeNull()
+    expect(
+      scheme(
+        {
+          host: 'alias.example.com',
+          origin: 'https://alias.example.com',
+          'x-forwarded-proto': 'https',
+          cookie: '__Host-session_token=v',
+        },
+        prod,
+      ),
+    ).toBeNull()
+    expect(scheme({}, prod)).toBeNull()
+    expect(scheme({ host: 'board.example.com' }, prod)).toBe('https')
   })
 
   it('a missing or malformed Host is not a configured host', () => {
@@ -369,25 +392,23 @@ describe('untrustedCookiePlan: a plain cookie is never honoured on an https host
     expect(result?.endTokens).toEqual(['old'])
   })
 
-  it('ends at most 64 distinct plain tokens per request (N10-9)', () => {
+  it('looks up at most 8 distinct plain tokens per request', () => {
     const cookie = Array.from({ length: 100 }, (_, i) => `session_token=t${i}`)
     const result = plan({ ...https, cookie: cookie.join('; ') })
-    expect(result?.endTokens).toHaveLength(64)
+    expect(result?.endTokens).toHaveLength(8)
   })
 
-  it('on a host the deployment does not list, a trusted proxy that says https counts', () => {
+  it('on a host the deployment does not list, nothing is settled even behind a trusted proxy that says https', () => {
     const headers = {
       host: 'edge.example.net',
       'x-forwarded-proto': 'https',
       cookie: 'session_token=tok',
     }
-    expect(
-      plan(headers, { CLIENT_URL: '', TRUST_PROXY: '1' })?.endTokens,
-    ).toEqual(['tok'])
-    expect(plan(headers, { CLIENT_URL: '' })).toBeNull()
+    expect(plan(headers, { TRUST_PROXY: '1' })).toBeNull()
+    expect(plan(headers)).toBeNull()
   })
 
-  it('over plain http nothing is cleared or ended: one plain cookie is the LAN user, two is a lockout (R10-S2)', () => {
+  it('over plain http nothing is cleared or ended: one plain cookie is the LAN user, two is a lockout', () => {
     const lan = { host: '192.168.1.20:3000' }
     expect(plan({ ...lan, cookie: 'session_token=tok' })).toBeNull()
     expect(
@@ -395,7 +416,7 @@ describe('untrustedCookiePlan: a plain cookie is never honoured on an https host
     ).toBeNull()
   })
 
-  it('a foreign Origin settles nothing, so a sibling page cannot end or clear cookies (R10-S3)', () => {
+  it('a foreign Origin settles nothing, so a sibling page cannot end or clear cookies', () => {
     expect(
       plan({
         ...https,
@@ -444,5 +465,47 @@ describe('hasConflictingSessionCookies', () => {
       conflict({ host: '192.168.1.20:3000', cookie: 'session_token=a' }),
     ).toBe(false)
     expect(conflict({ host: 'board.example.com', cookie: two })).toBe(false)
+  })
+})
+
+describe('a host the deployment does not list, in production', () => {
+  const prod = {
+    NODE_ENV: 'production',
+    CLIENT_URL: 'https://board.example.com,http://192.168.1.20:3000',
+  } as NodeJS.ProcessEnv
+  const alias = { host: 'alias.example.com' }
+  const request = (headers: Record<string, string>) =>
+    new Request('http://app/', { headers })
+
+  it('reads no cookie under either name', () => {
+    expect(
+      parseSessionCookie('__Host-session_token=a; session_token=b', null),
+    ).toBeNull()
+  })
+
+  it('sets no cookie', () => {
+    expect(() =>
+      buildSetCookieHeader(
+        'tok',
+        false,
+        request({ ...alias, origin: 'https://alias.example.com' }),
+        prod,
+      ),
+    ).toThrow('alias.example.com')
+  })
+
+  it('is not a cookie conflict and settles nothing', () => {
+    const headers = { ...alias, cookie: 'session_token=a; session_token=b' }
+    expect(hasConflictingSessionCookies(request(headers), prod)).toBe(false)
+    expect(untrustedCookiePlan(request(headers), prod)).toBeNull()
+  })
+
+  it('a listed host still reads its own cookie', () => {
+    expect(requestScheme(request({ host: 'board.example.com' }), prod)).toBe(
+      'https',
+    )
+    expect(requestScheme(request({ host: '192.168.1.20:3000' }), prod)).toBe(
+      'http',
+    )
   })
 })

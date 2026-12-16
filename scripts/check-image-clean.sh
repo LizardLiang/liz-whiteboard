@@ -75,7 +75,7 @@ trap 'exit 143' TERM
 boot_and_probe() {
   label="$1"
   shift
-  id="$(docker run -d "$@" "$IMAGE")"
+  id="$(docker run -d -e APP_BASE_URL=http://localhost:3000 "$@" "$IMAGE")"
   CONTAINERS="$CONTAINERS $id"
   if ! OUT="$(docker exec "$id" bun -e "$PROBE" 2>&1)"; then
     echo "FAIL  $label: $OUT" >&2
@@ -89,6 +89,17 @@ boot_and_probe() {
   fi
   echo "PASS  $label ($OUT, every one answers 200 with the right content type)"
 }
+
+# Production with no APP_BASE_URL / CLIENT_URL must refuse to start and say what to set.
+id="$(docker run -d "$IMAGE")"
+CONTAINERS="$CONTAINERS $id"
+code="$(docker wait "$id")"
+if [ "$code" = "0" ] || ! docker logs "$id" 2>&1 | grep -q 'APP_BASE_URL'; then
+  echo "FAIL  the image started in production with no APP_BASE_URL/CLIENT_URL (exit $code)" >&2
+  docker logs "$id" 2>&1 | tail -n 20 >&2
+  exit 1
+fi
+echo "PASS  no APP_BASE_URL/CLIENT_URL: the image refuses to start (exit $code) and names the variable"
 
 boot_and_probe "SSR assets of /login exist"
 boot_and_probe "SEED_ON_START=true boots (seed.ts is in the image)" \

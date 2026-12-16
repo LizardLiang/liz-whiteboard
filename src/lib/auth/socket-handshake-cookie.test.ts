@@ -65,7 +65,7 @@ describe('authenticateSocketHandshake cookie names', () => {
     expect(validateSessionToken).toHaveBeenCalledWith('lan')
   })
 
-  it('R10-S1: a configured https host refuses a plain cookie on a polling handshake with no Origin', async () => {
+  it('a configured https host refuses a plain cookie on a polling handshake with no Origin', async () => {
     vi.stubEnv('CLIENT_URL', 'https://board.example.com')
     const err = await handshake({
       cookie: 'session_token=planted',
@@ -75,7 +75,7 @@ describe('authenticateSocketHandshake cookie names', () => {
     expect(validateSessionToken).not.toHaveBeenCalled()
   })
 
-  it('R10-S1: the same host accepts the __Host- cookie with no Origin', async () => {
+  it('the same host accepts the __Host- cookie with no Origin', async () => {
     vi.stubEnv('CLIENT_URL', 'https://board.example.com')
     const err = await handshake({
       cookie: 'session_token=planted; __Host-session_token=real',
@@ -83,5 +83,23 @@ describe('authenticateSocketHandshake cookie names', () => {
     })
     expect(err).toBeUndefined()
     expect(validateSessionToken).toHaveBeenCalledWith('real')
+  })
+
+  it('in production a host the deployment does not list authenticates no cookie, on a polling handshake or with an Origin', async () => {
+    vi.stubEnv('NODE_ENV', 'production')
+    vi.stubEnv('CLIENT_URL', 'https://board.example.com')
+    for (const headers of [
+      { cookie: '__Host-session_token=real', host: 'alias.example.com' },
+      { cookie: 'session_token=lan', host: '192.168.1.20:3000' },
+      {
+        cookie: '__Host-session_token=real',
+        host: 'alias.example.com',
+        origin: 'https://alias.example.com',
+      },
+    ]) {
+      const err = await handshake(headers)
+      expect(err?.message).toBe(UNAUTHORIZED_HANDSHAKE)
+    }
+    expect(validateSessionToken).not.toHaveBeenCalled()
   })
 })

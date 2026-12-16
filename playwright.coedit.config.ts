@@ -44,6 +44,8 @@ export default defineConfig({
   webServer: {
     command: `bun run build && PORT=${COEDIT_PORT} ./node_modules/.bin/dotenv -e .env.local -- bun run server.prod.ts`,
     url: COEDIT_BASE_URL,
+    // A production server signs in only the addresses it is told about.
+    env: { APP_BASE_URL: COEDIT_BASE_URL },
     reuseExistingServer: false,
     timeout: 300_000,
   },

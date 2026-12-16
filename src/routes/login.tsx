@@ -2,7 +2,7 @@
 // Login page — public route (no auth required)
 
 import { Link, createFileRoute } from '@tanstack/react-router'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { z } from 'zod'
 import { getSessionCookieConflict, loginUser } from './api/auth'
 import { Button } from '@/components/ui/button'
@@ -28,7 +28,7 @@ export const Route = createFileRoute('/login')({
 
 function LoginPage() {
   const { redirect: rawRedirect } = Route.useSearch()
-  const cookieConflict = Route.useLoaderData()
+  const pageConflict = Route.useLoaderData()
   // S1: reject any redirect that isn't same-origin-relative (blocks
   // "//evil.com" and "/\evil.com" open-redirect payloads) before it's ever
   // handed to window.location.assign, which — unlike router.navigate — honors
@@ -45,6 +45,12 @@ function LoginPage() {
   const [rememberMe, setRememberMe] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  // The page request does not carry a cookie scoped to the server-function path,
+  // so the browser asks once more, the way every later call is made.
+  const [fnConflict, setFnConflict] = useState(false)
+  useEffect(() => {
+    getSessionCookieConflict().then(setFnConflict, () => undefined)
+  }, [])
 
   const emailRef = useRef<HTMLInputElement>(null)
   const passwordRef = useRef<HTMLInputElement>(null)
@@ -112,7 +118,8 @@ function LoginPage() {
   }
 
   const notice =
-    error ?? (cookieConflict ? SESSION_COOKIE_CONFLICT_MESSAGE : null)
+    error ??
+    (pageConflict || fnConflict ? SESSION_COOKIE_CONFLICT_MESSAGE : null)
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">

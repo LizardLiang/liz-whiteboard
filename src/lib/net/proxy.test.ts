@@ -1,7 +1,25 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { trustedForwardedEntry } from './proxy'
+import { parseTrustedHops, trustedForwardedEntry } from './proxy'
 
+describe('parseTrustedHops', () => {
+  it.each([
+    ['1', 1],
+    ['true', 1],
+    ['TRUE', 1],
+    ['2', 2],
+    [' 3 ', 3],
+    ['0', 0],
+    ['off', 0],
+    ['no', 0],
+    ['disabled', 0],
+    ['-2', 0],
+    ['2x', 0],
+    [undefined, 0],
+  ])('parses %j as %i hops', (value, hops) => {
+    expect(parseTrustedHops(value)).toBe(hops)
+  })
+})
 describe('trustedForwardedEntry', () => {
   it('is null when no proxy is trusted', () => {
     expect(trustedForwardedEntry('1.2.3.4', undefined)).toBeNull()

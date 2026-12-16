@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   assertConsistentOrigins,
+  assertDeploymentOrigins,
   configuredHostScheme,
   configuredOrigins,
   hostnameOfHost,
@@ -40,9 +41,13 @@ describe('isOriginAllowed (production)', () => {
     expect(isOriginAllowed('https://c.example', 'x', env)).toBe(false)
   })
 
-  it('accepts the origin that matches the request Host when nothing is configured', () => {
-    expect(isOriginAllowed('https://app.example', 'app.example', prod())).toBe(
+  it('accepts the origin that matches the request Host only when that Host is listed', () => {
+    const env = prod({ APP_BASE_URL: 'https://app.example' })
+    expect(isOriginAllowed('https://app.example', 'app.example', env)).toBe(
       true,
+    )
+    expect(isOriginAllowed('https://app.example', 'app.example', prod())).toBe(
+      false,
     )
   })
 
@@ -104,13 +109,12 @@ describe('isOriginAllowed: Host must be a configured host (DNS rebinding)', () =
     ).toBe(false)
   })
 
-  it('keeps the Host match outside production, or with nothing configured', () => {
+  it('keeps the Host match outside production', () => {
     const dev = {
       NODE_ENV: 'development',
       APP_BASE_URL: 'https://board.example.com',
     } as NodeJS.ProcessEnv
     expect(isOriginAllowed('http://evil.test', 'evil.test', dev)).toBe(true)
-    expect(isOriginAllowed('http://evil.test', 'evil.test', prod())).toBe(true)
   })
 })
 
@@ -208,7 +212,18 @@ describe('assertConsistentOrigins', () => {
       APP_BASE_URL: 'http://ok.example',
     } as NodeJS.ProcessEnv
     expect(() => assertConsistentOrigins(env)).toThrow(
-      /host\.example: https:\/\/host\.example:8443, http:\/\/host\.example:3000/,
+      /host\.example: CLIENT_URL has https:\/\/host\.example:8443, http:\/\/host\.example:3000/,
+    )
+  })
+
+  it('names the variable that holds each entry', () => {
+    expect(() =>
+      assertConsistentOrigins({
+        CLIENT_URL: 'http://h.example:3000',
+        APP_BASE_URL: 'https://h.example',
+      } as NodeJS.ProcessEnv),
+    ).toThrow(
+      /CLIENT_URL has http:\/\/h\.example:3000; APP_BASE_URL has https:\/\/h\.example/,
     )
   })
 
@@ -220,6 +235,41 @@ describe('assertConsistentOrigins', () => {
     ).toBe('https')
   })
 })
+describe('assertDeploymentOrigins', () => {
+  it('refuses a production process with no origin listed, saying what to set', () => {
+    expect(() => assertDeploymentOrigins(prod())).toThrow(/APP_BASE_URL/)
+    expect(() => assertDeploymentOrigins(prod())).toThrow(/CLIENT_URL/)
+    expect(() => assertDeploymentOrigins(prod())).toThrow(/docker run/)
+  })
+
+  it('refuses a production process whose only entries are not origins', () => {
+    expect(() =>
+      assertDeploymentOrigins(prod({ CLIENT_URL: 'localhost:3000' })),
+    ).toThrow(/APP_BASE_URL/)
+  })
+
+  it('passes a production process with an origin listed, in either variable', () => {
+    expect(() =>
+      assertDeploymentOrigins(prod({ APP_BASE_URL: 'https://a.example' })),
+    ).not.toThrow()
+    expect(() =>
+      assertDeploymentOrigins(prod({ CLIENT_URL: 'http://192.168.1.2:3000' })),
+    ).not.toThrow()
+  })
+
+  it('does not require a listed origin outside production, but still refuses a mixed hostname', () => {
+    expect(() =>
+      assertDeploymentOrigins({ NODE_ENV: 'development' } as NodeJS.ProcessEnv),
+    ).not.toThrow()
+    expect(() =>
+      assertDeploymentOrigins({
+        NODE_ENV: 'development',
+        CLIENT_URL: 'http://h.example,https://h.example',
+      } as NodeJS.ProcessEnv),
+    ).toThrow(/both http and https/)
+  })
+})
+
 describe('a CLIENT_URL entry with no origin', () => {
   it('is dropped, so reading the cookie of a request never throws', () => {
     const env = {

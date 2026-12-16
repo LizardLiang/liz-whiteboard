@@ -6,6 +6,7 @@ import viteTsConfigPaths from 'vite-tsconfig-paths'
 import tailwindcss from '@tailwindcss/vite'
 import { version } from './package.json'
 import { APP_IMG_CSP } from './src/lib/csp'
+import { assertDeploymentOrigins } from './src/lib/net/origins'
 import type { Plugin } from 'vite'
 
 /**
@@ -26,6 +27,9 @@ function socketIOPlugin(): Plugin {
   return {
     name: 'socket-io',
     configureServer(viteDevServer) {
+      // A hostname listed as both http and https fails the dev server too, not
+      // only server.dev.ts.
+      assertDeploymentOrigins()
       return async () => {
         const { httpServer } = viteDevServer
 

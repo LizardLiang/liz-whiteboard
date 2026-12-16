@@ -16,8 +16,15 @@ export default async function globalSetupHttps(_config: FullConfig) {
   if (process.env.E2E_HTTPS_EXTERNAL_FRONT) return
 
   if (!opensslAvailable()) {
-    process.env.E2E_HTTPS_FRONT = 'missing'
-    return
+    // A security suite that skips and exits 0 proves nothing.
+    if (process.env.E2E_HTTPS_ALLOW_SKIP === '1') {
+      process.env.E2E_HTTPS_FRONT = 'missing'
+      return
+    }
+    throw new Error(
+      'openssl is not on PATH, so the TLS front has no certificate. Install openssl, ' +
+        'or set E2E_HTTPS_ALLOW_SKIP=1 to skip the https tests.',
+    )
   }
   const stop = await startHttpsFront(
     Number(HTTPS_TLS_PORT),

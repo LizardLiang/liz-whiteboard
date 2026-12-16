@@ -110,7 +110,7 @@ export function InvitePage() {
           <p className="mt-6 text-sm text-muted-foreground">
             Checking your account...
           </p>
-        ) : currentUser ? (
+        ) : currentUser && 'user' in currentUser ? (
           <Button
             className="mt-6 w-full"
             onClick={() => redeemMutation.mutate()}

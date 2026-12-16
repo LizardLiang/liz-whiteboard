@@ -114,7 +114,7 @@ function RegisterPage() {
         data: submitted,
       })
 
-      if (response.error === 'ORIGIN_REFUSED') {
+      if (response.error === AUTH_ERROR_CODES.ORIGIN_REFUSED) {
         setErrors({ form: response.message })
       } else if (response.newUser) {
         // Genuine new user: auto-logged in, redirect to the caller-provided

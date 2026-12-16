@@ -12,7 +12,7 @@
 // Viewport is 1600×1000: the "Version history" toolbar button sits in the
 // toolbar's right overflow (~x=1413) and is off-screen at narrower widths.
 import { defineConfig, devices } from '@playwright/test'
-import { BASE_URL, STORAGE_STATE } from './e2e/fixtures'
+import { BASE_URL, STORAGE_STATE, lanUrl } from './e2e/fixtures'
 
 export default defineConfig({
   testDir: './e2e',
@@ -76,6 +76,10 @@ export default defineConfig({
   webServer: {
     command: 'bun run dev',
     url: BASE_URL,
+    // The addresses the specs open: BASE_URL and this machine's LAN address
+    // (session-cookie.spec.ts). A dev server accepts any local address; listing
+    // them keeps the run the same as one against a production build.
+    env: { CLIENT_URL: [BASE_URL, lanUrl()].filter(Boolean).join(',') },
     reuseExistingServer: true,
     timeout: 120_000,
   },

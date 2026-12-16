@@ -10,16 +10,24 @@ export const AUTH_ERROR_CODES = {
   VALIDATION_ERROR: 'VALIDATION_ERROR',
   AUTH_FAILED: 'AUTH_FAILED',
   LOCKED: 'LOCKED',
+  ORIGIN_REFUSED: 'ORIGIN_REFUSED',
 } as const
 
-/** What the sign-in and register pages show when the Origin check refuses. */
-export const ORIGIN_REFUSED_MESSAGE =
-  "This address isn't an allowed origin for this server — ask the admin to add it."
+/**
+ * What the sign-in and register pages show when the Origin check refuses.
+ * `address` is the host or origin the server does not know.
+ */
+export function originRefusedMessage(address: string): string {
+  return (
+    `${address.slice(0, 100)} is not an address this server signs people in on. ` +
+    'Ask the administrator to add it to APP_BASE_URL or CLIENT_URL.'
+  )
+}
 
 /** What a server function returns (not throws) when the Origin check refuses. */
 export type OriginRefused = {
   success: false
-  error: 'ORIGIN_REFUSED'
+  error: typeof AUTH_ERROR_CODES.ORIGIN_REFUSED
   message: string
 }
 
@@ -27,9 +35,9 @@ export type OriginRefused = {
 export const GENERIC_AUTH_FAILURE_MESSAGE =
   'Something went wrong. Please try again.'
 
-/** Shown on the sign-in page when the browser sends two session cookies. */
+/** Shown on the sign-in page when the browser sends more than one session cookie. */
 export const SESSION_COOKIE_CONFLICT_MESSAGE =
-  'Your browser sent two session cookies for this site, so you cannot be signed in. ' +
+  'Your browser sent more than one session cookie for this site, so you cannot be signed in. ' +
   'Clear the cookies for this site and sign in again.'
 
 export type AuthErrorCode =

@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "concurrently \"vite dev --host 0.0.0.0 --port 3000\" \"dotenv -e .env.local -- bun run server.dev.ts\"",
+    "dev": "concurrently --kill-others-on-fail \"vite dev --host 0.0.0.0 --port 3000\" \"dotenv -e .env.local -- bun run server.dev.ts\"",
     "dev:server": "dotenv -e .env.local -- bun run server.dev.ts",
     "build": "vite build",
     "serve": "vite preview",
@@ -20,7 +20,7 @@
     "post-cta-init": "npx create-db@latest",
     "db:seed": "dotenv -e .env.local -- bun seed.ts",
     "docker:build": "docker build -t liz-whiteboard:test .",
-    "docker:run": "docker run --rm -p 3000:3000 liz-whiteboard:test",
+    "docker:run": "docker run --rm -p 3000:3000 -e APP_BASE_URL=http://localhost:3000 liz-whiteboard:test",
     "docker:check": "sh scripts/check-image-clean.sh",
     "prepare": "bunx simple-git-hooks"
   },

@@ -13,11 +13,11 @@
 
 import { describe, expect, it } from 'vitest'
 import {
-  ORIGIN_REFUSED_MESSAGE,
   classifyQueryFailure,
   isForbiddenError,
   isThrownForbiddenError,
   isUnauthorizedError,
+  originRefusedMessage,
 } from './errors'
 
 class ForbiddenErrorLike extends Error {
@@ -130,7 +130,13 @@ describe('isForbiddenError / isUnauthorizedError (existing guards, sanity)', () 
 
 describe('the refusal message', () => {
   it('names the cause and what to do', () => {
-    expect(ORIGIN_REFUSED_MESSAGE).toContain("isn't an allowed origin")
-    expect(ORIGIN_REFUSED_MESSAGE).toContain('ask the admin')
+    const message = originRefusedMessage('192.168.1.20:3000')
+    expect(message).toContain('192.168.1.20:3000')
+    expect(message).toContain('Ask the administrator')
+    expect(message).toContain('APP_BASE_URL or CLIENT_URL')
+  })
+
+  it('cuts a long address', () => {
+    expect(originRefusedMessage('h'.repeat(500))).not.toContain('h'.repeat(101))
   })
 })

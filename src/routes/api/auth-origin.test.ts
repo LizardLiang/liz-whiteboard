@@ -11,7 +11,7 @@ import { db } from '@/db'
 import { makeUser, resetDb } from '@/test/db-helpers'
 import { hashPassword } from '@/lib/auth/password'
 import { createUserSession, validateSessionToken } from '@/lib/auth/session'
-import { SETTLE_FAILED } from '@/lib/auth/cookies'
+import { SETTLE_FAILED, currentUserState } from '@/lib/auth/cookies'
 import * as sessionData from '@/data/session'
 
 vi.mock('@tanstack/react-start/server', () => ({
@@ -61,8 +61,9 @@ beforeEach(() => {
     () => responseHeaders as never,
   )
   vi.stubEnv('NODE_ENV', 'production')
-  vi.stubEnv('APP_BASE_URL', '')
-  vi.stubEnv('CLIENT_URL', '')
+  // The deployment lists the https host users open and two plain-http hosts.
+  vi.stubEnv('APP_BASE_URL', 'https://board.example.com')
+  vi.stubEnv('CLIENT_URL', 'http://app.example,http://192.168.1.20:3000')
   vi.stubEnv('TRUST_PROXY', '')
 })
 
@@ -137,13 +138,15 @@ describe('Origin check on the cookie-setting server functions', () => {
   })
 
   it('login over an https Origin sets __Host-session_token with Secure', async () => {
-    vi.stubEnv('CLIENT_URL', 'https://board.example.com')
     makeUser({
       email: 'a@example.com',
       passwordHash: await hashPassword('secure123'),
     })
     vi.mocked(getRequest).mockReturnValue(
-      asRequest({ origin: 'https://board.example.com', host: 'app:3000' }),
+      asRequest({
+        origin: 'https://board.example.com',
+        host: 'board.example.com',
+      }),
     )
     await loginUser({
       data: { email: 'a@example.com', password: 'secure123', rememberMe: true },
@@ -154,13 +157,12 @@ describe('Origin check on the cookie-setting server functions', () => {
   })
 
   it('logout over https clears both cookie names and ends the session', async () => {
-    vi.stubEnv('CLIENT_URL', 'https://board.example.com')
     const user = makeUser({ email: 'a@example.com' })
     const { token } = await createUserSession(user.id, false)
     vi.mocked(getRequest).mockReturnValue(
       asRequest({
         origin: 'https://board.example.com',
-        host: 'app:3000',
+        host: 'board.example.com',
         cookie: `__Host-session_token=${token}`,
       }),
     )
@@ -177,10 +179,10 @@ describe('Origin check on the cookie-setting server functions', () => {
 const whoAmI = requireAuth(({ user }) => Promise.resolve(user.id))
 
 describe('a plain session_token over https is never a credential', () => {
-  const https = { origin: 'https://board.example.com', host: 'app:3000' }
-  beforeEach(() => {
-    vi.stubEnv('CLIENT_URL', 'https://board.example.com')
-  })
+  const https = {
+    origin: 'https://board.example.com',
+    host: 'board.example.com',
+  }
 
   it('a server function: a planted plain cookie is not signed in; it is cleared and its session ended', async () => {
     const attacker = makeUser({ email: 'attacker@example.com' })
@@ -252,13 +254,10 @@ describe('a plain session_token over https is never a credential', () => {
   })
 })
 
-describe('R10-S1: a configured https host reads only __Host-, on every request type', () => {
+describe('a configured https host reads only __Host-, on every request type', () => {
   // A page load, GET server function, attachment or /authorize carries no Origin
   // and, without TRUST_PROXY, no forwarded proto. The host alone decides.
   const noOrigin = { host: 'board.example.com' }
-  beforeEach(() => {
-    vi.stubEnv('CLIENT_URL', 'https://board.example.com')
-  })
 
   it('a planted plain cookie with no Origin and no proxy header is not a login', async () => {
     const attacker = makeUser({ email: 'attacker@example.com' })
@@ -295,9 +294,9 @@ describe('R10-S1: a configured https host reads only __Host-, on every request t
   })
 })
 
-describe('R10-S2: two plain cookies on plain http are never cleared', () => {
+describe('two plain cookies on plain http are never cleared', () => {
   beforeEach(() => {
-    vi.stubEnv('CLIENT_URL', 'https://board.example.com')
+    vi.stubEnv('CLIENT_URL', 'http://app.parent.test')
   })
 
   it('stays unauthenticated, sends no Set-Cookie and ends no session, even from a sibling Origin', async () => {
@@ -322,9 +321,8 @@ describe('R10-S2: two plain cookies on plain http are never cleared', () => {
   })
 })
 
-describe('R10-S3: only an allowed request settles cookies', () => {
+describe('only an allowed request settles cookies', () => {
   it('a foreign Origin on an https host neither clears nor ends a plain cookie', async () => {
-    vi.stubEnv('CLIENT_URL', 'https://board.example.com')
     const user = makeUser({ email: 'u@example.com' })
     const { token } = await createUserSession(user.id, false)
     vi.mocked(getRequest).mockReturnValue(
@@ -340,10 +338,9 @@ describe('R10-S3: only an allowed request settles cookies', () => {
   })
 })
 
-describe('R10-S4: a session that cannot be ended keeps its cookie and is reported', () => {
-  it('does not clear, throws, and the token still names the session until it is ended', async () => {
-    vi.stubEnv('CLIENT_URL', 'https://board.example.com')
-    vi.spyOn(console, 'error').mockImplementation(() => {})
+describe('a session that cannot be ended keeps its cookie', () => {
+  it('a read keeps going unauthenticated, does not clear, and the next request ends the session', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
     const attacker = makeUser({ email: 'attacker@example.com' })
     const { token } = await createUserSession(attacker.id, false)
     vi.mocked(getRequest).mockReturnValue(
@@ -355,7 +352,11 @@ describe('R10-S4: a session that cannot be ended keeps its cookie and is reporte
     const fail = vi
       .spyOn(sessionData, 'deleteAuthSessionStrict')
       .mockRejectedValueOnce(new Error('disk gone'))
-    await expect(whoAmI({ data: undefined })).rejects.toThrow(SETTLE_FAILED)
+    expect(await whoAmI({ data: undefined })).toEqual({
+      error: 'UNAUTHORIZED',
+      status: 401,
+    })
+    expect(logged).toHaveBeenCalled()
     expect(setCookies()).toEqual([])
     expect(countSessionsFor(attacker.id)).toBe(1)
     expect(await validateSessionToken(token)).not.toBeNull()
@@ -370,7 +371,6 @@ describe('R10-S4: a session that cannot be ended keeps its cookie and is reporte
   })
 
   it('ends every token before clearing: one failing token leaves the clear out', async () => {
-    vi.stubEnv('CLIENT_URL', 'https://board.example.com')
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const user = makeUser({ email: 'u@example.com' })
     const a = await createUserSession(user.id, false)
@@ -384,14 +384,13 @@ describe('R10-S4: a session that cannot be ended keeps its cookie and is reporte
     const spy = vi
       .spyOn(sessionData, 'deleteAuthSessionStrict')
       .mockRejectedValueOnce(new Error('disk gone'))
-    await expect(whoAmI({ data: undefined })).rejects.toThrow(SETTLE_FAILED)
+    await whoAmI({ data: undefined })
     expect(setCookies()).toEqual([])
     expect(countSessionsFor(user.id)).toBe(1)
     spy.mockRestore()
   })
 
-  it('login: a failed settle creates no session (N10-11)', async () => {
-    vi.stubEnv('CLIENT_URL', 'https://board.example.com')
+  it('login: a failed settle creates no session', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const user = makeUser({
       email: 'a@example.com',
@@ -421,9 +420,8 @@ describe('R10-S4: a session that cannot be ended keeps its cookie and is reporte
     spy.mockRestore()
   })
 })
-describe('register: a failed settle writes nothing (reach check)', () => {
+describe('register: a failed settle writes nothing', () => {
   it('creates no user when a plain cookie cannot be ended', async () => {
-    vi.stubEnv('CLIENT_URL', 'https://board.example.com')
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const other = makeUser({ email: 'o@example.com' })
     const stale = await createUserSession(other.id, false)
@@ -452,5 +450,141 @@ describe('register: a failed settle writes nothing (reach check)', () => {
         .get('new@example.com'),
     ).toEqual({ c: 0 })
     spy.mockRestore()
+  })
+})
+
+describe('a read that cannot end a plain-cookie session', () => {
+  it('still serves the user their __Host- session', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const victim = makeUser({ email: 'victim@example.com' })
+    const own = await createUserSession(victim.id, false)
+    const stale = await createUserSession(victim.id, false)
+    vi.mocked(getRequest).mockReturnValue(
+      asRequest({
+        host: 'board.example.com',
+        cookie: `session_token=${stale.token}; __Host-session_token=${own.token}`,
+      }),
+    )
+    const spy = vi
+      .spyOn(sessionData, 'deleteAuthSessionStrict')
+      .mockRejectedValueOnce(new Error('disk gone'))
+    expect(await whoAmI({ data: undefined })).toBe(victim.id)
+    expect(setCookies()).toEqual([])
+    spy.mockRestore()
+  })
+})
+
+describe('a plain cookie that names no live session', () => {
+  it('is left alone: no Set-Cookie and no further work on later requests', async () => {
+    const user = makeUser({ email: 'u@example.com' })
+    const dead = await createUserSession(user.id, false)
+    vi.mocked(getRequest).mockReturnValue(
+      asRequest({
+        host: 'board.example.com',
+        cookie: `session_token=${dead.token}`,
+      }),
+    )
+    // First request: the session is live, so it is ended and the cookie cleared.
+    await whoAmI({ data: undefined })
+    expect(setCookies()).toHaveLength(1)
+    responseHeaders = new Headers()
+    // The sibling's cookie is still in the jar: the session is gone, nothing more to do.
+    await whoAmI({ data: undefined })
+    await whoAmI({ data: undefined })
+    expect(setCookies()).toEqual([])
+  })
+})
+
+describe('a host the deployment does not list (production)', () => {
+  const alias = { host: 'alias.example.com' }
+
+  it('authenticates neither cookie name, on a page read or a server function', async () => {
+    const user = makeUser({ email: 'u@example.com' })
+    const { token } = await createUserSession(user.id, false)
+    for (const cookie of [
+      `__Host-session_token=${token}`,
+      `session_token=${token}`,
+    ]) {
+      vi.mocked(getRequest).mockReturnValue(asRequest({ ...alias, cookie }))
+      expect(await whoAmI({ data: undefined })).toEqual({
+        error: 'UNAUTHORIZED',
+        status: 401,
+      })
+      expect(await currentUserState(getRequest())).toBeNull()
+    }
+    expect(setCookies()).toEqual([])
+    expect(countSessionsFor(user.id)).toBe(1)
+  })
+
+  it('refuses login and register with a message naming the host and the variables, setting no cookie', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const user = makeUser({
+      email: 'a@example.com',
+      passwordHash: await hashPassword('secure123'),
+    })
+    vi.mocked(getRequest).mockReturnValue(
+      asRequest({ ...alias, origin: 'https://alias.example.com' }),
+    )
+    let message = ''
+    try {
+      await loginUser({
+        data: {
+          email: 'a@example.com',
+          password: 'secure123',
+          rememberMe: false,
+        },
+      })
+    } catch (thrown) {
+      message = String(thrown)
+    }
+    expect(message).toBe('ORIGIN_REFUSED')
+    expect(setCookies()).toEqual([])
+    expect(countSessionsFor(user.id)).toBe(0)
+    expect(
+      await refused(() =>
+        registerUser({
+          data: {
+            username: 'mallory',
+            email: 'm@example.com',
+            password: 'secure123',
+            confirmPassword: 'secure123',
+          } as never,
+        }),
+      ),
+    ).toBe(true)
+  })
+
+  it('refuses a request with no Origin as well, and a logout', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.mocked(getRequest).mockReturnValue(asRequest(alias))
+    expect(await refused(() => logoutUser())).toBe(true)
+    expect(setCookies()).toEqual([])
+  })
+})
+
+describe('currentUserState reports a cookie conflict', () => {
+  const lan = { host: '192.168.1.20:3000' }
+
+  it('returns { conflict: true } for two plain cookies on a plain-http host', async () => {
+    vi.mocked(getRequest).mockReturnValue(
+      asRequest({
+        ...lan,
+        cookie: 'session_token=a; session_token=b',
+      }),
+    )
+    expect(await currentUserState(getRequest())).toEqual({ conflict: true })
+  })
+
+  it('returns the user for one cookie and null for none', async () => {
+    const user = makeUser({ email: 'u@example.com' })
+    const { token } = await createUserSession(user.id, false)
+    vi.mocked(getRequest).mockReturnValue(
+      asRequest({ ...lan, cookie: `session_token=${token}` }),
+    )
+    expect(await currentUserState(getRequest())).toEqual({
+      user: expect.objectContaining({ id: user.id }),
+    })
+    vi.mocked(getRequest).mockReturnValue(asRequest(lan))
+    expect(await currentUserState(getRequest())).toBeNull()
   })
 })

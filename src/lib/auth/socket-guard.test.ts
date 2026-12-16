@@ -42,7 +42,7 @@ describe('allowSocketRequest agrees with the login Origin check', () => {
     expect(allowed('https://board.example.com', 'app:3000')).toBe(true)
   })
 
-  it('logs a refused handshake once, naming the Origin and Host (P10-1)', () => {
+  it('logs a refused handshake once, naming the Origin and Host', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     process.env.NODE_ENV = 'production'
     process.env.APP_BASE_URL = 'https://board.example.com'

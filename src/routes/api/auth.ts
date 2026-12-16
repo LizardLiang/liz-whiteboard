@@ -35,7 +35,7 @@ export const registerUser = createServerFn({ method: 'POST' })
     const refused = refuseForeignOrigin(getRequest())
     if (refused) return refused
     // Before any write: a session that cannot be ended fails the call cleanly.
-    await settleSessionCookies(getRequest())
+    await settleSessionCookies(getRequest(), { strict: true })
 
     // Check for duplicate email (anti-enumeration)
     const existingUser = await findUserByEmail(data.email)
@@ -120,7 +120,7 @@ export const loginUser = createServerFn({ method: 'POST' })
     // A foreign Origin is refused before anything is read or written.
     const refused = refuseForeignOrigin(getRequest())
     if (refused) return refused
-    await settleSessionCookies(getRequest())
+    await settleSessionCookies(getRequest(), { strict: true })
 
     // Find user (return generic error if not found — anti-enumeration)
     const user = await findUserByEmail(data.email)
@@ -197,23 +197,23 @@ export const logoutUser = createServerFn({ method: 'POST' }).handler(
 
 /**
  * Get the currently authenticated user.
- * Returns null if not authenticated (does not throw).
+ * Returns null if not authenticated (does not throw), or { conflict: true }\n * when the browser's cookies are the reason.
  *
  * @requires authenticated
  */
 export const getCurrentUser = createServerFn({ method: 'GET' }).handler(
   async () => {
     const { getRequest } = await import('@tanstack/react-start/server')
-    const { authenticateRequest } = await import('@/lib/auth/cookies')
-
-    const authResult = await authenticateRequest(getRequest())
-    return authResult ? { user: authResult.user } : null
+    const { currentUserState } = await import('@/lib/auth/cookies')
+    return currentUserState(getRequest())
   },
 )
 
 /**
- * True when the browser sends two plain session cookies, which signs the user
- * out of every request: the sign-in page says why.
+ * True when the browser sends more than one plain session cookie, which signs
+ * the user out of every request: the sign-in page says why. The sign-in page
+ * asks again from the browser, because a cookie scoped to the server-function
+ * path is not sent with the page request.
  *
  * @requires unauthenticated
  */

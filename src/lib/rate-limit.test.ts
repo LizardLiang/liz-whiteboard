@@ -10,7 +10,6 @@ import {
   extractClientIp,
   resetSharedEdgeWarning,
 } from './rate-limit'
-import { parseTrustedHops } from '@/lib/net/proxy'
 
 describe('extractClientIp: a client keyed by an address inside the stack (R6-2)', () => {
   const savedSubnet = process.env.STACK_SUBNET
@@ -200,24 +199,7 @@ describe('extractClientIp: TRUST_PROXY gate (S15)', () => {
   })
 })
 
-describe('TRUST_PROXY hop count (N7, S-1)', () => {
-  it.each([
-    ['1', 1],
-    ['true', 1],
-    ['TRUE', 1],
-    ['2', 2],
-    [' 3 ', 3],
-    ['0', 0],
-    ['off', 0],
-    ['no', 0],
-    ['disabled', 0],
-    ['-2', 0],
-    ['2x', 0],
-    [undefined, 0],
-  ])('parses %j as %i hops', (value, hops) => {
-    expect(parseTrustedHops(value)).toBe(hops)
-  })
-
+describe('TRUST_PROXY hop count', () => {
   const request = (xff: string) =>
     new Request('http://localhost/', { headers: { 'x-forwarded-for': xff } })
 

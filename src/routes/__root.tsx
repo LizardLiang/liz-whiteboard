@@ -83,7 +83,8 @@ export const Route = createRootRouteWithContext<MyRouterContext>()({
 
     // Check current session
     const result = await getCurrentUser()
-    if (!result) {
+    // `{ conflict: true }` is signed out too; the sign-in page says why.
+    if (!result || !('user' in result)) {
       throw redirect({
         to: '/login',
         search: { redirect: location.pathname },

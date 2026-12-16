@@ -137,6 +137,24 @@ async function resolveClientForAuthorize(
 }
 
 /**
+ * The issuer's own /authorize URL for this request, when the issuer is https
+ * and the request arrived on another host; null when it should be handled here.
+ * Compared by host, not origin: a proxy that hides the scheme must not loop.
+ */
+function authorizeUrlAtIssuer(issuer: string, url: URL): string | null {
+  let issuerUrl: URL
+  try {
+    issuerUrl = new URL(issuer)
+  } catch {
+    return null
+  }
+  if (issuerUrl.protocol !== 'https:' || issuerUrl.host === url.host) {
+    return null
+  }
+  return new URL('/authorize' + url.search, issuerUrl.origin).toString()
+}
+
+/**
  * Validate the session cookie. Moved before the trust gate (consent,
  * like a login redirect, must never be shown to a logged-out user): an
  * anonymous request for ANY client (trusted or not) is bounced to /login
@@ -147,12 +165,7 @@ async function requireSessionUser(
   request: Request,
   url: URL,
 ): Promise<{ user: AuthUser } | { redirectResponse: Response }> {
-  const { parseSessionCookie, requestScheme } = await import(
-    '@/lib/auth/cookies'
-  )
-  const { getOAuthConfig } = await import('@/lib/oauth/config')
-  const { originScheme } = await import('@/lib/net/origins')
-  const { validateSessionToken } = await import('@/lib/auth/session')
+  const { getSessionFromCookie } = await import('@/lib/auth/cookies')
 
   const toLoginRedirect = (): Response => {
     const loginUrl = new URL('/login', url.origin)
@@ -160,23 +173,10 @@ async function requireSessionUser(
     return Response.redirect(loginUrl.toString(), 302)
   }
 
-  const cookieHeader = request.headers.get('cookie')
-  // A code is issued only from the `__Host-` cookie when the issuer is https,
-  // whatever Host the request arrived with.
-  const scheme =
-    originScheme(getOAuthConfig().issuer) === 'https'
-      ? 'https'
-      : requestScheme(request)
-  const sessionToken = parseSessionCookie(cookieHeader, scheme)
-  if (!sessionToken) {
-    return { redirectResponse: toLoginRedirect() }
-  }
-
-  const authResult = await validateSessionToken(sessionToken)
+  const authResult = await getSessionFromCookie(request)
   if (!authResult) {
     return { redirectResponse: toLoginRedirect() }
   }
-
   return { user: authResult.user }
 }
 
@@ -395,6 +395,12 @@ export const Route = createFileRoute('/authorize')({
 
         const { getOAuthConfig } = await import('@/lib/oauth/config')
         const config = getOAuthConfig()
+
+        // An https issuer is the one place a code is issued: a request that
+        // reached another host (a listed http LAN address) goes there, where
+        // only the `__Host-` cookie counts.
+        const issuerAuthorize = authorizeUrlAtIssuer(config.issuer, url)
+        if (issuerAuthorize) return Response.redirect(issuerAuthorize, 302)
 
         // ── Resolution ordering (mcp-oauth-open-cimd, 2026-08-19) ──
         // Resolving an UNTRUSTED CIMD client_id means fetching a URL the

@@ -17,13 +17,31 @@ export function toOrigin(value: string): string | null {
  * Scheme of an Origin header value; null for a missing value, the literal
  * `null` a browser sends from an opaque origin, or anything unparseable.
  */
-export function originScheme(
-  value: string | null | undefined,
-): 'https' | 'http' | null {
+export function originScheme(value: string | null | undefined): Scheme | null {
   const origin = value ? toOrigin(value) : null
   if (origin?.startsWith('https://')) return 'https'
   if (origin?.startsWith('http://')) return 'http'
   return null
+}
+
+/** The two schemes a session cookie is decided by. */
+export type Scheme = 'https' | 'http'
+
+/** The origins in one variable's value (a comma list), unparseable entries dropped. */
+function originsOfList(value: string | undefined): Array<string> {
+  const found: Array<string> = []
+  for (const entry of (value ?? '').split(',')) {
+    if (!entry.trim()) continue
+    const origin = toOrigin(entry)
+    // A non-hierarchical entry ("mailto:x", "localhost:3000") has the opaque origin "null".
+    if (origin && origin !== 'null') found.push(origin)
+  }
+  return found
+}
+
+/** What the memoised answers below are keyed on. */
+function originsKey(env: NodeJS.ProcessEnv): string {
+  return `${env.CLIENT_URL ?? ''}\n${env.APP_BASE_URL ?? ''}`
 }
 
 /** The last answer of configuredOrigins, reused while the variables are unchanged. */
@@ -36,18 +54,12 @@ let originsMemo: { key: string; origins: ReadonlySet<string> } | null = null
 export function configuredOrigins(
   env: NodeJS.ProcessEnv = process.env,
 ): ReadonlySet<string> {
-  const key = `${env.CLIENT_URL ?? ''}\n${env.APP_BASE_URL ?? ''}`
+  const key = originsKey(env)
   if (originsMemo?.key === key) return originsMemo.origins
-  const origins = new Set<string>()
-  for (const entry of [
-    ...(env.CLIENT_URL ?? '').split(','),
-    env.APP_BASE_URL ?? '',
-  ]) {
-    if (!entry.trim()) continue
-    const origin = toOrigin(entry)
-    // A non-hierarchical entry ("mailto:x", "localhost:3000") has the opaque origin "null".
-    if (origin && origin !== 'null') origins.add(origin)
-  }
+  const origins = new Set<string>([
+    ...originsOfList(env.CLIENT_URL),
+    ...originsOfList(env.APP_BASE_URL),
+  ])
   originsMemo = { key, origins }
   return origins
 }
@@ -72,25 +84,20 @@ export function hostnameOfHost(host: string | null | undefined): string | null {
   }
 }
 
-type HostSchemes = ReadonlyMap<string, ReadonlySet<'http' | 'https'>>
+type HostSchemes = ReadonlyMap<string, ReadonlySet<Scheme>>
 
 let schemesMemo: { key: string; schemes: HostSchemes } | null = null
 
 /** Schemes the configured origins use, per hostname (cookies ignore ports). */
 function configuredHostSchemes(env: NodeJS.ProcessEnv): HostSchemes {
-  const key = `${env.CLIENT_URL ?? ''}\n${env.APP_BASE_URL ?? ''}`
+  const key = originsKey(env)
   if (schemesMemo?.key === key) return schemesMemo.schemes
-  const schemes = new Map<string, Set<'http' | 'https'>>()
+  const schemes = new Map<string, Set<Scheme>>()
   for (const origin of configuredOrigins(env)) {
     const url = new URL(origin)
-    const scheme =
-      url.protocol === 'https:'
-        ? 'https'
-        : url.protocol === 'http:'
-          ? 'http'
-          : null
+    const scheme = originScheme(origin)
     if (!scheme) continue
-    const seen = schemes.get(url.hostname) ?? new Set<'http' | 'https'>()
+    const seen = schemes.get(url.hostname) ?? new Set<Scheme>()
     seen.add(scheme)
     schemes.set(url.hostname, seen)
   }
@@ -102,13 +109,13 @@ function configuredHostSchemes(env: NodeJS.ProcessEnv): HostSchemes {
  * The scheme the deployment says a request's `Host` is served over: `https`
  * when the hostname appears in a configured https origin, `http` when only in
  * configured http origins, null when it is not configured at all. A hostname
- * configured both ways counts as https (`assertConsistentOrigins` refuses that
+ * configured both ways counts as https (`assertDeploymentOrigins` refuses that
  * configuration at boot).
  */
 export function configuredHostScheme(
   host: string | null | undefined,
   env: NodeJS.ProcessEnv = process.env,
-): 'https' | 'http' | null {
+): Scheme | null {
   const hostname = hostnameOfHost(host)
   if (!hostname) return null
   const seen = configuredHostSchemes(env).get(hostname)
@@ -116,11 +123,17 @@ export function configuredHostScheme(
   return seen.has('https') ? 'https' : 'http'
 }
 
+/** True when this process runs as a production deployment. */
+export function isProduction(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.NODE_ENV === 'production'
+}
+
 /**
  * Refuse a configuration that lists one hostname as both http and https. A
  * browser shares cookies between the ports of a hostname, so such a host cannot
  * keep a session on each scheme: the https side only reads `__Host-` cookies,
- * which would sign the http side out. Throws an Error naming the entries.
+ * which would sign the http side out. Throws an Error naming each entry and
+ * the variable that holds it.
  */
 export function assertConsistentOrigins(
   env: NodeJS.ProcessEnv = process.env,
@@ -128,17 +141,42 @@ export function assertConsistentOrigins(
   const conflicts: Array<string> = []
   for (const [hostname, seen] of configuredHostSchemes(env)) {
     if (seen.size < 2) continue
-    const entries = [...configuredOrigins(env)].filter(
-      (o) => new URL(o).hostname === hostname,
-    )
-    conflicts.push(`${hostname}: ${entries.join(', ')}`)
+    const holders: Array<string> = []
+    for (const name of ['CLIENT_URL', 'APP_BASE_URL'] as const) {
+      const entries = originsOfList(env[name]).filter(
+        (o) => new URL(o).hostname === hostname,
+      )
+      if (entries.length > 0) holders.push(`${name} has ${entries.join(', ')}`)
+    }
+    conflicts.push(`${hostname}: ${holders.join('; ')}`)
   }
   if (conflicts.length === 0) return
   throw new Error(
-    `CLIENT_URL / APP_BASE_URL list one hostname as both http and https (${conflicts.join('; ')}). ` +
+    `One hostname is listed as both http and https (${conflicts.join(' | ')}). ` +
       'A hostname can only be served over one scheme: cookies are shared between its ports, ' +
-      'and a host configured as https accepts only the __Host- session cookie. ' +
-      'Keep one scheme per hostname.',
+      'and a host listed as https accepts only the __Host- session cookie. ' +
+      'Remove the entry for the scheme the hostname is not served over.',
+  )
+}
+
+/**
+ * The checks every server process makes before it listens. A mixed hostname
+ * is refused everywhere. In production the deployment must also list the
+ * addresses users open: a request whose Host is not listed signs nobody in
+ * (see `requestSchemeOf`), so a production server with nothing listed would
+ * sign nobody in at all. Throws an Error that says what to set.
+ */
+export function assertDeploymentOrigins(
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  assertConsistentOrigins(env)
+  if (!isProduction(env) || configuredOrigins(env).size > 0) return
+  throw new Error(
+    'Production needs APP_BASE_URL (and CLIENT_URL for more addresses): neither is set, ' +
+      'so no address could sign anyone in. Set APP_BASE_URL to the address users open ' +
+      '(for example https://board.example.com), and list every other address ' +
+      '(a LAN IP, an extra DNS name) in CLIENT_URL, comma separated. ' +
+      'With docker run: -e APP_BASE_URL=https://board.example.com',
   )
 }
 
@@ -159,9 +197,15 @@ export function isDevOrigin(origin: string): boolean {
   }
 }
 
+let hostsMemo: { key: string; hosts: ReadonlySet<string> } | null = null
+
 /** Hosts (`host[:port]`, lower case) of the configured origins. */
-function configuredHosts(env: NodeJS.ProcessEnv): Set<string> {
-  return new Set([...configuredOrigins(env)].map((o) => new URL(o).host))
+function configuredHosts(env: NodeJS.ProcessEnv): ReadonlySet<string> {
+  const key = originsKey(env)
+  if (hostsMemo?.key === key) return hostsMemo.hosts
+  const hosts = new Set([...configuredOrigins(env)].map((o) => new URL(o).host))
+  hostsMemo = { key, hosts }
+  return hosts
 }
 
 /**
@@ -175,7 +219,7 @@ export function isAllowedOriginName(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   if (configuredOrigins(env).has(normalized)) return true
-  return env.NODE_ENV !== 'production' && isDevOrigin(normalized)
+  return !isProduction(env) && isDevOrigin(normalized)
 }
 
 /**
@@ -187,9 +231,8 @@ export function isAllowedOriginName(
  * An origin that is not named by configuration passes only as same-origin with
  * the request's own Host. In production with configured origins the Host must
  * itself be a configured host: otherwise a DNS-rebinding page, whose Origin and
- * Host both carry the attacker's name, would count as same-origin. With
- * nothing configured (or outside production) the Host match stands, so a
- * deployment without CLIENT_URL still works from its public address.
+ * Host both carry the attacker's name, would count as same-origin. Outside
+ * production the Host match stands, so a dev server works from any address.
  */
 export function isOriginAllowed(
   origin: string | undefined,
@@ -204,7 +247,5 @@ export function isOriginAllowed(
   const originHost = new URL(normalized).host.toLowerCase()
   const requestHost = host.toLowerCase()
   if (originHost !== requestHost) return false
-  const mustBeConfigured =
-    env.NODE_ENV === 'production' && configuredOrigins(env).size > 0
-  return !mustBeConfigured || configuredHosts(env).has(requestHost)
+  return !isProduction(env) || configuredHosts(env).has(requestHost)
 }

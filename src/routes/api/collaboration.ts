@@ -96,7 +96,6 @@ import {
 } from '@/lib/auth/socket-guard'
 import { findEffectiveRole } from '@/data/permission'
 import { hasMinimumRole } from '@/lib/auth/permissions'
-import { assertConsistentOrigins } from '@/lib/net/origins'
 import { getWhiteboardProjectId } from '@/data/resolve-project'
 import { setupCanvasNamespace } from '@/lib/canvas-board/handlers'
 import { setupIssueNamespace } from '@/lib/issue-board/handlers'
@@ -191,8 +190,6 @@ declare global {
  * @returns Socket.IO server instance
  */
 export function initializeSocketIO(httpServer: HTTPServer): SocketIOServer {
-  // A hostname listed as both http and https is a failed boot, not a guess.
-  assertConsistentOrigins()
   if (io) {
     return io
   }

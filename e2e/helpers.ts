@@ -1,7 +1,7 @@
 // e2e/helpers.ts
 // Shared steps for specs that sign in through the real /login form.
 import { expect } from '@playwright/test'
-import type { Page } from '@playwright/test'
+import type { BrowserContext, Page } from '@playwright/test'
 
 /**
  * Sign in through the /login form and click Sign in. Returns once the click is
@@ -30,4 +30,59 @@ export async function signIn(
   await password.pressSequentially(creds.password)
   await expect(button).toBeEnabled({ timeout: 10_000 })
   await button.click()
+}
+
+/**
+ * Plant a plain `session_token` cookie the way a network attacker or a sibling
+ * subdomain does: a cookie the server never set, with the Domain and Path the
+ * planter chose. `value` is usually a session token the planter owns.
+ */
+export async function plantPlainCookie(
+  context: BrowserContext,
+  {
+    value,
+    domain,
+    path = '/',
+    httpOnly = false,
+  }: { value: string; domain: string; path?: string; httpOnly?: boolean },
+): Promise<void> {
+  await context.addCookies([
+    {
+      name: 'session_token',
+      value,
+      domain,
+      path,
+      secure: false,
+      httpOnly,
+      sameSite: 'Lax',
+    },
+  ])
+}
+
+/** Hosts a browser under test may reach: this machine and the `.test` names the suites map to it. */
+function isLocalTestHost(hostname: string): boolean {
+  return (
+    hostname === 'localhost' ||
+    /^127\.\d+\.\d+\.\d+$/.test(hostname) ||
+    hostname.endsWith('.test')
+  )
+}
+
+/**
+ * Abort every request the context makes to a host outside this machine, so a
+ * redirect (an OAuth callback, for instance) can never leave for a real site.
+ * Call it on every context a spec creates by hand.
+ */
+export async function blockExternalHosts(
+  context: BrowserContext,
+): Promise<void> {
+  await context.route('**/*', (route) => {
+    const { protocol, hostname } = new URL(route.request().url())
+    const local =
+      protocol === 'data:' ||
+      protocol === 'blob:' ||
+      protocol === 'about:' ||
+      isLocalTestHost(hostname)
+    return local ? route.fallback() : route.abort('blockedbyclient')
+  })
 }

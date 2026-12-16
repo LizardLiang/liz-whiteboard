@@ -3,6 +3,8 @@
 // random) so the seed script and the specs agree without passing state
 // between the Node (Playwright) and Bun (seed) runtimes.
 
+import { networkInterfaces } from 'node:os'
+
 // Default matches `bun run dev`, which serves Vite on 3000 (server.prod.ts also
 // defaults to 3000; server.dev.ts is the separate Socket.IO process on 3010).
 // Nothing in this repo serves 3001 — the previous default meant the plain
@@ -11,6 +13,24 @@
 // broken suite. The coedit and cimd suites are unaffected: they carry their own
 // base URLs (COEDIT_PORT in fixtures-collab.ts, 3099 in playwright.cimd.config.ts).
 export const BASE_URL = process.env.E2E_BASE_URL ?? 'http://localhost:3000'
+
+const PRIVATE_IPV4 =
+  /^(10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)$/
+
+// The LAN address of this machine on the BASE_URL port (E2E_LAN_URL overrides),
+// or null when it has no private IPv4 address. A public address is never picked.
+export function lanUrl(): string | null {
+  if (process.env.E2E_LAN_URL) return process.env.E2E_LAN_URL
+  const port = new URL(BASE_URL).port || '80'
+  for (const addresses of Object.values(networkInterfaces())) {
+    for (const a of addresses ?? []) {
+      if (a.family === 'IPv4' && !a.internal && PRIVATE_IPV4.test(a.address)) {
+        return `http://${a.address}:${port}`
+      }
+    }
+  }
+  return null
+}
 
 export const E2E_USER = {
   username: 'e2e_dogfood',
