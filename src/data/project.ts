@@ -139,27 +139,27 @@ export async function findAllProjectsWithTreeForUser(userId: string): Promise<
           const folderId = r.id as string
           const childFolders = db
             .prepare(
-              'SELECT "id", "name" FROM "Folder" WHERE "parentFolderId" = ?',
+              'SELECT "id", "name" FROM "Folder" WHERE "parentFolderId" = ? AND "projectId" = ?',
             )
-            .all(folderId)
+            .all(folderId, project.id)
             .map((c) => ({ id: c.id as string, name: c.name as string }))
           const whiteboards = db
             .prepare(
-              'SELECT "id", "name", "updatedAt" FROM "Whiteboard" WHERE "folderId" = ?',
+              'SELECT "id", "name", "updatedAt" FROM "Whiteboard" WHERE "folderId" = ? AND "projectId" = ?',
             )
-            .all(folderId)
+            .all(folderId, project.id)
             .map((w) => mapBoardRow(w, 'whiteboard'))
           const canvasBoards = db
             .prepare(
-              'SELECT "id", "name", "updatedAt" FROM "CanvasBoard" WHERE "folderId" = ?',
+              'SELECT "id", "name", "updatedAt" FROM "CanvasBoard" WHERE "folderId" = ? AND "projectId" = ?',
             )
-            .all(folderId)
+            .all(folderId, project.id)
             .map((c) => mapBoardRow(c, 'canvas'))
           const issueBoards = db
             .prepare(
-              'SELECT "id", "name", "updatedAt" FROM "IssueBoard" WHERE "folderId" = ?',
+              'SELECT "id", "name", "updatedAt" FROM "IssueBoard" WHERE "folderId" = ? AND "projectId" = ?',
             )
-            .all(folderId)
+            .all(folderId, project.id)
             .map((c) => mapBoardRow(c, 'issues'))
           return {
             id: folderId,

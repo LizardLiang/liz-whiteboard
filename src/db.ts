@@ -346,6 +346,33 @@ export function ensureIssueBoardKeyColumn(database: SqliteDatabase): void {
 }
 ensureIssueBoardKeyColumn(db)
 
+// Boards and folders filed under a folder of ANOTHER project. Before the
+// create/update paths checked folder ownership (assertFolderInProject) a board
+// could be put in a foreign folder; the navigator then showed it to that
+// project's members and deleting the folder cascaded into it. Detach such rows
+// to the project root. Nothing is deleted, and a second run finds nothing.
+//
+// Exported so a test can drive it against rigged rows.
+export function detachCrossProjectFolderRefs(database: SqliteDatabase): void {
+  for (const table of ['Whiteboard', 'CanvasBoard', 'IssueBoard'] as const) {
+    database.exec(
+      `UPDATE "${table}" SET "folderId" = NULL
+       WHERE "folderId" IS NOT NULL
+         AND "folderId" NOT IN (
+           SELECT "id" FROM "Folder" WHERE "Folder"."projectId" = "${table}"."projectId"
+         )`,
+    )
+  }
+  database.exec(
+    `UPDATE "Folder" SET "parentFolderId" = NULL
+     WHERE "parentFolderId" IS NOT NULL
+       AND "parentFolderId" NOT IN (
+         SELECT "id" FROM "Folder" AS p WHERE p."projectId" = "Folder"."projectId"
+       )`,
+  )
+}
+detachCrossProjectFolderRefs(db)
+
 // Backfill ownerless projects to a pre-designated account (by email), if it
 // already exists. Runs once per process at DB-init time, before any HTTP
 // request (and therefore before any registration, including
