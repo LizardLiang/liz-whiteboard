@@ -96,7 +96,7 @@ The server runs as the unprivileged `bun` user, not root. The container still st
 |---|---|
 | `CLIENT_URL` | Origins allowed to open collaboration sockets (comma list). A request from the app's own Host is always allowed. |
 | `APP_BASE_URL` | Also counted as an allowed socket origin. |
-| `TRUST_PROXY` | Set to `1` only when a reverse proxy in front of the app appends the client address to `X-Forwarded-For`. Unset, the header is ignored and the per-IP rate limit is one shared bucket (per-user limits still apply). |
+| `TRUST_PROXY` | Set to `1` only when a reverse proxy in front of the app appends the client address to `X-Forwarded-For`. Unset, the header is ignored and the per-IP rate limit is one bucket shared by all clients. Routes with only a per-IP limit (collab-token, OAuth registration) then allow 15 requests per minute in total, so set it whenever a proxy fronts the app. |
 | `ISSUE_ATTACHMENTS_DIR` | Where attachment blobs are stored. Default: `attachments/` next to the SQLite file. |
 
 Outside production (`NODE_ENV` is not `production`) socket origins on `localhost`, `127.0.0.1` and private LAN addresses (10.x, 172.16-31.x, 192.168.x) are accepted on any port, so the dev server works from another machine. In production only the origins above are accepted.

@@ -29,8 +29,10 @@
 // an operator states the app sits behind that proxy. Without it a client that
 // reaches the app directly (`docker run -p 3000:3000`) could forge the header
 // to get a fresh bucket per request, so the headers are ignored and every
-// caller shares the key "unknown" (the per-IP limit becomes a global one; the
-// per-user limits still apply).
+// caller shares the key "unknown". Per-IP limits then become one global limit:
+// routes that have only a per-IP limit (collab-token, oauth register) allow
+// that many requests per window for ALL clients together. Set TRUST_PROXY
+// whenever a proxy fronts the app, so each client gets its own bucket.
 export function isProxyTrusted(): boolean {
   const flag = (process.env.TRUST_PROXY ?? '').trim().toLowerCase()
   return flag !== '' && flag !== '0' && flag !== 'false'

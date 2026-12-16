@@ -13,19 +13,26 @@ set -e
 RUN_USER=bun
 
 if [ "$(id -u)" = "0" ]; then
-  DATA_DIR="/app/data"
+  DB_PATH="/app/data/app.db"
   case "${DATABASE_URL:-}" in
     file:*)
-      db_path="${DATABASE_URL#file:}"
-      db_path="${db_path#//}"
-      DATA_DIR="$(dirname "$db_path")"
+      DB_PATH="${DATABASE_URL#file:}"
+      DB_PATH="${DB_PATH#//}"
       ;;
   esac
-  for dir in "$DATA_DIR" "${ISSUE_ATTACHMENTS_DIR:-}"; do
-    [ -n "$dir" ] || continue
-    mkdir -p "$dir"
-    find "$dir" ! -user "$RUN_USER" -exec chown "$RUN_USER:$RUN_USER" {} +
+  DATA_DIR="$(dirname "$DB_PATH")"
+  mkdir -p "$DATA_DIR"
+  # The database directory itself and the SQLite files (db, -wal, -shm,
+  # -journal) only. A custom DATABASE_URL such as file:/app/app.db must not
+  # hand the whole application tree to bun.
+  chown "$RUN_USER:$RUN_USER" "$DATA_DIR"
+  for f in "$DB_PATH" "$DB_PATH"-*; do
+    [ -e "$f" ] && chown "$RUN_USER:$RUN_USER" "$f"
   done
+  # Attachment blobs: the configured directory, else attachments/ beside the DB.
+  ATT_DIR="${ISSUE_ATTACHMENTS_DIR:-$DATA_DIR/attachments}"
+  mkdir -p "$ATT_DIR"
+  find "$ATT_DIR" ! -user "$RUN_USER" -exec chown "$RUN_USER:$RUN_USER" {} +
   exec setpriv --reuid="$RUN_USER" --regid="$RUN_USER" --init-groups "$0" "$@"
 fi
 
