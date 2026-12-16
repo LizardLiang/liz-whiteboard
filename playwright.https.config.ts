@@ -65,6 +65,9 @@ export default defineConfig({
       // (which the plain-http hosts of this suite cannot reach).
       OAUTH_ISSUER: 'http://localhost:3000',
       TRUST_PROXY: '',
+      // The suite lists http://app.parent.test, a plain-http DNS name, to show what
+      // a sibling can do there; production refuses that without the opt-in.
+      ALLOW_INSECURE_HTTP_HOSTNAMES: '1',
     },
     reuseExistingServer: true,
     timeout: 300_000,

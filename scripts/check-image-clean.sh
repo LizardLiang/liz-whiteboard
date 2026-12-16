@@ -101,6 +101,18 @@ if [ "$code" = "0" ] || ! docker logs "$id" 2>&1 | grep -q 'APP_BASE_URL'; then
 fi
 echo "PASS  no APP_BASE_URL/CLIENT_URL: the image refuses to start (exit $code) and names the variable"
 
+# Plain http on a DNS name is refused in production (a sibling site on the same
+# parent domain can write the session cookie), and says both fixes.
+id="$(docker run -d -e APP_BASE_URL=http://board.example.test "$IMAGE")"
+CONTAINERS="$CONTAINERS $id"
+code="$(docker wait "$id")"
+if [ "$code" = "0" ] || ! docker logs "$id" 2>&1 | grep -q 'APP_BASE_URL=http://board.example.test' ||
+  ! docker logs "$id" 2>&1 | grep -q 'ALLOW_INSECURE_HTTP_HOSTNAMES=1'; then
+  echo "FAIL  the image started on APP_BASE_URL=http://board.example.test, or did not name the entry and the opt-in (exit $code)" >&2
+  docker logs "$id" 2>&1 | tail -n 20 >&2
+  exit 1
+fi
+echo "PASS  plain http on a DNS name: the image refuses to start (exit $code), names the entry and both fixes"
 boot_and_probe "SSR assets of /login exist"
 boot_and_probe "SEED_ON_START=true boots (seed.ts is in the image)" \
   -e SEED_ON_START=true
