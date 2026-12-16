@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // We need to reset the internal Map between tests. The easiest way is to re-import
 // after faking timers, or to just use fake timers to advance the window.
-// The module uses a module-level Map; vi.resetModules + dynamic import give us fresh state.
+// The Map is process-wide; resetLogSample() gives each test a fresh one.
 
 describe('logSampledError', () => {
   let logSampledError: (args: {
@@ -18,9 +18,9 @@ describe('logSampledError', () => {
 
   beforeEach(async () => {
     vi.useFakeTimers()
-    // Reset module so the internal Map starts empty for each test
-    vi.resetModules()
+    // The Map is process-wide (globalThis), so clear it rather than reload the module
     const mod = await import('./log-sample')
+    mod.resetLogSample()
     logSampledError = mod.logSampledError
     vi.spyOn(console, 'error').mockImplementation(() => {})
   })

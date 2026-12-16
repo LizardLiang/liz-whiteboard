@@ -164,22 +164,93 @@ export function assertConsistentOrigins(
  * is refused everywhere. In production the deployment must also list the
  * addresses users open: a request whose Host is not listed signs nobody in
  * (see `requestSchemeOf`), so a production server with nothing listed would
- * sign nobody in at all. Throws an Error that says what to set.
+ * sign nobody in at all. Throws an Error that says what to set, and names a
+ * variable that is set to something that is not an origin.
  */
 export function assertDeploymentOrigins(
   env: NodeJS.ProcessEnv = process.env,
 ): void {
   assertConsistentOrigins(env)
   if (!isProduction(env) || configuredOrigins(env).size > 0) return
+  const unusable = (['APP_BASE_URL', 'CLIENT_URL'] as const)
+    .filter((name) => (env[name] ?? '').trim() !== '')
+    .map(
+      (name) => `${name} is set to "${env[name]}", which has no origin in it`,
+    )
+  const why =
+    unusable.length > 0
+      ? `${unusable.join('; ')}: write each address with its scheme, for example https://board.example.com.`
+      : 'neither is set, so no address could sign anyone in.'
   throw new Error(
-    'Production needs APP_BASE_URL (and CLIENT_URL for more addresses): neither is set, ' +
-      'so no address could sign anyone in. Set APP_BASE_URL to the address users open ' +
+    `Production needs APP_BASE_URL (and CLIENT_URL for more addresses): ${why} ` +
+      'Set APP_BASE_URL to the address users open ' +
       '(for example https://board.example.com), and list every other address ' +
       '(a LAN IP, an extra DNS name) in CLIENT_URL, comma separated. ' +
       'With docker run: -e APP_BASE_URL=https://board.example.com',
   )
 }
 
+/**
+ * `assertDeploymentOrigins` for a process entry point: print the refusal under
+ * `[<tag>]` and exit 1, so a bad deployment never listens.
+ */
+export function assertDeploymentOriginsOrExit(
+  tag: string,
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  try {
+    assertDeploymentOrigins(env)
+  } catch (error) {
+    console.error(`[${tag}] ${(error as Error).message}`)
+    process.exit(1)
+  }
+}
+
+/** The loopback names a development server may be bound to without exposure. */
+const LOOPBACK_BINDINGS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
+
+/**
+ * Warnings for a development server (the Vite dev server): it is not a
+ * deployment. Dev accepts any localhost or private-LAN origin it was not told
+ * about, so a server reachable beyond this machine is open to whoever reaches it.
+ *   - `NODE_ENV=production` under the dev server: the production rules apply to
+ *     a server that was not built for them.
+ *   - Bound beyond loopback (`host` other than a loopback name, or Vite's
+ *     `allowedHosts` set) without APP_BASE_URL / CLIENT_URL listing the
+ *     addresses users open: behind an https tunnel on a shared parent domain a
+ *     sibling's planted cookie is read for a visitor who has no `__Host-` one.
+ *     Listing the tunnel's https origin makes the dev server read only the
+ *     `__Host-` cookie for that host.
+ */
+export function devExposureWarnings(
+  options: {
+    host?: string | boolean
+    allowedHosts?: true | ReadonlyArray<string>
+  },
+  env: NodeJS.ProcessEnv = process.env,
+): Array<string> {
+  const warnings: Array<string> = []
+  if (isProduction(env)) {
+    warnings.push(
+      'NODE_ENV=production is set, but this is the development server: use `bun run build` and `bun run serve` for a deployment.',
+    )
+  }
+  const host = options.host
+  const bound =
+    host === true ||
+    (typeof host === 'string' && !LOOPBACK_BINDINGS.has(host.toLowerCase()))
+  const allowed =
+    options.allowedHosts === true ||
+    (Array.isArray(options.allowedHosts) && options.allowedHosts.length > 0)
+  if ((bound || allowed) && configuredOrigins(env).size === 0) {
+    warnings.push(
+      `The development server is reachable beyond localhost (${[bound ? `host ${String(host)}` : '', allowed ? 'allowedHosts' : ''].filter(Boolean).join(', ')}) ` +
+        'and APP_BASE_URL / CLIENT_URL list no address: it accepts any localhost or LAN origin and is not for deployment. ' +
+        'Behind an https tunnel, list the tunnel origin in CLIENT_URL (for example https://dev.example.com): the host then reads only the __Host- session cookie, which a sibling subdomain cannot plant.',
+    )
+  }
+  return warnings
+}
 const PRIVATE_HOST =
   /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)$/i
 

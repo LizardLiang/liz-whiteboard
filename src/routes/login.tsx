@@ -49,6 +49,7 @@ function LoginPage() {
   // so the browser asks once more, the way every later call is made.
   const [fnConflict, setFnConflict] = useState(false)
   useEffect(() => {
+    // Best effort: when the call is rejected the page simply shows no notice.
     getSessionCookieConflict().then(setFnConflict, () => undefined)
   }, [])
 

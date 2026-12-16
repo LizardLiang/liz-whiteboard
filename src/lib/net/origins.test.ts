@@ -1,10 +1,12 @@
 // @vitest-environment node
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   assertConsistentOrigins,
   assertDeploymentOrigins,
+  assertDeploymentOriginsOrExit,
   configuredHostScheme,
   configuredOrigins,
+  devExposureWarnings,
   hostnameOfHost,
   isAllowedOriginName,
   isOriginAllowed,
@@ -278,5 +280,101 @@ describe('a CLIENT_URL entry with no origin', () => {
     expect([...configuredOrigins(env)]).toEqual(['https://ok.example'])
     expect(configuredHostScheme('ok.example', env)).toBe('https')
     expect(() => assertConsistentOrigins(env)).not.toThrow()
+  })
+})
+
+describe('assertDeploymentOrigins: a variable that is set but is not an origin', () => {
+  it('names the variable and its value, and asks for a scheme', () => {
+    for (const [name, value] of [
+      ['APP_BASE_URL', 'board.example.com'],
+      ['CLIENT_URL', 'localhost:3000'],
+    ] as const) {
+      let message = ''
+      try {
+        assertDeploymentOrigins(prod({ [name]: value }))
+      } catch (error) {
+        message = (error as Error).message
+      }
+      expect(message).toContain(`${name} is set to "${value}"`)
+      expect(message).toContain('with its scheme')
+      expect(message).not.toContain('neither is set')
+    }
+  })
+
+  it('still says neither is set when both are empty or blank', () => {
+    expect(() =>
+      assertDeploymentOrigins(prod({ APP_BASE_URL: ' ', CLIENT_URL: '' })),
+    ).toThrow(/neither is set/)
+  })
+})
+
+describe('assertDeploymentOriginsOrExit', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('prints the refusal under the tag and exits 1', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const exit = vi
+      .spyOn(process, 'exit')
+      .mockImplementation((() => undefined) as never)
+    assertDeploymentOriginsOrExit('server', prod())
+    expect(exit).toHaveBeenCalledWith(1)
+    expect(String(error.mock.calls[0][0])).toMatch(
+      /^\[server\] Production needs/,
+    )
+  })
+
+  it('does nothing for a deployment that lists an origin', () => {
+    const exit = vi
+      .spyOn(process, 'exit')
+      .mockImplementation((() => undefined) as never)
+    assertDeploymentOriginsOrExit(
+      'server',
+      prod({ APP_BASE_URL: 'https://a.example' }),
+    )
+    expect(exit).not.toHaveBeenCalled()
+  })
+})
+
+describe('devExposureWarnings', () => {
+  const dev = { NODE_ENV: 'development' } as NodeJS.ProcessEnv
+
+  it('is quiet for a loopback dev server', () => {
+    expect(devExposureWarnings({ host: 'localhost' }, dev)).toEqual([])
+    expect(devExposureWarnings({ host: '127.0.0.1' }, dev)).toEqual([])
+    expect(devExposureWarnings({}, dev)).toEqual([])
+  })
+
+  it('warns when bound beyond loopback and no origin is listed', () => {
+    const [warning] = devExposureWarnings({ host: '0.0.0.0' }, dev)
+    expect(warning).toContain('host 0.0.0.0')
+    expect(warning).toContain('CLIENT_URL')
+    expect(warning).toContain('not for deployment')
+    expect(devExposureWarnings({ host: true }, dev)).toHaveLength(1)
+  })
+
+  it('warns for Vite allowedHosts even on a loopback bind', () => {
+    const [warning] = devExposureWarnings(
+      { host: 'localhost', allowedHosts: ['.parent.test'] },
+      dev,
+    )
+    expect(warning).toContain('allowedHosts')
+    expect(devExposureWarnings({ allowedHosts: true }, dev)).toHaveLength(1)
+    expect(devExposureWarnings({ allowedHosts: [] }, dev)).toEqual([])
+  })
+
+  it('is quiet once the deployment lists an address', () => {
+    expect(
+      devExposureWarnings(
+        { host: '0.0.0.0' },
+        { ...dev, CLIENT_URL: 'https://dev.parent.test' },
+      ),
+    ).toEqual([])
+  })
+
+  it('warns loudly when NODE_ENV=production runs the dev server', () => {
+    const [warning] = devExposureWarnings({}, prod())
+    expect(warning).toContain('NODE_ENV=production')
   })
 })

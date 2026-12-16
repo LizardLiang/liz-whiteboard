@@ -19,6 +19,7 @@ import { db } from '@/db'
 import { findEffectiveRole } from '@/data/permission'
 import { warnRefusedOrigin } from '@/lib/auth/origin-guard'
 import { hasMinimumRole } from '@/lib/auth/permissions'
+import { processShared } from '@/lib/process-shared'
 import { RoleLookupFailedError } from '@/lib/auth/require-role'
 import { isSocketSessionExpired } from '@/lib/auth/socket-handshake'
 import {
@@ -181,7 +182,7 @@ async function withOneRetry<T>(lookup: () => Promise<T> | T): Promise<T> {
   }
 }
 
-let recheckInFlight = false
+const recheck = processShared('socketRecheck', () => ({ inFlight: false }))
 
 /**
  * Re-check every tracked socket. A socket is cut when:
@@ -197,8 +198,8 @@ let recheckInFlight = false
  * does nothing.
  */
 export async function recheckTrackedSockets(): Promise<number> {
-  if (recheckInFlight) return 0
-  recheckInFlight = true
+  if (recheck.inFlight) return 0
+  recheck.inFlight = true
   try {
     let cutCount = 0
     let remaining: Array<GuardedSocket> = []
@@ -280,7 +281,7 @@ export async function recheckTrackedSockets(): Promise<number> {
     }
     return cutCount
   } finally {
-    recheckInFlight = false
+    recheck.inFlight = false
   }
 }
 

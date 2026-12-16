@@ -25,65 +25,96 @@ import type { OriginRefused } from '@/lib/auth/errors'
 import { requestScheme } from '@/lib/auth/cookies'
 import { AUTH_ERROR_CODES, originRefusedMessage } from '@/lib/auth/errors'
 import { isOriginAllowed } from '@/lib/net/origins'
+import { processShared } from '@/lib/process-shared'
 
-/** When each refused address was last logged, so a retrying user fills the log once per window. */
-const logged = new Map<string, number>()
 const LOG_WINDOW_MS = 10 * 60_000
-const LOGGED_CAP = 100
 /** Lines the whole process writes per window, whoever sends the refused requests. */
 const LOG_LINES_PER_WINDOW = 20
+/** Refused keys counted after the budget is spent, so the summary can name repeat offenders. */
+const SUPPRESSED_KEYS_TRACKED = 50
+const SUMMARY_KEYS_NAMED = 5
 
-const budget = { windowStart: 0, lines: 0, suppressed: 0 }
+interface RefusalLog {
+  /** When each refused address was last logged, so a retrying user fills the log once per window. */
+  logged: Map<string, number>
+  /** Refusals per key that the budget kept out of the log, for the summary. */
+  suppressedKeys: Map<string, number>
+  windowStart: number
+  lines: number
+  suppressed: number
+}
+
+// The budget is the process's, and server.prod.ts loads this module twice.
+const state = processShared<RefusalLog>('refusedOriginLog', () => ({
+  logged: new Map(),
+  suppressedKeys: new Map(),
+  windowStart: 0,
+  lines: 0,
+  suppressed: 0,
+}))
+
+/** Forget every counter (tests). */
+export function resetRefusalLog(): void {
+  state.logged.clear()
+  state.suppressedKeys.clear()
+  state.windowStart = 0
+  state.lines = 0
+  state.suppressed = 0
+}
+
+function suppressedSummary(): string {
+  const repeated = [...state.suppressedKeys]
+    .filter(([, n]) => n > 1)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, SUMMARY_KEYS_NAMED)
+    .map(([key, n]) => `${key} x${n}`)
+  return repeated.length > 0
+    ? ` Refused more than once: ${repeated.join('; ')}.`
+    : ''
+}
 
 /**
  * Log a refused request, at most once per window for each distinct origin and
  * at most `LOG_LINES_PER_WINDOW` lines per window in all, so a client that sends
  * a fresh junk Origin per request cannot grow the log without bound. The first
- * refusal of the next window writes one line saying how many were not logged.
- * The per-origin map is capped too: a full map drops expired entries, then the
- * oldest.
+ * refusal of the next window writes one line saying how many refusals were not
+ * logged. The window rolls forward when the clock steps backwards too.
  */
 export function warnRefusedOrigin(
   origin: string | undefined,
   host: string | undefined,
   now: number = Date.now(),
 ): void {
-  if (now - budget.windowStart >= LOG_WINDOW_MS) {
-    if (budget.suppressed > 0) {
+  if (now < state.windowStart || now - state.windowStart >= LOG_WINDOW_MS) {
+    if (state.suppressed > 0) {
       console.warn(
-        `[auth] ${budget.suppressed} more refused origins were not logged in the last ${LOG_WINDOW_MS / 60_000} minutes.`,
+        `[auth] ${state.suppressed} more refusals were not logged in the last ${LOG_WINDOW_MS / 60_000} minutes.${suppressedSummary()}`,
       )
     }
-    budget.windowStart = now
-    budget.lines = 0
-    budget.suppressed = 0
+    state.logged.clear()
+    state.suppressedKeys.clear()
+    state.windowStart = now
+    state.lines = 0
+    state.suppressed = 0
   }
   const key = (origin ?? `(no Origin) Host ${host ?? 'none'}`).slice(0, 200)
-  const last = logged.get(key)
-  if (last !== undefined && now - last < LOG_WINDOW_MS) return
-  if (budget.lines >= LOG_LINES_PER_WINDOW) {
-    budget.suppressed++
+  if (state.logged.has(key)) return
+  if (state.lines >= LOG_LINES_PER_WINDOW) {
+    state.suppressed++
+    const seen = state.suppressedKeys.get(key)
+    if (seen !== undefined) state.suppressedKeys.set(key, seen + 1)
+    else if (state.suppressedKeys.size < SUPPRESSED_KEYS_TRACKED)
+      state.suppressedKeys.set(key, 1)
     return
   }
-  budget.lines++
-  logged.delete(key)
-  if (logged.size >= LOGGED_CAP) {
-    for (const [seen, at] of logged) {
-      if (now - at >= LOG_WINDOW_MS) logged.delete(seen)
-    }
-    if (logged.size >= LOGGED_CAP) {
-      const oldest = logged.keys().next()
-      if (!oldest.done) logged.delete(oldest.value)
-    }
-  }
-  logged.set(key, now)
+  state.lines++
+  state.logged.set(key, now)
   console.warn(
     `[auth] Refused ${key} (Host ${host?.slice(0, 200) ?? 'none'}). If this is the address users open, ` +
       'set PUBLIC_ORIGIN (docker stack) or APP_BASE_URL / CLIENT_URL to it; ' +
       'behind a proxy it must forward the browser Host (nginx: proxy_set_header Host $http_host).',
   )
 }
-
 /** The value a server function returns when the request is refused, else null. */
 export function refuseForeignOrigin(
   request: Request,

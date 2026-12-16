@@ -588,3 +588,85 @@ describe('currentUserState reports a cookie conflict', () => {
     expect(await currentUserState(getRequest())).toBeNull()
   })
 })
+
+describe('sign-in and register while the browser sends two plain session cookies', () => {
+  // A cookie planted with Path=/_serverFn reaches only server-function calls, so
+  // the page loads signed out and every sign-in would "succeed" beside the plant.
+  const lan = {
+    host: '192.168.1.20:3000',
+    origin: 'http://192.168.1.20:3000',
+    cookie: 'session_token=mine; session_token=planted',
+  }
+
+  /** Every Set-Cookie asks the browser to drop a cookie: no session is issued. */
+  const onlyClears = (values: Array<string>) =>
+    values.length > 0 &&
+    values.every((v) => /^session_token=;.*Max-Age=0/.test(v))
+
+  /** What the call returned, or the code it threw (see `refused`). */
+  async function outcome(call: () => Promise<unknown>) {
+    try {
+      return await call()
+    } catch (thrown) {
+      return thrown
+    }
+  }
+
+  it('login returns the conflict message, issues no cookie and creates no session', async () => {
+    const user = makeUser({
+      email: 'a@example.com',
+      passwordHash: await hashPassword('secure123'),
+    })
+    vi.mocked(getRequest).mockReturnValue(asRequest(lan))
+    const result = await outcome(() =>
+      loginUser({
+        data: {
+          email: 'a@example.com',
+          password: 'secure123',
+          rememberMe: false,
+        },
+      }),
+    )
+    expect(result).toBe('SESSION_COOKIE_CONFLICT')
+    expect(onlyClears(setCookies())).toBe(true)
+    expect(setCookies().join()).toContain('Path=/_serverFn;')
+    expect(countSessionsFor(user.id)).toBe(0)
+  })
+
+  it('register returns the conflict message and creates no user', async () => {
+    vi.mocked(getRequest).mockReturnValue(asRequest(lan))
+    const result = await outcome(() =>
+      registerUser({
+        data: {
+          username: 'carol',
+          email: 'c@example.com',
+          password: 'secure123',
+          confirmPassword: 'secure123',
+        } as never,
+      }),
+    )
+    expect(result).toBe('SESSION_COOKIE_CONFLICT')
+    expect(onlyClears(setCookies())).toBe(true)
+    expect(
+      db.prepare('SELECT 1 FROM "User" WHERE "email" = ?').get('c@example.com'),
+    ).toBeUndefined()
+  })
+
+  it('one plain cookie still signs in', async () => {
+    makeUser({
+      email: 'a@example.com',
+      passwordHash: await hashPassword('secure123'),
+    })
+    vi.mocked(getRequest).mockReturnValue(
+      asRequest({ ...lan, cookie: 'session_token=only-one' }),
+    )
+    await loginUser({
+      data: {
+        email: 'a@example.com',
+        password: 'secure123',
+        rememberMe: false,
+      },
+    })
+    expect(setCookies()).toHaveLength(1)
+  })
+})

@@ -56,7 +56,10 @@ export default defineConfig({
       NODE_ENV: 'production',
       PORT: HTTPS_APP_PORT,
       CLIENT_URL: HTTPS_CLIENT_URL,
+      // A value inherited from the shell must not list another host.
       APP_BASE_URL: '',
+      // An http issuer keeps /authorize from redirecting to an https issuer
+      // (which the plain-http hosts of this suite cannot reach).
       OAUTH_ISSUER: 'http://localhost:3000',
       TRUST_PROXY: '',
     },

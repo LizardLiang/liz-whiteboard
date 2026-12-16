@@ -139,7 +139,9 @@ async function resolveClientForAuthorize(
 /**
  * The issuer's own /authorize URL for this request, when the issuer is https
  * and the request arrived on another host; null when it should be handled here.
- * Compared by host, not origin: a proxy that hides the scheme must not loop.
+ * Compared by hostname, the unit the cookie rule uses: a proxy that hides the
+ * scheme (X-Forwarded-Proto missing) or drops the port (nginx `Host $host`
+ * on a non-443 issuer, or `Host: x:443` without the proto header) must not loop.
  */
 function authorizeUrlAtIssuer(issuer: string, url: URL): string | null {
   let issuerUrl: URL
@@ -148,7 +150,7 @@ function authorizeUrlAtIssuer(issuer: string, url: URL): string | null {
   } catch {
     return null
   }
-  if (issuerUrl.protocol !== 'https:' || issuerUrl.host === url.host) {
+  if (issuerUrl.protocol !== 'https:' || issuerUrl.hostname === url.hostname) {
     return null
   }
   return new URL('/authorize' + url.search, issuerUrl.origin).toString()
@@ -400,7 +402,12 @@ export const Route = createFileRoute('/authorize')({
         // reached another host (a listed http LAN address) goes there, where
         // only the `__Host-` cookie counts.
         const issuerAuthorize = authorizeUrlAtIssuer(config.issuer, url)
-        if (issuerAuthorize) return Response.redirect(issuerAuthorize, 302)
+        if (issuerAuthorize) {
+          console.log(
+            `[oauth] /authorize reached ${url.host}, not the issuer: redirecting to ${issuerAuthorize.split('?')[0]}`,
+          )
+          return Response.redirect(issuerAuthorize, 302)
+        }
 
         // ── Resolution ordering (mcp-oauth-open-cimd, 2026-08-19) ──
         // Resolving an UNTRUSTED CIMD client_id means fetching a URL the

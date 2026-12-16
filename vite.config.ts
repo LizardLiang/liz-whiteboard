@@ -6,7 +6,10 @@ import viteTsConfigPaths from 'vite-tsconfig-paths'
 import tailwindcss from '@tailwindcss/vite'
 import { version } from './package.json'
 import { APP_IMG_CSP } from './src/lib/csp'
-import { assertDeploymentOrigins } from './src/lib/net/origins'
+import {
+  assertDeploymentOriginsOrExit,
+  devExposureWarnings,
+} from './src/lib/net/origins'
 import type { Plugin } from 'vite'
 
 /**
@@ -29,7 +32,11 @@ function socketIOPlugin(): Plugin {
     configureServer(viteDevServer) {
       // A hostname listed as both http and https fails the dev server too, not
       // only server.dev.ts.
-      assertDeploymentOrigins()
+      assertDeploymentOriginsOrExit('vite')
+      const { host, allowedHosts } = viteDevServer.config.server
+      for (const warning of devExposureWarnings({ host, allowedHosts })) {
+        console.warn(`[vite] WARNING: ${warning}`)
+      }
       return async () => {
         const { httpServer } = viteDevServer
 

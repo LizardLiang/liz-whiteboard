@@ -232,7 +232,9 @@ describe('requestScheme: the deployment decides, not the request', () => {
     )
     expect(scheme({ host: 'x', cookie: 'session_token=v' })).toBe('http')
     expect(scheme({ host: 'x', origin: 'null' })).toBe('http')
-    expect(scheme({ host: 'x', 'x-forwarded-proto': 'https' })).toBe('http')
+    // An https tunnel in front of the dev server: no TRUST_PROXY needed.
+    expect(scheme({ host: 'x', 'x-forwarded-proto': 'https' })).toBe('https')
+    expect(scheme({ host: 'x', 'x-forwarded-proto': 'http' })).toBe('http')
     expect(
       scheme({ host: 'x', 'x-forwarded-proto': 'https' }, { TRUST_PROXY: '1' }),
     ).toBe('https')
@@ -318,9 +320,18 @@ describe('Secure follows the host (through the real srvx adapter)', () => {
     expect(lan).toMatch(PLAIN)
   })
 
-  it('spoofed x-forwarded-proto without TRUST_PROXY: no Secure', async () => {
+  it('x-forwarded-proto https on a dev host the deployment does not list: Secure', async () => {
     config({})
     const [cookie] = await call('set', { 'x-forwarded-proto': 'https' })
+    expect(cookie).toMatch(SECURE)
+  })
+
+  it('x-forwarded-proto https never turns a host listed only as http into https', async () => {
+    config({ CLIENT_URL: 'http://192.168.1.20:3000' })
+    const [cookie] = await call('set', {
+      host: '192.168.1.20:3000',
+      'x-forwarded-proto': 'https',
+    })
     expect(cookie).toMatch(PLAIN)
   })
 
@@ -408,12 +419,19 @@ describe('untrustedCookiePlan: a plain cookie is never honoured on an https host
     expect(plan(headers)).toBeNull()
   })
 
-  it('over plain http nothing is cleared or ended: one plain cookie is the LAN user, two is a lockout', () => {
+  it('over plain http one plain cookie is the LAN user: nothing is cleared or ended', () => {
     const lan = { host: '192.168.1.20:3000' }
     expect(plan({ ...lan, cookie: 'session_token=tok' })).toBeNull()
-    expect(
-      plan({ ...lan, cookie: 'session_token=mine; session_token=planted' }),
-    ).toBeNull()
+  })
+
+  it('over plain http two plain cookies end no session, and the clears go out every time', () => {
+    const lan = { host: '192.168.1.20:3000' }
+    const result = plan({
+      ...lan,
+      cookie: 'session_token=mine; session_token=planted',
+    })
+    expect(result?.endTokens).toEqual([])
+    expect(result?.always).toBe(true)
   })
 
   it('a foreign Origin settles nothing, so a sibling page cannot end or clear cookies', () => {
@@ -507,5 +525,100 @@ describe('a host the deployment does not list, in production', () => {
     expect(requestScheme(request({ host: '192.168.1.20:3000' }), prod)).toBe(
       'http',
     )
+  })
+})
+
+describe('dev behind an https tunnel: a sibling subdomain cannot plant the session', () => {
+  // A visitor with no __Host- cookie yet, and a plain session_token a sibling
+  // planted with Domain=parent.test (the attacker's own, valid session).
+  const planted = { host: 'dev.parent.test', cookie: 'session_token=attacker' }
+  const read = (headers: Record<string, string>, env: object) => {
+    const request = new Request('http://app/', { headers })
+    return parseSessionCookie(
+      request.headers.get('cookie'),
+      requestScheme(request, env as NodeJS.ProcessEnv),
+    )
+  }
+
+  it('reads the plant on plain http (no tunnel): the one cookie is the LAN user', () => {
+    expect(read(planted, {})).toBe('attacker')
+  })
+
+  it('does not read it when the tunnel says https, with nothing listed', () => {
+    expect(read({ ...planted, 'x-forwarded-proto': 'https' }, {})).toBeNull()
+  })
+
+  it('does not read it when CLIENT_URL lists the tunnel origin, whatever the tunnel sends', () => {
+    const env = { CLIENT_URL: 'https://dev.parent.test' }
+    expect(read(planted, env)).toBeNull()
+    expect(read({ ...planted, 'x-forwarded-proto': 'http' }, env)).toBeNull()
+  })
+
+  it('still reads the visitor own __Host- cookie', () => {
+    expect(
+      read(
+        {
+          ...planted,
+          cookie: 'session_token=attacker; __Host-session_token=mine',
+          'x-forwarded-proto': 'https',
+        },
+        {},
+      ),
+    ).toBe('mine')
+  })
+})
+
+describe('conflicting plain cookies on a plain-http host: the clears', () => {
+  const env = {
+    NODE_ENV: 'production',
+    CLIENT_URL: 'http://app.parent.test:3000',
+  } as NodeJS.ProcessEnv
+  const two = 'session_token=mine; session_token=planted'
+  const clears = (url: string, headers: Record<string, string> = {}) =>
+    untrustedCookiePlan(
+      new Request(url, {
+        headers: { host: 'app.parent.test:3000', cookie: two, ...headers },
+      }),
+      env,
+    )?.clear ?? []
+
+  it('clears the Domain= and Path= variants a sibling or a page could have planted', () => {
+    const values = clears('http://app.parent.test:3000/_serverFn/abc')
+    for (const wanted of [
+      'Path=/_serverFn; Max-Age=0',
+      'Path=/_serverFn/abc; Max-Age=0',
+      'Path=/; Max-Age=0; Domain=parent.test',
+      'Path=/_serverFn; Max-Age=0; Domain=parent.test',
+      'Path=/; Max-Age=0; Domain=app.parent.test',
+    ]) {
+      expect(values.some((v) => v.includes(wanted))).toBe(true)
+    }
+    for (const value of values) expect(value).toMatch(/^session_token=;/)
+  })
+
+  it('never clears the host-only Path=/ cookie the app itself sets', () => {
+    const values = clears('http://app.parent.test:3000/_serverFn/abc')
+    expect(
+      values.filter((v) => !v.includes('Domain=') && v.includes('Path=/;')),
+    ).toEqual([])
+  })
+
+  it('adds no Domain for an IP host or localhost', () => {
+    const ip = untrustedCookiePlan(
+      new Request('http://192.168.1.20:3000/', {
+        headers: { host: '192.168.1.20:3000', cookie: two },
+      }),
+      {
+        NODE_ENV: 'production',
+        CLIENT_URL: 'http://192.168.1.20:3000',
+      } as NodeJS.ProcessEnv,
+    )
+    expect(ip?.clear.join()).not.toContain('Domain=')
+  })
+
+  it('does nothing for a foreign Origin: a sibling page cannot make the app clear cookies', () => {
+    expect(
+      clears('http://app.parent.test:3000/', { origin: 'http://evil.test' }),
+    ).toEqual([])
   })
 })

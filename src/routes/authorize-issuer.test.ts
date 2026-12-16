@@ -95,3 +95,39 @@ describe('/authorize on a host the deployment does not list (issuer not https)',
     }
   })
 })
+
+describe('/authorize behind a proxy that changes the Host the app sees', () => {
+  // The app builds request.url from the Host header. A redirect to the issuer
+  // that arrives with the same Host must be handled, not redirected again.
+  const issuerOn = (origin: string) => {
+    vi.stubEnv('APP_BASE_URL', origin)
+    vi.stubEnv('OAUTH_ISSUER', origin)
+  }
+
+  it('a non-443 https issuer reached with a Host that lacks the port is handled here', async () => {
+    issuerOn('https://board.example.com:8443')
+    const response = await get(`https://board.example.com/authorize${query}`)
+    expect(response.headers.get('location')).toMatch(
+      /^https:\/\/board\.example\.com\/login\?redirect=/,
+    )
+  })
+
+  it('an issuer on 443 reached as Host x:443 with no forwarded proto is handled here', async () => {
+    issuerOn('https://board.example.com')
+    const response = await get(`http://board.example.com:443/authorize${query}`)
+    expect(response.headers.get('location')).toMatch(/\/login\?redirect=/)
+  })
+
+  it('still redirects another hostname to the issuer, and logs it', async () => {
+    issuerOn('https://board.example.com:8443')
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const response = await get(`http://lan.test:4510/authorize${query}`)
+    expect(response.headers.get('location')).toBe(
+      `https://board.example.com:8443/authorize${query}`,
+    )
+    expect(String(log.mock.calls.at(-1)?.[0])).toContain(
+      'https://board.example.com:8443/authorize',
+    )
+    log.mockRestore()
+  })
+})

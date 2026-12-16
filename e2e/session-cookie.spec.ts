@@ -17,7 +17,7 @@
 // CLIENT_URL: a deployment signs in only on the addresses it lists.
 import { expect, test } from '@playwright/test'
 import { BASE_URL, E2E_USER, lanUrl } from './fixtures'
-import { signIn } from './helpers'
+import { plantPlainCookie, signIn } from './helpers'
 import type { Page } from '@playwright/test'
 
 test.use({ storageState: { cookies: [], origins: [] } })
@@ -69,6 +69,47 @@ for (const [label, base] of targets) {
       // The session is really gone: / sends the browser back to /login.
       await page.goto(`${origin}/`)
       await page.waitForURL((url) => url.pathname === '/login')
+    })
+  })
+  test.describe(`a session_token planted for the server-function path at ${label}`, () => {
+    test.skip(
+      base === null,
+      'no private IPv4 address on this machine (set E2E_LAN_URL)',
+    )
+
+    // A cookie with Path=/_serverFn is not sent with the page request, so the
+    // page loads signed in, and every server-function call carries two plain
+    // cookies and is refused. The user must not be told they were inactive,
+    // and signing in must not leave a live session behind a cookie that cannot win.
+    test('is cleared, and the user is neither told they were inactive nor looped through sign-in', async ({
+      page,
+    }) => {
+      const origin = base as string
+      await signIn(page, E2E_USER, { base: origin })
+      await page.waitForURL((url) => url.pathname === '/')
+      await expect(page.getByRole('button', { name: 'Log out' })).toBeVisible()
+
+      await plantPlainCookie(page.context(), {
+        value: 'planted-by-a-sibling',
+        domain: new URL(origin).hostname,
+        path: '/_serverFn',
+      })
+      // A server-function URL, so the cookie list includes the Path=/_serverFn plant.
+      const callUrl = `${origin}/_serverFn/probe`
+      expect(await sessionCookies(page, callUrl)).toHaveLength(2)
+      await page.goto(`${origin}/`)
+      await page.waitForLoadState('networkidle')
+
+      await expect(
+        page.getByText('You have been logged out due to inactivity'),
+      ).toHaveCount(0)
+      // The server asked the browser to drop the plant; the user's own cookie stays.
+      await expect
+        .poll(async () =>
+          (await sessionCookies(page, callUrl)).map((c) => c.path),
+        )
+        .toEqual(['/'])
+      await expect(page.getByRole('button', { name: 'Log out' })).toBeVisible()
     })
   })
 }

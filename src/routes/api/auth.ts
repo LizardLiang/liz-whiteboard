@@ -25,15 +25,19 @@ export const registerUser = createServerFn({ method: 'POST' })
     const { getRequest } = await import('@tanstack/react-start/server')
     const { transaction, db, genId, nowMs, mapUser } = await import('@/db')
     const { hashPassword } = await import('@/lib/auth/password')
-    const { issueSessionCookie, settleSessionCookies } = await import(
-      '@/lib/auth/cookies'
-    )
+    const {
+      issueSessionCookie,
+      refuseConflictingSessionCookies,
+      settleSessionCookies,
+    } = await import('@/lib/auth/cookies')
     const { refuseForeignOrigin } = await import('@/lib/auth/origin-guard')
     const { findUserByEmail, findUserByUsername } = await import('@/data/user')
 
     // A foreign Origin is refused before anything is read or written.
     const refused = refuseForeignOrigin(getRequest())
     if (refused) return refused
+    const conflict = await refuseConflictingSessionCookies(getRequest())
+    if (conflict) return conflict
     // Before any write: a session that cannot be ended fails the call cleanly.
     await settleSessionCookies(getRequest(), { strict: true })
 
@@ -107,9 +111,11 @@ export const loginUser = createServerFn({ method: 'POST' })
   .inputValidator((data: unknown) => loginInputSchema.parse(data))
   .handler(async ({ data }) => {
     const { getRequest } = await import('@tanstack/react-start/server')
-    const { issueSessionCookie, settleSessionCookies } = await import(
-      '@/lib/auth/cookies'
-    )
+    const {
+      issueSessionCookie,
+      refuseConflictingSessionCookies,
+      settleSessionCookies,
+    } = await import('@/lib/auth/cookies')
     const { refuseForeignOrigin } = await import('@/lib/auth/origin-guard')
     const { checkLockout, recordFailedLogin, clearLockout } = await import(
       '@/lib/auth/login-lockout'
@@ -120,6 +126,8 @@ export const loginUser = createServerFn({ method: 'POST' })
     // A foreign Origin is refused before anything is read or written.
     const refused = refuseForeignOrigin(getRequest())
     if (refused) return refused
+    const conflict = await refuseConflictingSessionCookies(getRequest())
+    if (conflict) return conflict
     await settleSessionCookies(getRequest(), { strict: true })
 
     // Find user (return generic error if not found — anti-enumeration)
@@ -212,7 +220,8 @@ export const getCurrentUser = createServerFn({ method: 'GET' }).handler(
 
 /**
  * True when the browser sends more than one plain session cookie, which signs
- * the user out of every request: the sign-in page says why. The sign-in page
+ * the user out of every request: the sign-in page says why, and the response
+ * asks the browser to drop the extras. The sign-in page
  * asks again from the browser, because a cookie scoped to the server-function
  * path is not sent with the page request.
  *
@@ -222,6 +231,12 @@ export const getSessionCookieConflict = createServerFn({
   method: 'GET',
 }).handler(async () => {
   const { getRequest } = await import('@tanstack/react-start/server')
-  const { hasConflictingSessionCookies } = await import('@/lib/auth/cookies')
-  return hasConflictingSessionCookies(getRequest())
+  const { hasConflictingSessionCookies, settleSessionCookies } = await import(
+    '@/lib/auth/cookies'
+  )
+  const request = getRequest()
+  const conflict = hasConflictingSessionCookies(request)
+  // The answer carries the clears that ask the browser to drop the extra cookies.
+  if (conflict) await settleSessionCookies(request)
+  return conflict
 })

@@ -71,7 +71,7 @@ function isLocalTestHost(hostname: string): boolean {
 /**
  * Abort every request the context makes to a host outside this machine, so a
  * redirect (an OAuth callback, for instance) can never leave for a real site.
- * Call it on every context a spec creates by hand.
+ * Call it on every context of a spec that follows OAuth redirects or opens hand-made hosts.
  */
 export async function blockExternalHosts(
   context: BrowserContext,

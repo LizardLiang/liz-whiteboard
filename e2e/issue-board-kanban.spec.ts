@@ -105,13 +105,24 @@ test.describe('Issue board kanban view', () => {
     const source = card(page, 'Drag card')
     const target = column(page, 'Testing')
     const from = (await source.boundingBox())!
-    const to = (await target.boundingBox())!
     await page.mouse.move(from.x + 40, from.y + from.height / 2)
     await page.mouse.down()
     await page.mouse.move(from.x + 60, from.y + from.height / 2 + 12, {
       steps: 4,
     })
-    await page.mouse.move(to.x + to.width / 2, to.y + 60, { steps: 12 })
+    // The row scrolls sideways, and dnd-kit scrolls it further while the
+    // pointer is near its edge, which moves the column under the pointer. Keep
+    // aiming at where the column is now until it stops moving, then drop.
+    let settled = 0
+    let last = Number.NaN
+    for (let attempt = 0; attempt < 20 && settled < 2; attempt++) {
+      const to = (await target.boundingBox())!
+      await page.mouse.move(to.x + to.width / 2, to.y + 60, { steps: 6 })
+      await page.waitForTimeout(150)
+      settled = to.x === last ? settled + 1 : 0
+      last = to.x
+    }
+    expect(settled).toBeGreaterThanOrEqual(2)
     await page.mouse.up()
     await expect(column(page, 'Testing').getByText('Drag card')).toBeVisible()
     await expect(column(page, 'Todo').getByText('Drag card')).toBeHidden()

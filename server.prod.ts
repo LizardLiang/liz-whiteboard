@@ -17,7 +17,7 @@ import { middleware } from './.output/server/index.mjs'
 import { initializeSocketIO } from './src/routes/api/collaboration'
 import { ensureDefaultCsp } from './src/lib/csp'
 import { decodeRequestPath } from './src/lib/request-path'
-import { assertDeploymentOrigins } from './src/lib/net/origins'
+import { assertDeploymentOriginsOrExit } from './src/lib/net/origins'
 import type { ServerResponse } from 'node:http'
 
 const port = Number(process.env.PORT) || 3000
@@ -113,14 +113,11 @@ const server = createServer(async (req, res) => {
 
 // This file is the production server whatever NODE_ENV the launcher set: the
 // rules for unlisted hosts and LAN origins read it. A deployment that lists no
-// address, or lists one hostname as both http and https, does not start.
+// address, or lists one hostname as both http and https, does not start. The
+// assignment runs after the static imports above, so no module may read
+// NODE_ENV at load time: every rule reads it when a request arrives.
 process.env.NODE_ENV = 'production'
-try {
-  assertDeploymentOrigins()
-} catch (error) {
-  console.error(`[server] ${(error as Error).message}`)
-  process.exit(1)
-}
+assertDeploymentOriginsOrExit('server')
 
 // Attach Socket.IO to the HTTP server (sets up namespaces, auth, etc.). A throw
 // here is a failed boot: nothing below is installed yet, so the process dies

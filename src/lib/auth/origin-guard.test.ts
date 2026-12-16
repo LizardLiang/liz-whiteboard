@@ -3,8 +3,12 @@
 // unlisted Host is answered with a value the pages can show, and logged with the
 // variable to set.
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { refuseForeignOrigin, warnRefusedOrigin } from './origin-guard'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  refuseForeignOrigin,
+  resetRefusalLog,
+  warnRefusedOrigin,
+} from './origin-guard'
 import { originRefusedMessage } from './errors'
 
 /** A production deployment that lists app.example (https). */
@@ -126,14 +130,11 @@ describe('refuseForeignOrigin', () => {
   })
 })
 
-/** A time in a window no earlier call used: the log keeps its budget between calls. */
-let clock = Date.now()
-function futureWindow(): number {
-  clock += 100 * 10 * 60_000
-  return clock
-}
-
 describe('the refusal log', () => {
+  beforeEach(() => {
+    resetRefusalLog()
+  })
+
   it('warns once per refused origin, naming Origin, Host and the variable to set', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const request = post({
@@ -154,7 +155,7 @@ describe('the refusal log', () => {
 
   it('writes at most 20 lines per window however many distinct origins arrive, then one summary line', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const t0 = futureWindow()
+    const t0 = Date.now()
     for (let i = 0; i < 500; i++) {
       warnRefusedOrigin(`http://junk-${i}.test`, 'app', t0 + i)
     }
@@ -164,7 +165,7 @@ describe('the refusal log', () => {
     const t1 = t0 + 11 * 60_000
     warnRefusedOrigin('http://fresh.test', 'app', t1)
     expect(warn).toHaveBeenCalledTimes(2)
-    expect(String(warn.mock.calls[0][0])).toContain('480 more refused origins')
+    expect(String(warn.mock.calls[0][0])).toContain('480 more refusals')
     expect(String(warn.mock.calls[1][0])).toContain('http://fresh.test')
     warnRefusedOrigin('http://fresh.test', 'app', t1 + 1000)
     expect(warn).toHaveBeenCalledTimes(2)
@@ -172,7 +173,7 @@ describe('the refusal log', () => {
 
   it('logs an origin again after the window', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const t0 = futureWindow()
+    const t0 = Date.now()
     warnRefusedOrigin('http://again.test', 'app', t0)
     warnRefusedOrigin('http://again.test', 'app', t0 + 1000)
     expect(warn).toHaveBeenCalledTimes(1)
@@ -182,9 +183,59 @@ describe('the refusal log', () => {
 
   it('cuts a long Host to 200 characters', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    warnRefusedOrigin('http://long-host.test', 'h'.repeat(500), futureWindow())
+    warnRefusedOrigin('http://long-host.test', 'h'.repeat(500), Date.now())
     const message = String(warn.mock.calls[0][0])
     expect(message).toContain('h'.repeat(200))
     expect(message).not.toContain('h'.repeat(201))
+  })
+})
+
+describe('the refusal log across module copies and clock steps', () => {
+  beforeEach(() => {
+    resetRefusalLog()
+  })
+
+  it('shares one budget between two copies of the module (the bundle and the source import)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.resetModules()
+    const second = await import('./origin-guard')
+    expect(second.warnRefusedOrigin).not.toBe(warnRefusedOrigin)
+    const t0 = Date.now()
+    for (let i = 0; i < 60; i++) {
+      const guard = i % 2 === 0 ? warnRefusedOrigin : second.warnRefusedOrigin
+      guard(`http://copy-${i}.test`, 'app', t0 + i)
+    }
+    expect(warn).toHaveBeenCalledTimes(20)
+  })
+
+  it('rolls the window when the clock steps backwards', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const t0 = Date.now()
+    for (let i = 0; i < 30; i++)
+      warnRefusedOrigin(`http://a-${i}.test`, 'app', t0)
+    expect(warn).toHaveBeenCalledTimes(20)
+    warn.mockClear()
+    warnRefusedOrigin('http://after-step.test', 'app', t0 - 60 * 60_000)
+    expect(warn).toHaveBeenCalledTimes(2)
+    expect(String(warn.mock.calls[0][0])).toContain('10 more refusals')
+    expect(String(warn.mock.calls[1][0])).toContain('http://after-step.test')
+  })
+
+  it('names the keys refused more than once in the summary, at most five', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const t0 = Date.now()
+    for (let i = 0; i < 20; i++)
+      warnRefusedOrigin(`http://fill-${i}.test`, 'app', t0)
+    for (let n = 0; n < 3; n++) {
+      for (let k = 0; k < 7; k++)
+        warnRefusedOrigin(`http://repeat-${k}.test`, 'app', t0)
+    }
+    warnRefusedOrigin('http://once.test', 'app', t0)
+    warn.mockClear()
+    warnRefusedOrigin('http://next.test', 'app', t0 + 11 * 60_000)
+    const summary = String(warn.mock.calls[0][0])
+    expect(summary).toContain('http://repeat-0.test x3')
+    expect(summary).not.toContain('once.test')
+    expect(summary.match(/repeat-\d/g)).toHaveLength(5)
   })
 })

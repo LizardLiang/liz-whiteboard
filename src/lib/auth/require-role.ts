@@ -6,6 +6,7 @@ import type { EffectiveRole } from '@/data/permission'
 import { findEffectiveRole } from '@/data/permission'
 import { hasMinimumRole } from '@/lib/auth/permissions'
 import { logSampledError } from '@/lib/auth/log-sample'
+import { processShared } from '@/lib/process-shared'
 import {
   getCanvasBoardProjectId,
   getIssueBoardProjectId,
@@ -65,7 +66,10 @@ export type WSAuthErrorPayload = {
 // ─────────────────────────────────────────────────────────────────────────────
 
 const MAX_DENIAL_ENTRIES = 1_000
-const denialCounter = new Map<string, number>()
+const denialCounter = processShared(
+  'denialCounter',
+  () => new Map<string, number>(),
+)
 
 function evictOldestDenial(): void {
   if (denialCounter.size >= MAX_DENIAL_ENTRIES) {

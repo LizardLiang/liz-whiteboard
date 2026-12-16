@@ -2,6 +2,8 @@
 // Sampled logger for RBAC lookup failures — deduplicates per (userId, errorClass)
 // within a 60-second window to prevent log flooding.
 
+import { processShared } from '@/lib/process-shared'
+
 const WINDOW_MS = 60_000
 
 // Size-bounded Map: at most MAX_ENTRIES keys. When full, the oldest entry
@@ -9,7 +11,15 @@ const WINDOW_MS = 60_000
 // This prevents unbounded memory growth on long-running servers with many
 // unique (userId, errorClass) pairs. (Hermes BLOCKER-2 / Cassandra M-2)
 const MAX_ENTRIES = 1_000
-const lastLogAt = new Map<string, number>() // key: `${userId}:${errorClass}`
+const lastLogAt = processShared(
+  'logSampleLastLogAt',
+  () => new Map<string, number>(),
+) // key: `${userId}:${errorClass}`
+
+/** Forget every logged key (tests): the map is the process's, not the module copy's. */
+export function resetLogSample(): void {
+  lastLogAt.clear()
+}
 
 function evictOldestIfFull(map: Map<string, unknown>): void {
   if (map.size >= MAX_ENTRIES) {

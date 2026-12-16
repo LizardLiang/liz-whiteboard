@@ -25,7 +25,8 @@ export function useIssueDrag(options: IssueDragOptions) {
     issue: IssueRecord
     ids: Array<string>
   } | null>(null)
-  const dragEndedAt = useRef(0)
+  // No drag has ended yet: a click in the first 250 ms after page load is a click.
+  const dragEndedAt = useRef(Number.NEGATIVE_INFINITY)
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),

@@ -114,7 +114,10 @@ function RegisterPage() {
         data: submitted,
       })
 
-      if (response.error === AUTH_ERROR_CODES.ORIGIN_REFUSED) {
+      if (
+        response.error === AUTH_ERROR_CODES.ORIGIN_REFUSED ||
+        response.error === AUTH_ERROR_CODES.SESSION_COOKIE_CONFLICT
+      ) {
         setErrors({ form: response.message })
       } else if (response.newUser) {
         // Genuine new user: auto-logged in, redirect to the caller-provided

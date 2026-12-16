@@ -8,7 +8,10 @@
  */
 import { createServer } from 'node:http'
 import { initializeSocketIO } from './src/routes/api/collaboration'
-import { assertDeploymentOrigins } from './src/lib/net/origins'
+import {
+  assertDeploymentOriginsOrExit,
+  devExposureWarnings,
+} from './src/lib/net/origins'
 
 const PORT = Number(process.env.SOCKET_IO_DEV_PORT) || 3010
 
@@ -18,11 +21,9 @@ const httpServer = createServer((_req, res) => {
   res.end('socket-io-dev ok')
 })
 
-try {
-  assertDeploymentOrigins()
-} catch (error) {
-  console.error(`[socket-io-dev] ${(error as Error).message}`)
-  process.exit(1)
+assertDeploymentOriginsOrExit('socket-io-dev')
+for (const warning of devExposureWarnings({})) {
+  console.warn(`[socket-io-dev] WARNING: ${warning}`)
 }
 
 initializeSocketIO(httpServer)
