@@ -20,42 +20,36 @@
 // Writes resolve to the uuid first. Every issue in a reply carries `ref`
 // ("SIP-01 (uuid)") so a caller can quote both.
 //
-// NOTE ON 404 vs 403: an unknown id answers 404 before the role check, as in
-// canvas-boards.ts, so an agent can tell a typo from a permission problem.
+// NOTE ON 404 vs 403: an unknown id and an id the caller cannot reach answer the
+// same 403 (SEC-ERR-03), so a holder of a valid collab JWT cannot probe which ids
+// exist. A 404 is only for a row inside a project the caller can already read.
 
 import { createFileRoute } from '@tanstack/react-router'
 import { z } from 'zod'
 import type { IssueBoard, IssueLabelRecord, IssueRecord } from '@/data/models'
 import { emitBoardChanged } from '@/lib/issue-board/emit'
 import { issueCodeFormatter } from '@/lib/issue-board/issue-key'
-import { createFixedWindowRateLimiter, extractClientIp } from '@/lib/rate-limit'
+import {
+  authenticateCollabRequest,
+  createRouteRateLimits,
+  formatZodIssue,
+  jsonError,
+  jsonOk,
+  readJsonBody,
+} from '@/lib/api-route-helpers'
 
-const _ipRateLimiter = createFixedWindowRateLimiter({
-  max: 600,
-  windowMs: 60_000,
-})
-
-const _userRateLimiter = createFixedWindowRateLimiter({
-  max: 120,
-  windowMs: 60_000,
-})
+// Rate limiting: 600/60s per IP before auth, 120/60s per JWT subject after (see
+// src/lib/api-route-helpers.ts). In-process; reset on restart.
+const limits = createRouteRateLimits()
 
 /** Pre-auth flood guard. Exported for unit testing. */
-export function checkIpRateLimit(ip: string): boolean {
-  return _ipRateLimiter.check(ip)
-}
+export const checkIpRateLimit = limits.checkIp
 
-/** Per-actor budget keyed on the JWT subject. Exported for unit testing. */
-export function checkUserRateLimit(userId: string): boolean {
-  return _userRateLimiter.check(userId)
-}
+/** The per-actor budget, keyed on the JWT subject. Exported for unit testing. */
+export const checkUserRateLimit = limits.checkUser
 
 /** Clears both in-process rate-limit maps. For tests only. */
-export function _resetIpRateLimitForTests(): void {
-  _ipRateLimiter.reset()
-  _userRateLimiter.reset()
-}
-
+export const _resetIpRateLimitForTests = limits.reset
 // ─────────────────────────────────────────────────────────────────────────────
 // Request body: a discriminated union on `op`. The data layer re-parses with
 // the real schemas before writing; these are a fail-fast front door.
@@ -104,7 +98,7 @@ const bodySchema = z.discriminatedUnion('op', [
   z.object({
     op: z.literal('board_delete'),
     boardId: uuid,
-    confirmName: z.string().min(1),
+    confirmName: nameSchema,
   }),
   z.object({
     op: z.literal('issue_add'),
@@ -149,7 +143,7 @@ const bodySchema = z.discriminatedUnion('op', [
   z.object({
     op: z.literal('issue_delete'),
     ...issueSelector,
-    confirmTitle: z.string().min(1),
+    confirmTitle: issueFields.title,
   }),
   z.object({ op: z.literal('state_list'), boardId: uuid }),
   z.object({
@@ -205,6 +199,13 @@ class RouteError extends Error {
 
 const notFound = (what: string) =>
   new RouteError(404, 'NOT_FOUND', `${what} not found.`)
+/** The one answer for a missing row and a row the caller may not touch. */
+const forbidden = () =>
+  new RouteError(
+    403,
+    'FORBIDDEN',
+    'You do not have access to perform this action, or it does not exist.',
+  )
 const badRequest = (message: string) =>
   new RouteError(400, 'invalid_request', message)
 
@@ -222,63 +223,13 @@ const UUID_RE =
 export async function handleIssueBoardRequest(
   request: Request,
 ): Promise<Response> {
-  if (!checkIpRateLimit(extractClientIp(request))) {
-    return jsonError(
-      'too_many_requests',
-      'Rate limit exceeded. Try again in 60 seconds.',
-      429,
-      { 'Retry-After': '60' },
-    )
-  }
+  const auth = await authenticateCollabRequest(request, limits)
+  if ('response' in auth) return auth.response
+  const userId = auth.userId
 
-  const authHeader = request.headers.get('authorization') ?? ''
-  const [scheme, token] = authHeader.split(' ')
-  if (scheme.toLowerCase() !== 'bearer' || !token) {
-    return jsonError(
-      'invalid_token',
-      'Authorization: Bearer <collab token> is required.',
-      401,
-    )
-  }
-
-  const { validateCollabToken } = await import('@/lib/oauth/collab-verify')
-  let userId: string
-  try {
-    const payload = await validateCollabToken(token)
-    userId = payload.sub
-  } catch {
-    return jsonError(
-      'invalid_token',
-      'The collaboration token is not valid.',
-      401,
-    )
-  }
-
-  if (!checkUserRateLimit(userId)) {
-    return jsonError(
-      'too_many_requests',
-      'Rate limit exceeded for this user. Try again in 60 seconds.',
-      429,
-      { 'Retry-After': '60' },
-    )
-  }
-
-  const contentType = request.headers.get('content-type') ?? ''
-  if (!contentType.includes('application/json')) {
-    return jsonError(
-      'invalid_request',
-      'Content-Type must be application/json',
-      400,
-    )
-  }
-
-  let rawBody: unknown
-  try {
-    rawBody = await request.json()
-  } catch {
-    return jsonError('invalid_request', 'Could not parse request body', 400)
-  }
-
+  const read = await readJsonBody(request)
+  if ('response' in read) return read.response
+  const rawBody = read.body
   const parsed = bodySchema.safeParse(rawBody)
   if (!parsed.success) {
     return jsonError('invalid_request', formatZodIssue(parsed.error), 400)
@@ -324,7 +275,7 @@ function isDriverError(error: Error): boolean {
 
 type Role = 'VIEWER' | 'EDITOR'
 
-async function requireRole(
+async function requireRoleOrForbidden(
   userId: string,
   projectId: string,
   role: Role,
@@ -333,18 +284,14 @@ async function requireRole(
   try {
     await requireServerFnRole(userId, projectId, role)
   } catch {
-    throw new RouteError(
-      403,
-      'FORBIDDEN',
-      'You do not have access to perform this action.',
-    )
+    throw forbidden()
   }
 }
 
 async function boardProject(boardId: string): Promise<string> {
   const { getIssueBoardProjectId } = await import('@/data/resolve-project')
   const projectId = await getIssueBoardProjectId(boardId)
-  if (!projectId) throw notFound('Issue board')
+  if (!projectId) throw forbidden()
   return projectId
 }
 
@@ -355,7 +302,33 @@ async function authorizeBoard(
   role: Role,
 ): Promise<string> {
   const projectId = await boardProject(boardId)
-  await requireRole(userId, projectId, role)
+  await requireRoleOrForbidden(userId, projectId, role)
+  return projectId
+}
+
+/** Project of a state, after the role check. */
+async function authorizeState(
+  userId: string,
+  stateId: string,
+  role: Role,
+): Promise<string> {
+  const { getIssueStateProjectId } = await import('@/data/resolve-project')
+  const projectId = await getIssueStateProjectId(stateId)
+  if (!projectId) throw forbidden()
+  await requireRoleOrForbidden(userId, projectId, role)
+  return projectId
+}
+
+/** Project of a label, after the role check. */
+async function authorizeLabel(
+  userId: string,
+  labelId: string,
+  role: Role,
+): Promise<string> {
+  const { getIssueLabelProjectId } = await import('@/data/resolve-project')
+  const projectId = await getIssueLabelProjectId(labelId)
+  if (!projectId) throw forbidden()
+  await requireRoleOrForbidden(userId, projectId, role)
   return projectId
 }
 
@@ -375,8 +348,8 @@ async function resolveIssue(
 
   if (sel.issueId) {
     const projectId = await getIssueProjectId(sel.issueId)
-    if (!projectId) throw notFound('Issue')
-    await requireRole(userId, projectId, role)
+    if (!projectId) throw forbidden()
+    await requireRoleOrForbidden(userId, projectId, role)
     const issue = await findIssueById(sel.issueId)
     if (!issue || (sel.boardId && issue.boardId !== sel.boardId)) {
       throw notFound('Issue')
@@ -393,7 +366,7 @@ async function resolveIssue(
   } else {
     throw badRequest('A code needs boardId or projectId to say where to look.')
   }
-  await requireRole(userId, projectId, role)
+  await requireRoleOrForbidden(userId, projectId, role)
   const issue = await findIssueByCode(projectId, sel.code)
   if (!issue || (sel.boardId && issue.boardId !== sel.boardId)) {
     throw notFound(`Issue ${sel.code}`)
@@ -556,12 +529,12 @@ async function perform(userId: string, body: Body): Promise<unknown> {
 
   switch (body.op) {
     case 'board_list': {
-      await requireRole(userId, body.projectId, 'VIEWER')
+      await requireRoleOrForbidden(userId, body.projectId, 'VIEWER')
       const list = await boards.findIssueBoardsByProject(body.projectId)
       return { boards: list.map(boardShape) }
     }
     case 'board_create': {
-      await requireRole(userId, body.projectId, 'EDITOR')
+      await requireRoleOrForbidden(userId, body.projectId, 'EDITOR')
       const board = await boards.createIssueBoard({
         name: body.name,
         projectId: body.projectId,
@@ -754,10 +727,7 @@ async function perform(userId: string, body: Body): Promise<unknown> {
       return { state }
     }
     case 'state_update': {
-      const { getIssueStateProjectId } = await import('@/data/resolve-project')
-      const projectId = await getIssueStateProjectId(body.stateId)
-      if (!projectId) throw notFound('Issue state')
-      await requireRole(userId, projectId, 'EDITOR')
+      await authorizeState(userId, body.stateId, 'EDITOR')
       const state = await states.updateIssueState(body.stateId, {
         ...(body.label !== undefined ? { label: body.label } : {}),
         ...(body.color !== undefined ? { color: body.color as never } : {}),
@@ -766,10 +736,7 @@ async function perform(userId: string, body: Body): Promise<unknown> {
       return { state }
     }
     case 'state_delete': {
-      const { getIssueStateProjectId } = await import('@/data/resolve-project')
-      const projectId = await getIssueStateProjectId(body.stateId)
-      if (!projectId) throw notFound('Issue state')
-      await requireRole(userId, projectId, 'EDITOR')
+      await authorizeState(userId, body.stateId, 'EDITOR')
       const state = await states.findIssueStateById(body.stateId)
       const result = await states.deleteIssueState(
         body.stateId,
@@ -797,10 +764,7 @@ async function perform(userId: string, body: Body): Promise<unknown> {
       return { label }
     }
     case 'label_update': {
-      const { getIssueLabelProjectId } = await import('@/data/resolve-project')
-      const projectId = await getIssueLabelProjectId(body.labelId)
-      if (!projectId) throw notFound('Issue label')
-      await requireRole(userId, projectId, 'EDITOR')
+      await authorizeLabel(userId, body.labelId, 'EDITOR')
       const label = await labels.updateIssueLabel(body.labelId, {
         ...(body.name !== undefined ? { name: body.name } : {}),
         ...(body.color !== undefined ? { color: body.color as never } : {}),
@@ -809,10 +773,7 @@ async function perform(userId: string, body: Body): Promise<unknown> {
       return { label }
     }
     case 'label_delete': {
-      const { getIssueLabelProjectId } = await import('@/data/resolve-project')
-      const projectId = await getIssueLabelProjectId(body.labelId)
-      if (!projectId) throw notFound('Issue label')
-      await requireRole(userId, projectId, 'EDITOR')
+      await authorizeLabel(userId, body.labelId, 'EDITOR')
       const label = await labels.findIssueLabelById(body.labelId)
       const inUse = await labels.countIssuesWithLabel(body.labelId)
       if (inUse > 0 && !body.reassignTo && !body.force) {
@@ -840,49 +801,3 @@ export const Route = createFileRoute('/api/issue-boards')({
     },
   },
 })
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Responses
-// ─────────────────────────────────────────────────────────────────────────────
-
-function jsonOk(data: unknown): Response {
-  return new Response(JSON.stringify(data), {
-    status: 200,
-    headers: {
-      'Content-Type': 'application/json',
-      'Cache-Control': 'no-store',
-    },
-  })
-}
-
-function jsonError(
-  error: string,
-  message: string,
-  status: number,
-  extraHeaders: Record<string, string> = {},
-  extra: Record<string, unknown> = {},
-): Response {
-  return new Response(
-    JSON.stringify({ error, error_description: message, message, ...extra }),
-    {
-      status,
-      headers: {
-        'Content-Type': 'application/json',
-        'Cache-Control': 'no-store',
-        ...extraHeaders,
-      },
-    },
-  )
-}
-
-/** First Zod issue, rendered as "<path>: <message>" without echoing the value. */
-function formatZodIssue(error: z.ZodError): string {
-  const rendered = error.issues
-    .slice(0, 1)
-    .map((issue) => {
-      const path = issue.path.join('.')
-      return path ? `${path}: ${issue.message}` : issue.message
-    })
-    .join('')
-  return rendered || 'Invalid request body'
-}

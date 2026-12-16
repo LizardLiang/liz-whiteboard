@@ -114,12 +114,23 @@ export async function findIssueStateById(
   return getStateSync(id)
 }
 
+/** A board with more states than this is refused another, so a page load stays bounded. */
+export const MAX_STATES_PER_BOARD = 200
+
 export async function createIssueState(
   data: CreateIssueState,
 ): Promise<IssueStateRecord> {
   const v = createIssueStateSchema.parse(data)
   return transaction(() => {
     assertLabelFree(v.boardId, v.label, null)
+    const count = db
+      .prepare('SELECT COUNT(*) AS n FROM "IssueState" WHERE "boardId" = ?')
+      .get(v.boardId) as { n: number }
+    if (Number(count.n) >= MAX_STATES_PER_BOARD) {
+      throw new Error(
+        `This board already has ${MAX_STATES_PER_BOARD} states. Delete one before adding another.`,
+      )
+    }
     const top = db
       .prepare(
         'SELECT COALESCE(MAX("position"), -1) AS p FROM "IssueState" WHERE "boardId" = ?',

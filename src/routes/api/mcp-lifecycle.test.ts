@@ -459,7 +459,7 @@ describe('whiteboard', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('not found, validation and rate limiting', () => {
-  it('TC-MCPL-22 returns 404 for an unknown id before the role check', async () => {
+  it('TC-MCPL-22 answers an unknown id with the same 403 as an inaccessible one', async () => {
     const user = makeUser()
     const token = await mintCollabToken(user.id)
     const res = await handleMcpLifecycleRequest(
@@ -472,7 +472,8 @@ describe('not found, validation and rate limiting', () => {
         token,
       ),
     )
-    expect(res.status).toBe(404)
+    expect(res.status).toBe(403)
+    expect((await res.json()).error).toBe('FORBIDDEN')
   })
 
   it('TC-MCPL-23 refuses an update that names no field', async () => {

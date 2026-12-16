@@ -33,50 +33,28 @@
 
 import { createFileRoute } from '@tanstack/react-router'
 import { z } from 'zod'
-import { createFixedWindowRateLimiter, extractClientIp } from '@/lib/rate-limit'
+import {
+  authenticateCollabRequest,
+  createRouteRateLimits,
+  forbiddenResponse,
+  formatZodIssue,
+  jsonError,
+  jsonOk,
+  readJsonBody,
+} from '@/lib/api-route-helpers'
 
-// Rate limiting: two buckets, NOT the single 15 / 60s per-IP bucket this route
-// shipped with. `extractClientIp` reads x-forwarded-for; the MCP server calls
-// this route DIRECTLY, with no proxy and no such header, so every request from
-// it keyed on the literal string 'unknown' — one bucket of 15 a minute shared by
-// every user of the MCP server. Reference work is bursty by nature (list, then
-// create, then relate, then re-target), so an agent organising one board starved
-// everyone else, and the e2e suite tripped it as a flake.
-//
-// Same split as /api/mcp-lifecycle and /api/canvas-boards, so a future change
-// lands on all three:
-//
-//   PRE-AUTH,  per IP,          600/60s — flood guard for the JWT-verify and
-//                                         body-decode path; not a business limit
-//   POST-AUTH, per JWT subject, 120/60s — the real budget, bounded per actor
-//
-// Both are in-process and reset on restart, like the ones they replace.
-const _ipRateLimiter = createFixedWindowRateLimiter({
-  max: 600,
-  windowMs: 60_000,
-})
+// Rate limiting: 600/60s per IP before auth, 120/60s per JWT subject after (see
+// src/lib/api-route-helpers.ts). In-process; reset on restart.
+const limits = createRouteRateLimits()
 
-const _userRateLimiter = createFixedWindowRateLimiter({
-  max: 120,
-  windowMs: 60_000,
-})
+/** Pre-auth flood guard. Exported for unit testing. */
+export const checkIpRateLimit = limits.checkIp
 
-/** Pre-auth flood guard. Exported for unit testing; do not call from outside. */
-export function checkIpRateLimit(ip: string): boolean {
-  return _ipRateLimiter.check(ip)
-}
-
-/** The real per-actor budget. Exported for unit testing; do not call outside. */
-export function checkUserRateLimit(userId: string): boolean {
-  return _userRateLimiter.check(userId)
-}
+/** The per-actor budget, keyed on the JWT subject. Exported for unit testing. */
+export const checkUserRateLimit = limits.checkUser
 
 /** Clears both in-process rate-limit maps. For tests only. */
-export function _resetIpRateLimitForTests(): void {
-  _ipRateLimiter.reset()
-  _userRateLimiter.reset()
-}
-
+export const _resetIpRateLimitForTests = limits.reset
 const bodySchema = z.discriminatedUnion('op', [
   z.object({
     op: z.literal('create'),
@@ -112,67 +90,13 @@ const bodySchema = z.discriminatedUnion('op', [
 export async function handleTableReferenceRequest(
   request: Request,
 ): Promise<Response> {
-  // Rate limiting runs before body parsing, to avoid resource exhaustion on
-  // the decode path.
-  if (!checkIpRateLimit(extractClientIp(request))) {
-    return jsonError(
-      'too_many_requests',
-      'Rate limit exceeded. Try again in 60 seconds.',
-      429,
-      { 'Retry-After': '60' },
-    )
-  }
+  const auth = await authenticateCollabRequest(request, limits)
+  if ('response' in auth) return auth.response
+  const userId = auth.userId
 
-  const authHeader = request.headers.get('authorization') ?? ''
-  const [scheme, token] = authHeader.split(' ')
-  if (scheme.toLowerCase() !== 'bearer' || !token) {
-    return jsonError(
-      'invalid_token',
-      'Authorization: Bearer <collab token> is required.',
-      401,
-    )
-  }
-
-  const { validateCollabToken } = await import('@/lib/oauth/collab-verify')
-  let userId: string
-  try {
-    const payload = await validateCollabToken(token)
-    userId = payload.sub
-  } catch {
-    return jsonError(
-      'invalid_token',
-      'The collaboration token is not valid.',
-      401,
-    )
-  }
-
-  // The real limit, keyed on the authenticated user rather than the IP, because
-  // every request from the MCP server shares one IP — see the header block.
-  if (!checkUserRateLimit(userId)) {
-    return jsonError(
-      'too_many_requests',
-      'Rate limit exceeded for this user. Try again in 60 seconds.',
-      429,
-      { 'Retry-After': '60' },
-    )
-  }
-
-  const contentType = request.headers.get('content-type') ?? ''
-  if (!contentType.includes('application/json')) {
-    return jsonError(
-      'invalid_request',
-      'Content-Type must be application/json',
-      400,
-    )
-  }
-
-  let rawBody: unknown
-  try {
-    rawBody = await request.json()
-  } catch {
-    return jsonError('invalid_request', 'Could not parse request body', 400)
-  }
-
+  const read = await readJsonBody(request)
+  if ('response' in read) return read.response
+  const rawBody = read.body
   const parsed = bodySchema.safeParse(rawBody)
   if (!parsed.success) {
     return jsonError('invalid_request', formatZodIssue(parsed.error), 400)
@@ -188,15 +112,11 @@ export async function handleTableReferenceRequest(
   let projectId: string
   if (body.op === 'create' || body.op === 'list') {
     const resolved = await getWhiteboardProjectId(body.whiteboardId)
-    if (!resolved) {
-      return jsonError('NOT_FOUND', 'Whiteboard not found.', 404)
-    }
+    if (!resolved) return forbiddenResponse()
     projectId = resolved
   } else {
     const resolved = await getTableProjectId(body.tableId)
-    if (!resolved) {
-      return jsonError('NOT_FOUND', 'Table reference not found.', 404)
-    }
+    if (!resolved) return forbiddenResponse()
     projectId = resolved
   }
 
@@ -208,11 +128,7 @@ export async function handleTableReferenceRequest(
       body.op === 'list' ? 'VIEWER' : 'EDITOR',
     )
   } catch {
-    return jsonError(
-      'FORBIDDEN',
-      'You do not have access to perform this action.',
-      403,
-    )
+    return forbiddenResponse()
   }
 
   const {
@@ -298,44 +214,3 @@ export const Route = createFileRoute('/api/table-references')({
     },
   },
 })
-
-function jsonOk(data: unknown): Response {
-  return new Response(JSON.stringify(data), {
-    status: 200,
-    headers: {
-      'Content-Type': 'application/json',
-      'Cache-Control': 'no-store',
-    },
-  })
-}
-
-function jsonError(
-  error: string,
-  message: string,
-  status: number,
-  extraHeaders: Record<string, string> = {},
-): Response {
-  return new Response(
-    JSON.stringify({ error, error_description: message, message }),
-    {
-      status,
-      headers: {
-        'Content-Type': 'application/json',
-        'Cache-Control': 'no-store',
-        ...extraHeaders,
-      },
-    },
-  )
-}
-
-/** First Zod issue, rendered as "<path>: <message>" without echoing the value. */
-function formatZodIssue(error: z.ZodError): string {
-  const rendered = error.issues
-    .slice(0, 1)
-    .map((issue) => {
-      const path = issue.path.join('.')
-      return path ? `${path}: ${issue.message}` : issue.message
-    })
-    .join('')
-  return rendered || 'Invalid request body'
-}

@@ -53,12 +53,9 @@
 // and never reaches a browser — browsers authenticate to the same namespaces by
 // session cookie (see src/lib/auth/socket-handshake.ts).
 //
-// NOTE ON 404 vs 403: `requireServerFnRole` deliberately conflates not-found
-// with unauthorized (SEC-ERR-03). Like /api/canvas-boards, this route returns
-// 404 for an unknown id on the ops that address an EXISTING row, before the
-// role check, because the MCP needs to distinguish a typo from a permission
-// problem to report a useful error. Ids are random UUIDv4, so the existence
-// oracle this opens to a holder of a valid collab JWT is negligible.
+// NOTE ON 404 vs 403: an unknown id and an id the caller cannot reach answer the
+// same 403 (SEC-ERR-03), so a holder of a valid collab JWT cannot probe which
+// ids exist.
 //
 // NOTE ON ID VALIDATION: `projectId` on the ops that address an existing
 // project is `z.string().min(1)`, not `.uuid()`. That is not an oversight — it
@@ -69,65 +66,29 @@
 
 import { createFileRoute } from '@tanstack/react-router'
 import { z } from 'zod'
-import { createFixedWindowRateLimiter, extractClientIp } from '@/lib/rate-limit'
+import {
+  authenticateCollabRequest,
+  createRouteRateLimits,
+  forbiddenResponse,
+  formatZodIssue,
+  jsonError,
+  jsonOk,
+  readJsonBody,
+} from '@/lib/api-route-helpers'
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Rate limiting: two buckets, because the obvious single per-IP bucket is
-// wrong here in a way that only shows up in production.
-//
-// /api/collab-token and /api/canvas-boards limit per IP at 15 / 60s. Copying
-// that verbatim looked right and was not: `extractClientIp` reads
-// x-forwarded-for, the MCP server calls this route DIRECTLY (no proxy, no such
-// header), so every lifecycle request keys on the literal string 'unknown'.
-// One bucket, shared by every user of the MCP server — 15 writes a minute for
-// everyone at once. An agent organising one project starves every other user.
-//
-// So the buckets are split by what each is actually for:
-//
-//   PRE-AUTH, per IP, generous. Its only job is to stop an unauthenticated
-//   flood from reaching JWT verification and body decode. It is not a business
-//   limit, and it must not be the binding constraint on legitimate work.
-//
-//   POST-AUTH, per JWT subject, the real budget. This is what "15 per minute"
-//   was always trying to express: a bound on one actor. 120/60s allows the
-//   bulk organisation an agent legitimately does — creating a folder tree and
-//   filing boards into it is dozens of calls in seconds — while still bounding
-//   a runaway loop, which is the abuse case that matters now that project
-//   creation needs no pre-existing role.
-//
-// Both are in-process and reset on restart, like the ones they are modelled on.
-// ─────────────────────────────────────────────────────────────────────────────
-const _ipRateLimiter = createFixedWindowRateLimiter({
-  max: 600,
-  windowMs: 60_000,
-})
+// Rate limiting: 600/60s per IP before auth, 120/60s per JWT subject after (see
+// src/lib/api-route-helpers.ts for why one per-IP bucket is wrong for the MCP server).
+// In-process; reset on restart.
+const limits = createRouteRateLimits()
 
-const _userRateLimiter = createFixedWindowRateLimiter({
-  max: 120,
-  windowMs: 60_000,
-})
+/** Pre-auth flood guard. Exported for unit testing. */
+export const checkIpRateLimit = limits.checkIp
 
-/**
- * Pre-auth flood guard. Returns true if the request is within the limit.
- * Exported for unit testing; do not call from outside this module in production.
- */
-export function checkIpRateLimit(ip: string): boolean {
-  return _ipRateLimiter.check(ip)
-}
-
-/**
- * The real per-actor budget, keyed on the authenticated JWT subject.
- * Exported for unit testing; do not call from outside this module in production.
- */
-export function checkUserRateLimit(userId: string): boolean {
-  return _userRateLimiter.check(userId)
-}
+/** The per-actor budget, keyed on the JWT subject. Exported for unit testing. */
+export const checkUserRateLimit = limits.checkUser
 
 /** Clears both in-process rate-limit maps. For tests only. */
-export function _resetIpRateLimitForTests(): void {
-  _ipRateLimiter.reset()
-  _userRateLimiter.reset()
-}
+export const _resetIpRateLimitForTests = limits.reset
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Request body.
@@ -246,73 +207,13 @@ type Body = {
 export async function handleMcpLifecycleRequest(
   request: Request,
 ): Promise<Response> {
-  // ── Pre-auth flood guard (per IP, fixed window) ────────────────────────────
-  // Runs before JWT verification and body parsing, so an unauthenticated flood
-  // cannot burn CPU on either.
-  if (!checkIpRateLimit(extractClientIp(request))) {
-    return jsonError(
-      'too_many_requests',
-      'Rate limit exceeded. Try again in 60 seconds.',
-      429,
-      { 'Retry-After': '60' },
-    )
-  }
+  const auth = await authenticateCollabRequest(request, limits)
+  if ('response' in auth) return auth.response
+  const userId = auth.userId
 
-  // ── Authentication ─────────────────────────────────────────────────────────
-  const authHeader = request.headers.get('authorization') ?? ''
-  const [scheme, token] = authHeader.split(' ')
-  if (scheme.toLowerCase() !== 'bearer' || !token) {
-    return jsonError(
-      'invalid_token',
-      'Authorization: Bearer <collab token> is required.',
-      401,
-    )
-  }
-
-  const { validateCollabToken } = await import('@/lib/oauth/collab-verify')
-  let userId: string
-  try {
-    const payload = await validateCollabToken(token)
-    userId = payload.sub
-  } catch {
-    // The verifier's message names the failing claim; it is not returned to the
-    // caller, which is an unauthenticated party at this point.
-    return jsonError(
-      'invalid_token',
-      'The collaboration token is not valid.',
-      401,
-    )
-  }
-
-  // ── Per-actor budget (per JWT subject) ─────────────────────────────────────
-  // The real limit. Keyed on the authenticated user rather than the IP, because
-  // every request from the MCP server shares one IP — see the header block.
-  if (!checkUserRateLimit(userId)) {
-    return jsonError(
-      'too_many_requests',
-      'Rate limit exceeded for this user. Try again in 60 seconds.',
-      429,
-      { 'Retry-After': '60' },
-    )
-  }
-
-  // ── Body ───────────────────────────────────────────────────────────────────
-  const contentType = request.headers.get('content-type') ?? ''
-  if (!contentType.includes('application/json')) {
-    return jsonError(
-      'invalid_request',
-      'Content-Type must be application/json',
-      400,
-    )
-  }
-
-  let rawBody: unknown
-  try {
-    rawBody = await request.json()
-  } catch {
-    return jsonError('invalid_request', 'Could not parse request body', 400)
-  }
-
+  const read = await readJsonBody(request)
+  if ('response' in read) return read.response
+  const rawBody = read.body
   const envelope = envelopeSchema.safeParse(rawBody)
   if (!envelope.success) {
     return jsonError('invalid_request', formatZodIssue(envelope.error), 400)
@@ -326,9 +227,7 @@ export async function handleMcpLifecycleRequest(
 
   // ── Resolve the project the operation targets, and the role it needs ───────
   const resolved = await resolveTarget(body)
-  if (resolved.notFound) {
-    return jsonError('NOT_FOUND', resolved.notFound, 404)
-  }
+  if (resolved.missing) return forbiddenResponse()
 
   // ── Role gate ──────────────────────────────────────────────────────────────
   // `project:create` has no project to gate on: any authenticated user may
@@ -339,11 +238,7 @@ export async function handleMcpLifecycleRequest(
     try {
       await requireServerFnRole(userId, resolved.projectId, resolved.minRole)
     } catch {
-      return jsonError(
-        'FORBIDDEN',
-        'You do not have access to perform this action.',
-        403,
-      )
+      return forbiddenResponse()
     }
   }
 
@@ -372,8 +267,8 @@ interface ResolvedTarget {
   /** null only for `project:create`, which has no project to check. */
   projectId: string | null
   minRole: EffectiveRole
-  /** Set when the addressed row does not exist; the caller returns 404. */
-  notFound?: string
+  /** True when the addressed row does not exist; answered like a refusal. */
+  missing?: true
 }
 
 /**
@@ -382,8 +277,8 @@ interface ResolvedTarget {
  * Create ops take the project id from the body and let the role check reject an
  * unknown project as 403 — the same choice /api/canvas-boards makes, since a
  * caller naming a project it cannot see should not learn whether it exists.
- * Ops that address an existing row resolve through that row and report 404 when
- * it is missing, so the MCP can tell a typo from a permission problem.
+ * Ops that address an existing row resolve through that row; a missing row is
+ * answered exactly like a refusal, so ids cannot be probed.
  */
 async function resolveTarget(body: Body): Promise<ResolvedTarget> {
   if (body.entity === 'project') {
@@ -393,11 +288,7 @@ async function resolveTarget(body: Body): Promise<ResolvedTarget> {
     const { findProjectById } = await import('@/data/project')
     const project = await findProjectById(body.projectId)
     if (!project) {
-      return {
-        projectId: null,
-        minRole: 'OWNER',
-        notFound: 'Project not found.',
-      }
+      return { projectId: null, minRole: 'OWNER', missing: true }
     }
     return {
       projectId: body.projectId,
@@ -412,11 +303,7 @@ async function resolveTarget(body: Body): Promise<ResolvedTarget> {
     const { getFolderProjectId } = await import('@/data/resolve-project')
     const projectId = await getFolderProjectId(body.folderId)
     if (!projectId) {
-      return {
-        projectId: null,
-        minRole: 'EDITOR',
-        notFound: 'Folder not found.',
-      }
+      return { projectId: null, minRole: 'EDITOR', missing: true }
     }
     return { projectId, minRole: 'EDITOR' }
   }
@@ -427,11 +314,7 @@ async function resolveTarget(body: Body): Promise<ResolvedTarget> {
   const { getWhiteboardProjectId } = await import('@/data/resolve-project')
   const projectId = await getWhiteboardProjectId(body.whiteboardId)
   if (!projectId) {
-    return {
-      projectId: null,
-      minRole: 'EDITOR',
-      notFound: 'Whiteboard not found.',
-    }
+    return { projectId: null, minRole: 'EDITOR', missing: true }
   }
   return { projectId, minRole: 'EDITOR' }
 }
@@ -523,48 +406,3 @@ export const Route = createFileRoute('/api/mcp-lifecycle')({
     },
   },
 })
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Responses
-// ─────────────────────────────────────────────────────────────────────────────
-
-function jsonOk(data: unknown): Response {
-  return new Response(JSON.stringify(data), {
-    status: 200,
-    headers: {
-      'Content-Type': 'application/json',
-      'Cache-Control': 'no-store',
-    },
-  })
-}
-
-function jsonError(
-  error: string,
-  message: string,
-  status: number,
-  extraHeaders: Record<string, string> = {},
-): Response {
-  return new Response(
-    JSON.stringify({ error, error_description: message, message }),
-    {
-      status,
-      headers: {
-        'Content-Type': 'application/json',
-        'Cache-Control': 'no-store',
-        ...extraHeaders,
-      },
-    },
-  )
-}
-
-/** First Zod issue, rendered as "<path>: <message>" without echoing the value. */
-function formatZodIssue(error: z.ZodError): string {
-  const rendered = error.issues
-    .slice(0, 1)
-    .map((issue) => {
-      const path = issue.path.join('.')
-      return path ? `${path}: ${issue.message}` : issue.message
-    })
-    .join('')
-  return rendered || 'Invalid request body'
-}

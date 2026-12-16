@@ -322,7 +322,7 @@ describe('/api/table-references validation', () => {
     expect(await listTableReferences(local.id)).toHaveLength(0)
   })
 
-  it('404s an unknown whiteboard rather than leaking a role check', async () => {
+  it('answers an unknown whiteboard exactly like one the caller cannot reach', async () => {
     const { owner } = await setup()
     const token = await mintCollabToken(owner.id)
 
@@ -330,7 +330,7 @@ describe('/api/table-references validation', () => {
       post({ op: 'list', whiteboardId: crypto.randomUUID() }, token),
     )
 
-    expect(res.status).toBe(404)
+    expect(res.status).toBe(403)
   })
 
   it('rejects a malformed body before touching the database', async () => {

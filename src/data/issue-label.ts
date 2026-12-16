@@ -18,6 +18,9 @@ import {
   update,
 } from '@/db'
 
+/** A board with more labels than this is refused another, so a page load stays bounded. */
+export const MAX_LABELS_PER_BOARD = 200
+
 function getLabelSync(id: string): IssueLabelRecord | null {
   return mapIssueLabel(
     db.prepare('SELECT * FROM "IssueLabel" WHERE "id" = ?').get(id),
@@ -62,6 +65,14 @@ export async function createIssueLabel(
   const v = createIssueLabelSchema.parse(data)
   return transaction(() => {
     assertNameFree(v.boardId, v.name, null)
+    const count = db
+      .prepare('SELECT COUNT(*) AS n FROM "IssueLabel" WHERE "boardId" = ?')
+      .get(v.boardId) as { n: number }
+    if (Number(count.n) >= MAX_LABELS_PER_BOARD) {
+      throw new Error(
+        `This board already has ${MAX_LABELS_PER_BOARD} labels. Delete one before adding another.`,
+      )
+    }
     const id = genId()
     insert('IssueLabel', {
       id,

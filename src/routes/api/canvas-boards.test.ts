@@ -362,11 +362,10 @@ describe('TC-CBD-07: update renames a board', () => {
   })
 })
 
-// TC-CBD-08: an unknown board id is 404, distinct from 403. The MCP maps this
-// straight to its NOT_FOUND code, so an agent can tell a typo from a
-// permission problem.
+// TC-CBD-08: an unknown board id answers the same 403 as a board the caller
+// cannot reach, so a holder of a token cannot probe which ids exist.
 describe('TC-CBD-08: update of an unknown board', () => {
-  it('returns 404', async () => {
+  it('returns the same 403 as a board the caller cannot reach', async () => {
     const { owner } = await setup()
     const token = await mintCollabToken(owner.id)
     const resp = await handleCanvasBoardRequest(
@@ -379,8 +378,8 @@ describe('TC-CBD-08: update of an unknown board', () => {
         token,
       ),
     )
-    expect(resp.status).toBe(404)
-    expect((await resp.json()).error).toBe('NOT_FOUND')
+    expect(resp.status).toBe(403)
+    expect((await resp.json()).error).toBe('FORBIDDEN')
   })
 })
 
@@ -445,7 +444,7 @@ describe('TC-CBD-10: delete cascades to elements', () => {
 })
 
 describe('TC-CBD-11: delete of an unknown board', () => {
-  it('returns 404', async () => {
+  it('returns the same 403 as a board the caller cannot reach', async () => {
     const { owner } = await setup()
     const token = await mintCollabToken(owner.id)
     const resp = await handleCanvasBoardRequest(
@@ -454,7 +453,7 @@ describe('TC-CBD-11: delete of an unknown board', () => {
         token,
       ),
     )
-    expect(resp.status).toBe(404)
+    expect(resp.status).toBe(403)
   })
 })
 
@@ -537,7 +536,10 @@ describe('TC-CBD-15: post-auth per-subject budget', () => {
 
       for (let i = 0; i < 120; i++) {
         const ok = await handleCanvasBoardRequest(
-          post({ op: 'create', name: `H${i}`, projectId: project.id }, heavyToken),
+          post(
+            { op: 'create', name: `H${i}`, projectId: project.id },
+            heavyToken,
+          ),
         )
         expect(ok.status).toBe(200)
       }

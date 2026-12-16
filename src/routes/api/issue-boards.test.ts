@@ -220,18 +220,132 @@ describe('Agents manage issues over MCP: roles', () => {
     expect(JSON.stringify(del.json)).not.toContain('Secret')
   })
 
-  it('answers 404 for an unknown board or issue id', async () => {
-    const { owner } = await setup()
+  it('answers an unknown id exactly like an id the caller cannot reach', async () => {
+    const { owner, stranger, board } = await setup()
+    const issue = await createIssue({ boardId: board.id, title: 'A' }, owner.id)
     const missing = '00000000-0000-4000-8000-000000000000'
-    expect(
-      (await call({ op: 'issue_list', boardId: missing }, owner.id)).status,
-    ).toBe(404)
-    expect(
-      (await call({ op: 'issue_get', issueId: missing }, owner.id)).status,
-    ).toBe(404)
+    const ops = (id: string, issueId: string) => [
+      { op: 'issue_list', boardId: id },
+      { op: 'issue_get', issueId },
+      { op: 'state_list', boardId: id },
+      { op: 'label_list', boardId: id },
+      { op: 'state_update', stateId: id, label: 'X' },
+      { op: 'state_delete', stateId: id },
+      { op: 'label_update', labelId: id, name: 'X' },
+      { op: 'label_delete', labelId: id },
+    ]
+    const hidden = await Promise.all(
+      ops(board.id, issue.id).map((body) => call(body, stranger.id)),
+    )
+    const absent = await Promise.all(
+      ops(missing, missing).map((body) => call(body, stranger.id)),
+    )
+    for (const [index, res] of absent.entries()) {
+      expect(res.status, JSON.stringify(ops(missing, missing)[index])).toBe(403)
+      expect(res.json.error).toBe('FORBIDDEN')
+      // Same body for an id that does not exist and one the caller may not see.
+      expect(res.json).toEqual(hidden[index].json)
+    }
+    const owned = await call({ op: 'issue_get', issueId: missing }, owner.id)
+    expect(owned.status).toBe(403)
+  })
+
+  it('rejects a request body over 256 KB without parsing it', async () => {
+    const { editor } = await setup()
+    const token = await mintCollabToken(editor.id)
+    const big = JSON.stringify({
+      op: 'board_list',
+      projectId: 'x'.repeat(300 * 1024),
+    })
+    const res = await handleIssueBoardRequest(
+      new Request('http://localhost:3000/api/issue-boards', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: big,
+      }),
+    )
+    expect(res.status).toBe(413)
+  })
+
+  it('refuses a confirmName or confirmTitle past its field limit', async () => {
+    const { editor, board } = await setup()
+    const name = await call(
+      { op: 'board_delete', boardId: board.id, confirmName: 'n'.repeat(256) },
+      editor.id,
+    )
+    expect(name.status).toBe(400)
+    const title = await call(
+      {
+        op: 'issue_delete',
+        issueId: '00000000-0000-4000-8000-000000000001',
+        confirmTitle: 't'.repeat(501),
+      },
+      editor.id,
+    )
+    expect(title.status).toBe(400)
   })
 })
 
+describe('Agents cannot grow a board without bound', () => {
+  it('refuses a label past the per-board cap, including an auto-created one', async () => {
+    const { editor, board } = await setup()
+    const { MAX_LABELS_PER_BOARD } = await import('@/data/issue-label')
+    const now = Date.now()
+    for (let i = 0; i < MAX_LABELS_PER_BOARD; i++) {
+      db.prepare(
+        'INSERT INTO "IssueLabel" ("id","boardId","name","color","createdAt") VALUES (?,?,?,?,?)',
+      ).run(crypto.randomUUID(), board.id, `l${i}`, 'blue', now)
+    }
+    const direct = await call(
+      { op: 'label_create', boardId: board.id, name: 'one-too-many' },
+      editor.id,
+    )
+    expect(direct.status).toBe(400)
+    expect(direct.json.message).toMatch(/already has 200 labels/)
+
+    const viaIssue = await call(
+      {
+        op: 'issue_add',
+        boardId: board.id,
+        title: 'T',
+        labels: ['brand-new-label'],
+      },
+      editor.id,
+    )
+    expect(viaIssue.status).toBe(400)
+    expect(viaIssue.json.message).toMatch(/already has 200 labels/)
+
+    const existing = await call(
+      { op: 'issue_add', boardId: board.id, title: 'T', labels: ['l1'] },
+      editor.id,
+    )
+    expect(existing.status).toBe(200)
+  })
+
+  it('refuses a state past the per-board cap', async () => {
+    const { editor, board } = await setup()
+    const { MAX_STATES_PER_BOARD } = await import('@/data/issue-state')
+    const have = (
+      db
+        .prepare('SELECT COUNT(*) AS n FROM "IssueState" WHERE "boardId" = ?')
+        .get(board.id) as { n: number }
+    ).n
+    for (let i = have; i < MAX_STATES_PER_BOARD; i++) {
+      db.prepare(
+        'INSERT INTO "IssueState" ("id","boardId","label","color","position","isDefault","isCompleted","createdAt") VALUES (?,?,?,?,?,0,0,?)',
+      ).run(crypto.randomUUID(), board.id, `s${i}`, 'blue', i, Date.now())
+    }
+    const res = await call(
+      { op: 'state_create', boardId: board.id, label: 'one-too-many' },
+      editor.id,
+    )
+    expect(res.status).toBe(400)
+    expect(res.json.message).toMatch(/already has 200 states/)
+  })
+})
 describe('Agents manage issues over MCP: boards and issues', () => {
   it('creates a board with a typed key, or prefills one from the name', async () => {
     const { editor, project } = await setup()
@@ -361,7 +475,7 @@ describe('Agents manage issues over MCP: boards and issues', () => {
     expect(gone.status).toBe(200)
     expect(
       (await call({ op: 'issue_get', issueId: a.id }, editor.id)).status,
-    ).toBe(404)
+    ).toBe(403)
   })
 
   it('refuses an update that names no field and a stale expectedRevision', async () => {
