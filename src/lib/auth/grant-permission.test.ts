@@ -59,6 +59,38 @@ describe('grantPermission: only an OWNER may change an ADMIN', () => {
     expect(await findEffectiveRole(w.adminB.id, w.project.id)).toBe('VIEWER')
   })
 
+  it('refuses a grant that names the project owner, and writes and cuts nothing', async () => {
+    const w = await world()
+    const ownerSocket = fakeSocket(w.owner.id, w.project.id)
+    trackSocket(ownerSocket)
+    const ownerEmail = await emailOf(w.owner.id)
+
+    for (const actor of ['ADMIN', 'OWNER'] as const) {
+      for (const role of ['VIEWER', 'EDITOR', 'ADMIN'] as const) {
+        expect(
+          await grantPermissionAs(actor, {
+            projectId: w.project.id,
+            email: ownerEmail,
+            role,
+          }),
+        ).toMatchObject({
+          error: 'FORBIDDEN',
+          status: 403,
+          message: "Cannot modify the project owner's access",
+        })
+      }
+    }
+
+    expect(await findEffectiveRole(w.owner.id, w.project.id)).toBe('OWNER')
+    const { db } = await import('@/db')
+    expect(
+      db
+        .prepare('SELECT COUNT(*) AS n FROM "ProjectMember" WHERE "userId" = ?')
+        .get(w.owner.id),
+    ).toMatchObject({ n: 0 })
+    expect(ownerSocket.disconnected).toBe(false)
+  })
+
   it('still lets an ADMIN grant a role to a non-admin', async () => {
     const w = await world()
     const viewer = makeUser()
@@ -142,20 +174,28 @@ describe('updatePermission: the project owner is off limits (P-2)', () => {
 describe('revokePermission', () => {
   beforeEach(() => resetDb())
 
-  it('refuses the owner and an ADMIN revoking an ADMIN', async () => {
+  it('refuses the owner and an ADMIN revoking an ADMIN, with the remove wording', async () => {
     const w = await world()
     expect(
       await revokePermissionAs('ADMIN', {
         projectId: w.project.id,
         userId: w.owner.id,
       }),
-    ).toMatchObject({ error: 'FORBIDDEN', status: 403 })
+    ).toMatchObject({
+      error: 'FORBIDDEN',
+      status: 403,
+      message: "Cannot remove the project owner's access",
+    })
     expect(
       await revokePermissionAs('ADMIN', {
         projectId: w.project.id,
         userId: w.adminB.id,
       }),
-    ).toMatchObject({ error: 'FORBIDDEN', status: 403 })
+    ).toMatchObject({
+      error: 'FORBIDDEN',
+      status: 403,
+      message: 'Only the project owner can remove an admin',
+    })
     expect(await findEffectiveRole(w.adminB.id, w.project.id)).toBe('ADMIN')
   })
 

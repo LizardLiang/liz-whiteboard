@@ -1,10 +1,9 @@
 // src/lib/auth/grant-permission.ts
-// The rules of granting, updating and revoking a project role, apart from the caller's
-// own ADMIN check (that stays in the server function). Grant, update and revoke each
-// apply the owner guard and the "only an OWNER may change an ADMIN" rule; one test file
-// covers all three, so a copy that drifts fails there. Server-only: it lives outside the route file so
-// the client bundle never pulls the data layer in through an exported helper.
-
+// The rules of granting, updating and revoking a project role, apart from the
+// caller's own ADMIN check (that stays in the server function). All three go
+// through guardTarget, so the owner guard and the "only an OWNER may change an
+// ADMIN" rule exist once. Server-only: it lives outside the route file so the
+// client bundle never pulls the data layer in through an exported helper.
 import type { z } from 'zod'
 import type {
   grantPermissionSchema,
@@ -20,13 +19,50 @@ import { disconnectUserFromProject } from '@/lib/auth/socket-guard'
 import { findUserByEmail } from '@/data/user'
 import { findProjectById } from '@/data/project'
 
+type EffectiveRole = Awaited<ReturnType<typeof findEffectiveRole>>
+
+/**
+ * The guard every role change runs before it writes. Returns the 403 to send,
+ * or null when the actor may act on the target. The project owner's access
+ * lives on Project.ownerId and is never edited here; only an OWNER may change
+ * or remove an ADMIN.
+ */
+async function guardTarget(
+  actorRole: EffectiveRole,
+  projectId: string,
+  targetUserId: string,
+  verb: 'change' | 'remove',
+) {
+  const project = await findProjectById(projectId)
+  if (project?.ownerId === targetUserId) {
+    return {
+      error: 'FORBIDDEN' as const,
+      status: 403,
+      message: `Cannot ${verb === 'remove' ? 'remove' : 'modify'} the project owner's access`,
+    }
+  }
+
+  const targetRole = await findEffectiveRole(targetUserId, projectId)
+  if (targetRole === 'ADMIN' && actorRole !== 'OWNER') {
+    return {
+      error: 'FORBIDDEN' as const,
+      status: 403,
+      message:
+        verb === 'remove'
+          ? 'Only the project owner can remove an admin'
+          : "Only the project owner can change an admin's role",
+    }
+  }
+
+  return null
+}
+
 /**
  * The grant rules after the caller is known to be ADMIN or OWNER, as a plain
- * function so a test can run the real code. Only an OWNER may change an ADMIN,
- * the same rule update and revoke apply.
+ * function so a test can run the real code.
  */
 export async function grantPermissionAs(
-  effectiveRole: Awaited<ReturnType<typeof findEffectiveRole>>,
+  actorRole: EffectiveRole,
   data: z.infer<typeof grantPermissionSchema>,
 ) {
   // Find target user by email
@@ -39,26 +75,13 @@ export async function grantPermissionAs(
     }
   }
 
-  // Prevent modifying the owner
-  const project = await findProjectById(data.projectId)
-  if (project?.ownerId === targetUser.id) {
-    return {
-      error: 'FORBIDDEN' as const,
-      status: 403,
-      message: "Cannot modify the project owner's access",
-    }
-  }
-
-  // Only OWNER can change an ADMIN: the upsert below would otherwise let one
-  // admin demote another.
-  const targetRole = await findEffectiveRole(targetUser.id, data.projectId)
-  if (targetRole === 'ADMIN' && effectiveRole !== 'OWNER') {
-    return {
-      error: 'FORBIDDEN' as const,
-      status: 403,
-      message: "Only the project owner can change an admin's role",
-    }
-  }
+  const refused = await guardTarget(
+    actorRole,
+    data.projectId,
+    targetUser.id,
+    'change',
+  )
+  if (refused) return refused
 
   // Upsert the permission (create or update)
   const member = await upsertProjectMember({
@@ -71,32 +94,18 @@ export async function grantPermissionAs(
   return { success: true, member }
 }
 
-/**
- * Change a user's role on a project, after the caller is known to be ADMIN or
- * OWNER. The project owner's access lives on Project.ownerId and is never
- * edited here; only an OWNER may change an ADMIN.
- */
+/** Change a user's role on a project, after the caller is known to be ADMIN or OWNER. */
 export async function updatePermissionAs(
-  effectiveRole: Awaited<ReturnType<typeof findEffectiveRole>>,
+  actorRole: EffectiveRole,
   data: z.infer<typeof updatePermissionSchema>,
 ) {
-  const project = await findProjectById(data.projectId)
-  if (project?.ownerId === data.userId) {
-    return {
-      error: 'FORBIDDEN' as const,
-      status: 403,
-      message: "Cannot modify the project owner's access",
-    }
-  }
-
-  const targetRole = await findEffectiveRole(data.userId, data.projectId)
-  if (targetRole === 'ADMIN' && effectiveRole !== 'OWNER') {
-    return {
-      error: 'FORBIDDEN' as const,
-      status: 403,
-      message: "Only the project owner can change an admin's role",
-    }
-  }
+  const refused = await guardTarget(
+    actorRole,
+    data.projectId,
+    data.userId,
+    'change',
+  )
+  if (refused) return refused
 
   const member = await upsertProjectMember({
     projectId: data.projectId,
@@ -108,31 +117,18 @@ export async function updatePermissionAs(
   return { success: true, member }
 }
 
-/**
- * Remove a user's role on a project, after the caller is known to be ADMIN or
- * OWNER. The owner cannot be removed; only an OWNER may remove an ADMIN.
- */
+/** Remove a user's role on a project, after the caller is known to be ADMIN or OWNER. */
 export async function revokePermissionAs(
-  effectiveRole: Awaited<ReturnType<typeof findEffectiveRole>>,
+  actorRole: EffectiveRole,
   data: z.infer<typeof revokePermissionSchema>,
 ) {
-  const project = await findProjectById(data.projectId)
-  if (project?.ownerId === data.userId) {
-    return {
-      error: 'FORBIDDEN' as const,
-      status: 403,
-      message: "Cannot remove the project owner's access",
-    }
-  }
-
-  const targetRole = await findEffectiveRole(data.userId, data.projectId)
-  if (targetRole === 'ADMIN' && effectiveRole !== 'OWNER') {
-    return {
-      error: 'FORBIDDEN' as const,
-      status: 403,
-      message: 'Only the project owner can remove an admin',
-    }
-  }
+  const refused = await guardTarget(
+    actorRole,
+    data.projectId,
+    data.userId,
+    'remove',
+  )
+  if (refused) return refused
 
   await deleteProjectMember(data.projectId, data.userId)
   disconnectUserFromProject(data.userId, data.projectId)
