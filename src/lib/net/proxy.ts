@@ -152,14 +152,23 @@ export function clientKey(address: string | null | undefined): string | null {
   if (!text) return null
   const value = parseAddress(text)
   if (value === null) return text
-  if (value >> 32n === 0xffffn) {
-    const v4 = Number(value & 0xffffffffn)
-    return [v4 >>> 24, (v4 >>> 16) & 255, (v4 >>> 8) & 255, v4 & 255].join('.')
-  }
-  const groups = [48n, 32n, 16n, 0n].map((shift) =>
-    ((value >> (64n + shift)) & 0xffffn).toString(16),
-  )
-  return `${groups.join(':')}::/64`
+  const v4 = v4Of(value)
+  if (v4 !== null) return octets(v4).join('.')
+  return `${groupsAt(value, [112n, 96n, 80n, 64n]).join(':')}::/64`
+}
+
+/** The IPv4 number of an IPv4 or IPv4-mapped address, null for any other. */
+function v4Of(value: bigint): number | null {
+  return value >> 32n === 0xffffn ? Number(value & 0xffffffffn) : null
+}
+
+function octets(v4: number): Array<number> {
+  return [v4 >>> 24, (v4 >>> 16) & 255, (v4 >>> 8) & 255, v4 & 255]
+}
+
+/** The 16-bit groups of <value> whose lowest bit sits at each shift, in hex. */
+function groupsAt(value: bigint, shifts: Array<bigint>): Array<string> {
+  return shifts.map((shift) => ((value >> shift) & 0xffffn).toString(16))
 }
 
 /**
@@ -172,14 +181,40 @@ export function networkKey(key: string): string {
   const slash = key.indexOf('/')
   const value = parseAddress(slash < 0 ? key : key.slice(0, slash))
   if (value === null) return key
-  if (value >> 32n === 0xffffn) {
-    const v4 = Number(value & 0xffffffffn)
-    return `${v4 >>> 24}.${(v4 >>> 16) & 255}.${(v4 >>> 8) & 255}.0/24`
-  }
-  const groups = [112n, 96n, 80n].map((shift) =>
-    ((value >> shift) & 0xffffn).toString(16),
-  )
-  return `${groups.join(':')}::/48`
+  const v4 = v4Of(value)
+  if (v4 !== null) return `${octets(v4).slice(0, 3).join('.')}.0/24`
+  return `${groupsAt(value, [112n, 96n, 80n]).join(':')}::/48`
+}
+
+/** A range as a 128-bit network and mask; an IPv4 range is IPv4-mapped. */
+function rangeOf(base: string, bits: number): { network: bigint; mask: bigint } {
+  const total = base.includes(':') ? bits : bits + 96
+  const mask = (ALL_BITS << BigInt(128 - total)) & ALL_BITS
+  return { network: (parseAddress(base) ?? 0n) & mask, mask }
+}
+
+/** Where a client address is no real user's: loopback, private, link-local, shared (CGNAT) and unique-local. */
+const LOCAL_V4 = [
+  rangeOf('10.0.0.0', 8),
+  rangeOf('127.0.0.0', 8),
+  rangeOf('169.254.0.0', 16),
+  rangeOf('172.16.0.0', 12),
+  rangeOf('192.168.0.0', 16),
+  rangeOf('100.64.0.0', 10),
+]
+const LOCAL_V6 = [rangeOf('::', 48), rangeOf('fc00::', 7), rangeOf('fe80::', 10)]
+
+/**
+ * True when a client or network key (see clientKey, networkKey) is a loopback,
+ * private, link-local, shared (100.64/10) or unique-local address: the address a
+ * proxy or a container runtime shows, not one a user connects from.
+ */
+export function isLocalKey(key: string): boolean {
+  const slash = key.indexOf('/')
+  const value = parseAddress(slash < 0 ? key : key.slice(0, slash))
+  if (value === null) return false
+  const ranges = v4Of(value) === null ? LOCAL_V6 : LOCAL_V4
+  return ranges.some((r) => (value & r.mask) === r.network)
 }
 
 /**
@@ -240,6 +275,9 @@ function rangesAllowed(env: NodeJS.ProcessEnv): boolean {
   )
 }
 
+/** The STACK_GATEWAY value that says no gateway check is wanted. */
+const NO_GATEWAY = 'none'
+
 /** The values the retired hop count was set to. */
 function isHopCount(value: string | undefined): boolean {
   const flag = (value ?? '').trim().toLowerCase()
@@ -254,6 +292,8 @@ function isHopCount(value: string | undefined): boolean {
  *   - a TRUSTED_PROXY_IPS entry wider than one address, unless
  *     TRUSTED_PROXY_ALLOW_RANGES=1 (a client from a runtime that rewrites the
  *     source to the gateway would be believed as a proxy);
+ *   - a range in TRUSTED_PROXY_IPS while STACK_GATEWAY is unset (set it to the
+ *     gateway, or to "none" to accept the risk);
  *   - a TRUSTED_PROXY_IPS entry that contains STACK_GATEWAY, the address a
  *     request to a published port arrives from;
  *   - in production, TRUST_PROXY set to a hop count (retired: it believed any
@@ -281,14 +321,22 @@ export function assertTrustedProxyConfig(
         'rewrite the source of a published-port client to the network gateway, which a range would hold: ' +
         'that client could choose its own rate-limit key. List the proxy by its exact address ' +
         '(such as 10.89.0.254; a /32 or /128 is exact), or set ' +
-        `${ALLOW_RANGES_VARIABLE}=1 to accept ranges (STACK_GATEWAY is then checked, the /8 and /32 floors apply, and one warning is logged).`,
+        `${ALLOW_RANGES_VARIABLE}=1 to accept ranges (then STACK_GATEWAY must be set to the network gateway, or to "${NO_GATEWAY}" to accept the risk; the /8 and /32 floors apply, and one warning is logged for each range).`,
     )
   }
   const gatewayText = (env.STACK_GATEWAY ?? '').trim()
-  const gateway = gatewayText ? parseAddress(gatewayText) : null
-  if (gatewayText && gateway === null) {
+  if (ranges.length > 0 && !gatewayText) {
     throw new Error(
-      `STACK_GATEWAY is not an IPv4/IPv6 address (write the gateway alone, such as 10.89.0.1, without a prefix length), so TRUSTED_PROXY_IPS cannot be checked against it.`,
+      `TRUSTED_PROXY_IPS has a range and ${ALLOW_RANGES_VARIABLE} is set, but STACK_GATEWAY is not set, so the range cannot be checked ` +
+        'against the address a published-port client arrives from. Set STACK_GATEWAY to the network gateway (such as 10.89.0.1), ' +
+        `or to "${NO_GATEWAY}" to accept that a range may hold it.`,
+    )
+  }
+  const noGateway = gatewayText.toLowerCase() === NO_GATEWAY
+  const gateway = gatewayText && !noGateway ? parseAddress(gatewayText) : null
+  if (gatewayText && !noGateway && gateway === null) {
+    throw new Error(
+      'STACK_GATEWAY is not an IPv4/IPv6 address (write the gateway alone, such as 10.89.0.1, without a prefix length, or "none"), so TRUSTED_PROXY_IPS cannot be checked against it.',
     )
   }
   const holder =

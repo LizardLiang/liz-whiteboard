@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createFixedWindowRateLimiter,
+  createTokenBucketRateLimiter,
   extractClientIp,
   resetSharedEdgeWarning,
 } from './rate-limit'
@@ -332,6 +333,81 @@ describe('createFixedWindowRateLimiter: retryAfterSeconds', () => {
       expect(limiter.retryAfterSeconds('a')).toBe(3600)
       vi.advanceTimersByTime(3_599_500)
       expect(limiter.retryAfterSeconds('a')).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('createTokenBucketRateLimiter (R21-S2)', () => {
+  const fresh = () =>
+    createTokenBucketRateLimiter({ capacity: 5, refillMs: 180_000 })
+
+  it('lets a burst of capacity through, then refuses', () => {
+    const limiter = fresh()
+    for (let i = 0; i < 5; i++) expect(limiter.check('a')).toBe(true)
+    expect(limiter.check('a')).toBe(false)
+    expect(limiter.check('b')).toBe(true)
+  })
+
+  it('refills one token per refillMs, so a locked-out key waits at most one refill', () => {
+    vi.useFakeTimers()
+    try {
+      const limiter = fresh()
+      for (let i = 0; i < 5; i++) limiter.check('a')
+      expect(limiter.check('a')).toBe(false)
+      expect(limiter.retryAfterSeconds('a')).toBeLessThanOrEqual(180)
+      expect(limiter.retryAfterSeconds('a')).toBeGreaterThan(170)
+      vi.advanceTimersByTime(179_000)
+      expect(limiter.check('a')).toBe(false)
+      vi.advanceTimersByTime(1_500)
+      expect(limiter.check('a')).toBe(true)
+      expect(limiter.check('a')).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a refused check takes no token, so hammering does not extend the wait', () => {
+    vi.useFakeTimers()
+    try {
+      const limiter = fresh()
+      for (let i = 0; i < 5; i++) limiter.check('a')
+      for (let i = 0; i < 500; i++) limiter.check('a')
+      vi.advanceTimersByTime(181_000)
+      expect(limiter.check('a')).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('never holds more than capacity tokens, and is 1 for an unknown key', () => {
+    vi.useFakeTimers()
+    try {
+      const limiter = fresh()
+      expect(limiter.retryAfterSeconds('a')).toBe(1)
+      limiter.check('a')
+      vi.advanceTimersByTime(10 * 3_600_000)
+      for (let i = 0; i < 5; i++) expect(limiter.check('a')).toBe(true)
+      expect(limiter.check('a')).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stays bounded: idle keys are swept and the map never passes maxKeys', () => {
+    vi.useFakeTimers()
+    try {
+      const limiter = createTokenBucketRateLimiter({
+        capacity: 2,
+        refillMs: 1000,
+        maxKeys: 50,
+      })
+      for (let i = 0; i < 500; i++) limiter.check(`k${i}`)
+      expect(limiter.size()).toBeLessThanOrEqual(50)
+      vi.advanceTimersByTime(10_000)
+      limiter.check('later')
+      expect(limiter.size()).toBe(1)
     } finally {
       vi.useRealTimers()
     }

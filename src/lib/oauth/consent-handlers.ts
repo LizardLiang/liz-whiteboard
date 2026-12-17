@@ -147,8 +147,23 @@ export async function approveConsentHandler(
   // Grant key is origin-scoped for CIMD clients (see grants.ts grantKeyFor);
   // clientName is captured here so /settings/connections never has to resolve
   // the client over the network.
+  // A DCR client may have been removed while the user read the screen (see
+  // evictOldestUnusedClients); say so instead of granting access to an id that
+  // can no longer exchange a code. CIMD clients have no row.
+  const { getClient, markAuthorized } = await import('./clients')
+  if (pending.provenance === 'dcr' && !getClient(pending.clientId)) {
+    return {
+      success: false,
+      message:
+        'This application is no longer registered. Please try connecting again from your client.',
+    }
+  }
   const { upsertGrant } = await import('./grants')
-  upsertGrant(user.id, pending.clientId, pending.scope, pending.clientName)
+  const { transaction } = await import('@/db')
+  transaction(() => {
+    upsertGrant(user.id, pending.clientId, pending.scope, pending.clientName)
+    markAuthorized(pending.clientId)
+  })
 
   const { getOAuthConfig } = await import('./config')
   const { issueAuthCode } = await import('./codes')
@@ -166,9 +181,6 @@ export async function approveConsentHandler(
     },
     config,
   )
-
-  const { markAuthorized } = await import('./clients')
-  markAuthorized(pending.clientId)
 
   console.log(
     `[oauth/consent] Approved client=${pending.clientId} user=${user.id} scope=${pending.scope}`,

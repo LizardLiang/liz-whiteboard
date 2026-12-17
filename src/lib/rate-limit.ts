@@ -106,7 +106,7 @@ interface RateLimitEntry {
 export interface RateLimiter {
   /** Returns true if `ip` is within the configured limit, false if it exceeds it. */
   check: (ip: string) => boolean
-  /** Whole seconds until `ip`'s window ends (at least 1); 1 when it has none. */
+  /** Whole seconds until `ip` may pass again (at least 1); 1 when it is not limited. */
   retryAfterSeconds: (ip: string) => number
   /** Clears all tracked windows. For tests only. */
   reset: () => void
@@ -168,6 +168,80 @@ export function createFixedWindowRateLimiter(opts: {
       if (!entry) return 1
       const left = entry.windowStart + opts.windowMs - Date.now()
       return Math.max(1, Math.ceil(left / 1000))
+    },
+    reset(): void {
+      map.clear()
+    },
+    size(): number {
+      return map.size
+    },
+  }
+}
+
+interface BucketEntry {
+  tokens: number
+  updatedAt: number
+}
+
+/**
+ * Create an in-process token-bucket rate limiter (resets on restart). A key
+ * starts with `capacity` tokens; each check() takes one and a refused check takes
+ * none. Tokens come back one per `refillMs`, up to `capacity`, so a key that
+ * used its burst waits at most `refillMs` for the next pass, never a whole
+ * window.
+ *
+ * Memory is bounded like the fixed-window limiter's: a full bucket is the same as
+ * no bucket, so those are swept at most once per full refill, and the map never
+ * holds more than `maxKeys` keys (the oldest is dropped for a new one).
+ */
+export function createTokenBucketRateLimiter(opts: {
+  capacity: number
+  refillMs: number
+  maxKeys?: number
+}): RateLimiter {
+  const map = new Map<string, BucketEntry>()
+  const maxKeys = opts.maxKeys ?? DEFAULT_MAX_KEYS
+  const fullAfterMs = opts.capacity * opts.refillMs
+  let lastSweep = Date.now()
+
+  function tokensAt(entry: BucketEntry, now: number): number {
+    return Math.min(
+      opts.capacity,
+      entry.tokens + (now - entry.updatedAt) / opts.refillMs,
+    )
+  }
+
+  function sweep(now: number): void {
+    lastSweep = now
+    for (const [key, entry] of map) {
+      if (tokensAt(entry, now) >= opts.capacity) map.delete(key)
+    }
+  }
+
+  return {
+    check(key: string): boolean {
+      const now = Date.now()
+      if (now - lastSweep >= fullAfterMs) sweep(now)
+      const entry = map.get(key)
+      const tokens = entry ? tokensAt(entry, now) : opts.capacity
+      if (!entry && map.size >= maxKeys) {
+        const oldest = map.keys().next()
+        if (!oldest.done) map.delete(oldest.value)
+      }
+      // A key that is active stays young, so a flood of new keys drops idle ones first.
+      map.delete(key)
+      if (tokens < 1) {
+        map.set(key, { tokens, updatedAt: now })
+        return false
+      }
+      map.set(key, { tokens: tokens - 1, updatedAt: now })
+      return true
+    },
+    retryAfterSeconds(key: string): number {
+      const entry = map.get(key)
+      if (!entry) return 1
+      const missing = 1 - tokensAt(entry, Date.now())
+      return Math.max(1, Math.ceil((missing * opts.refillMs) / 1000))
     },
     reset(): void {
       map.clear()

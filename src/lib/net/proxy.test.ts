@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   assertTrustedProxyConfig,
   clientKey,
+  isLocalKey,
   isTrustedPeer,
   networkKey,
   parseAddress,
@@ -284,7 +285,7 @@ describe('assertTrustedProxyConfig', () => {
     'accepts the widest range %j',
     (value) => {
       expect(() =>
-        assertTrustedProxyConfig({ ...allow, TRUSTED_PROXY_IPS: value }),
+        assertTrustedProxyConfig({ ...allow, STACK_GATEWAY: 'none', TRUSTED_PROXY_IPS: value }),
       ).not.toThrow()
     },
   )
@@ -304,7 +305,32 @@ describe('assertTrustedProxyConfig', () => {
       }),
     ).not.toThrow()
     expect(() =>
-      assertTrustedProxyConfig({ ...allow, TRUSTED_PROXY_IPS: '10.89.0.0/24' }),
+      assertTrustedProxyConfig({ ...allow, STACK_GATEWAY: 'none', TRUSTED_PROXY_IPS: '10.89.0.0/24' }),
+    ).not.toThrow()
+  })
+
+  it('with the opt-in and a range, refuses an unset STACK_GATEWAY unless it is none (R21-S4)', () => {
+    for (const gateway of [undefined, '', '  ']) {
+      expect(() =>
+        assertTrustedProxyConfig({
+          ...allow,
+          STACK_GATEWAY: gateway,
+          TRUSTED_PROXY_IPS: '172.17.0.0/16',
+        }),
+      ).toThrow(/STACK_GATEWAY is not set.*"none"/s)
+    }
+    for (const gateway of ['none', ' NONE ']) {
+      expect(() =>
+        assertTrustedProxyConfig({
+          ...allow,
+          STACK_GATEWAY: gateway,
+          TRUSTED_PROXY_IPS: '172.17.0.0/16',
+        }),
+      ).not.toThrow()
+    }
+    // An exact address needs no gateway check.
+    expect(() =>
+      assertTrustedProxyConfig({ ...allow, TRUSTED_PROXY_IPS: '172.17.0.2' }),
     ).not.toThrow()
   })
   it('refuses a range unless TRUSTED_PROXY_ALLOW_RANGES is set, with or without STACK_GATEWAY (R20-S3)', () => {
@@ -418,5 +444,39 @@ describe('networkKey', () => {
 
   it('keeps a key that is not an address', () => {
     expect(networkKey('unknown')).toBe('unknown')
+  })
+})
+
+describe('isLocalKey', () => {
+  it.each([
+    '127.0.0.1',
+    '172.17.0.0/24',
+    '10.89.0.0/24',
+    '192.168.1.0/24',
+    '169.254.1.0/24',
+    '100.64.0.0/24',
+    '::ffff:172.17.0.1',
+    '0:0:0::/48',
+    'fd00:1:2::/48',
+    'fe80:0:0::/48',
+  ])('is true for the local key %j', (key) => {
+    expect(isLocalKey(key)).toBe(true)
+  })
+
+  it.each([
+    '198.51.100.0/24',
+    '8.8.8.0/24',
+    '172.32.0.0/24',
+    '2001:db8:abcd::/48',
+    'unknown',
+    '',
+  ])('is false for the public or unusable key %j', (key) => {
+    expect(isLocalKey(key)).toBe(false)
+  })
+
+  it('agrees with networkKey for the keys the register route computes', () => {
+    expect(isLocalKey(networkKey(clientKey('172.17.0.1') ?? ''))).toBe(true)
+    expect(isLocalKey(networkKey(clientKey('::1') ?? ''))).toBe(true)
+    expect(isLocalKey(networkKey(clientKey('203.0.113.9') ?? ''))).toBe(false)
   })
 })

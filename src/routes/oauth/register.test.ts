@@ -6,17 +6,20 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  MAX_REGISTRATIONS_PER_NETWORK_PER_HOUR,
+  NETWORK_REGISTRATION_BURST,
+  NETWORK_REGISTRATION_REFILL_MS,
   Route,
   _resetIpRateLimitForTests,
   checkIpRateLimit,
   isDcrEnabled,
 } from './register'
 import {
+  EVICTION_MIN_AGE_MS,
   MAX_UNUSED_CLIENTS,
   _resetClientStoreForTests,
   getClient,
   markAuthorized,
+  markSeen,
   registerClient,
 } from '@/lib/oauth/clients'
 import { db } from '@/db'
@@ -95,30 +98,101 @@ describe('registration is limited per network and bounded by eviction (R20-S2)',
   })
 
   it('one IPv6 /48 cannot register more than its bucket, however many /64s it uses', async () => {
-    for (let i = 0; i < MAX_REGISTRATIONS_PER_NETWORK_PER_HOUR; i++) {
+    for (let i = 0; i < NETWORK_REGISTRATION_BURST; i++) {
       const res = await register(`2001:db8:abcd:${(i + 1).toString(16)}::1`)
       expect(res.status).toBe(201)
     }
     const over = await register('2001:db8:abcd:ffff::1')
     expect(over.status).toBe(429)
     expect(Number(over.headers.get('retry-after'))).toBeGreaterThan(0)
-    expect(Number(over.headers.get('retry-after'))).toBeLessThanOrEqual(3600)
+    expect(Number(over.headers.get('retry-after'))).toBeLessThanOrEqual(180)
     expect(over.headers.get('content-type')).toBe('application/json')
     expect((await register('2001:db8:abce::1')).status).toBe(201)
   })
 
   it('one IPv4 /24 shares a bucket, and another /24 does not', async () => {
-    for (let i = 0; i < MAX_REGISTRATIONS_PER_NETWORK_PER_HOUR; i++) {
+    for (let i = 0; i < NETWORK_REGISTRATION_BURST; i++) {
       expect((await register(`198.51.100.${i + 1}`)).status).toBe(201)
     }
     expect((await register('198.51.100.200')).status).toBe(429)
     expect((await register('198.51.101.1')).status).toBe(201)
   })
 
+  it('a locked-out network gets a pass one refill (3 minutes) later, not an hour later (R21-S2)', async () => {
+    vi.useFakeTimers()
+    try {
+      for (let i = 0; i < NETWORK_REGISTRATION_BURST; i++) {
+        expect((await register('198.51.100.1')).status).toBe(201)
+      }
+      // The per-IP limit (10 a minute) is a separate key space; stay under it.
+      const denied = await register('198.51.100.2')
+      expect(denied.status).toBe(429)
+      expect(Number(denied.headers.get('retry-after'))).toBeLessThanOrEqual(180)
+      vi.advanceTimersByTime(NETWORK_REGISTRATION_REFILL_MS + 1000)
+      expect((await register('198.51.100.3')).status).toBe(201)
+      expect((await register('198.51.100.4')).status).toBe(429)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('warns once when a private network hits its limit and TRUSTED_PROXY_IPS is unset, and not when it is set (R21-S2)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    // Set: the key is a client the proxy named, so there is nothing to warn about.
+    for (let i = 0; i <= NETWORK_REGISTRATION_BURST; i++) {
+      await register('10.20.30.40')
+    }
+    expect(warn).not.toHaveBeenCalled()
+
+    vi.stubEnv('TRUSTED_PROXY_IPS', '')
+    const request = () => {
+      const req = new Request('http://localhost/oauth/register', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ redirect_uris: ['http://127.0.0.1:9/cb'] }),
+      })
+      Object.defineProperty(req, 'ip', { value: '172.17.0.1' })
+      return post({ request: req })
+    }
+    // The per-IP limit is 10 a minute, so stop at the first network refusal.
+    for (let i = 0; i < NETWORK_REGISTRATION_BURST + 1; i++) await request()
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(String(warn.mock.calls[0][0])).toMatch(/TRUSTED_PROXY_IPS/)
+    _resetIpRateLimitForTests()
+    warn.mockClear()
+    for (let i = 0; i < NETWORK_REGISTRATION_BURST + 1; i++) await request()
+    expect(warn).toHaveBeenCalledTimes(1)
+    for (let i = 0; i < 2; i++) await request()
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not warn for a public network that hits its limit', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubEnv('TRUSTED_PROXY_IPS', '')
+    for (let i = 0; i < NETWORK_REGISTRATION_BURST + 1; i++) {
+      const req = new Request('http://localhost/oauth/register', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ redirect_uris: ['http://127.0.0.1:9/cb'] }),
+      })
+      Object.defineProperty(req, 'ip', { value: '198.51.100.9' })
+      await post({ request: req })
+    }
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  /** Makes every stored row old enough to evict (see EVICTION_MIN_AGE_MS). */
+  const ageRows = () =>
+    db
+      .prepare(`UPDATE "OauthClient" SET createdAt = createdAt - ?`)
+      .run(EVICTION_MIN_AGE_MS + 1000)
+
   it('a flood from many networks never makes a fresh registration fail, and stored unused rows stay at the cap', async () => {
     for (let i = 0; i < MAX_UNUSED_CLIENTS + 40; i++) {
       registerClient({ redirectUris: ['http://127.0.0.1:9/cb'] })
     }
+    ageRows()
+    registerClient({ redirectUris: ['http://127.0.0.1:9/cb'] })
     expect(unusedRows()).toBe(MAX_UNUSED_CLIENTS)
     for (let n = 0; n < 60; n++) {
       expect((await register(`203.0.${n}.9`)).status).toBe(201)
@@ -135,38 +209,69 @@ describe('registration is limited per network and bounded by eviction (R20-S2)',
     for (let i = 0; i < MAX_UNUSED_CLIENTS - 1; i++) {
       registerClient({ redirectUris: ['http://127.0.0.1:9/cb'] })
     }
+    ageRows()
     expect(getClient(first.clientId)).not.toBeNull()
     const last = registerClient({ redirectUris: ['http://127.0.0.1:9/cb'] })
     expect(getClient(first.clientId)).toBeNull()
     expect(getClient(last.clientId)).not.toBeNull()
   })
 
-  it('never evicts a client that was authorized, holds a consent, or holds a token', () => {
+  it('never evicts a client that was authorized, however old, and its grant and token stay', () => {
     const authorized = registerClient({
       redirectUris: ['http://127.0.0.1:9/cb'],
     })
-    markAuthorized(authorized.clientId)
-    const consented = registerClient({
-      redirectUris: ['http://127.0.0.1:9/cb'],
-    })
+    // What consent approval does: the grant and lastAuthorizedAt are written together.
     db.prepare(
       `INSERT INTO "OauthGrant" (userId, clientId, scope) VALUES ('u1', ?, 'whiteboard')`,
-    ).run(consented.clientId)
-    const withToken = registerClient({
-      redirectUris: ['http://127.0.0.1:9/cb'],
-    })
+    ).run(authorized.clientId)
+    markAuthorized(authorized.clientId)
     db.prepare(
       `INSERT INTO "OauthRefreshToken" (tokenHash, familyId, userId, clientId, scope, resource, expiresAt)
        VALUES ('h1', 'f1', 'u1', ?, 'whiteboard', 'r', 9999999999999)`,
-    ).run(withToken.clientId)
+    ).run(authorized.clientId)
+    for (let i = 0; i < MAX_UNUSED_CLIENTS * 2; i++) {
+      registerClient({ redirectUris: ['http://127.0.0.1:9/cb'] })
+      if (i % 500 === 0) ageRows()
+    }
+    expect(getClient(authorized.clientId)).not.toBeNull()
+    db.prepare(`DELETE FROM "OauthGrant" WHERE userId = 'u1'`).run()
+    db.prepare(`DELETE FROM "OauthRefreshToken" WHERE tokenHash = 'h1'`).run()
+  })
+
+  it('never evicts a row opened at /authorize within the minimum age or a row younger than it, only an idle old one (R21-S3)', () => {
+    const idle = registerClient({ redirectUris: ['http://127.0.0.1:9/cb'] })
+    const opened = registerClient({ redirectUris: ['http://127.0.0.1:9/cb'] })
+    ageRows()
+    markSeen(opened.clientId)
     for (let i = 0; i < MAX_UNUSED_CLIENTS * 2; i++) {
       registerClient({ redirectUris: ['http://127.0.0.1:9/cb'] })
     }
-    for (const kept of [authorized, consented, withToken]) {
-      expect(getClient(kept.clientId)).not.toBeNull()
+    expect(getClient(idle.clientId)).toBeNull()
+    expect(getClient(opened.clientId)).not.toBeNull()
+    // Young rows are kept even though the table is over the cap.
+    expect(unusedRows()).toBeGreaterThan(MAX_UNUSED_CLIENTS)
+  })
+
+  it('evicts in one cheap query: 1,000 unused rows and 20,000 refresh tokens (R21-S1)', () => {
+    const tokens = db.prepare(
+      `INSERT INTO "OauthRefreshToken" (tokenHash, familyId, userId, clientId, scope, resource, expiresAt)
+       VALUES (?, 'f', 'u1', 'someone-else', 'whiteboard', 'r', 9999999999999)`,
+    )
+    db.exec('BEGIN')
+    for (let i = 0; i < 20_000; i++) tokens.run(`h${i}`)
+    db.exec('COMMIT')
+    for (let i = 0; i < MAX_UNUSED_CLIENTS; i++) {
+      registerClient({ redirectUris: ['http://127.0.0.1:9/cb'] })
     }
-    db.prepare(`DELETE FROM "OauthGrant" WHERE userId = 'u1'`).run()
-    db.prepare(`DELETE FROM "OauthRefreshToken" WHERE tokenHash = 'h1'`).run()
+    ageRows()
+    const started = performance.now()
+    for (let i = 0; i < 20; i++) {
+      registerClient({ redirectUris: ['http://127.0.0.1:9/cb'] })
+    }
+    const perCall = (performance.now() - started) / 20
+    db.prepare(`DELETE FROM "OauthRefreshToken" WHERE userId = 'u1'`).run()
+    // About 1.2 s a call with the old correlated query; a few ms now.
+    expect(perCall).toBeLessThan(100)
   })
 })
 

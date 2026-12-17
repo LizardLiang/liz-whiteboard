@@ -305,6 +305,12 @@ interface UntrustedClientParams {
 async function handleUntrustedClient(
   p: UntrustedClientParams,
 ): Promise<Response> {
+  // A client that reaches the login and consent steps keeps its registration:
+  // eviction skips a row opened here in the last 30 minutes. No-op (no row)
+  // for a CIMD client.
+  const { markSeen } = await import('@/lib/oauth/clients')
+  markSeen(p.clientId)
+
   const requestedScopes = p.requestedScopeParam
     ? p.requestedScopeParam.split(' ').filter(Boolean)
     : p.config.scopes // no scope requested -> ask for everything supported

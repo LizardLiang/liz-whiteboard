@@ -642,6 +642,7 @@ describe('assertDeploymentOriginsOrExit', () => {
       prod({
         APP_BASE_URL: 'https://a.example',
         TRUSTED_PROXY_ALLOW_RANGES: '1',
+        STACK_GATEWAY: 'none',
         TRUSTED_PROXY_IPS: '10.89.0.254, 10.89.0.248/29',
       }),
     )

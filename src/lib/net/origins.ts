@@ -246,6 +246,7 @@ function assertPlainAddresses(env: NodeJS.ProcessEnv): void {
       '(the value is not printed here).',
   )
 }
+
 /** The opt-in that lets a production server run on plain http at a DNS name. */
 export const INSECURE_HOSTNAMES_VARIABLE = 'ALLOW_INSECURE_HTTP_HOSTNAMES'
 

@@ -48,14 +48,19 @@ const AUTHORIZED_STALE_TTL_MS = 90 * 24 * 60 * 60 * 1000 // 90 days
 export const MAX_UNUSED_CLIENTS = 1000
 
 /**
- * Rows no one has used: never authorized, no consent grant and no refresh token.
- * Only these are ever evicted; a client that completed authorization, or holds a
- * consent or a token, stays until the staleness sweep.
+ * A row younger than this, or opened at /authorize within it, is never evicted:
+ * a client still on its way through login and consent keeps its registration
+ * however many newer ones arrive. The consent request itself lives 5 minutes.
  */
-const UNUSED_CLIENT_SQL = `FROM "OauthClient" c
-  WHERE c.lastAuthorizedAt IS NULL
-    AND NOT EXISTS (SELECT 1 FROM "OauthGrant" g WHERE g.clientId = c.clientId)
-    AND NOT EXISTS (SELECT 1 FROM "OauthRefreshToken" r WHERE r.clientId = c.clientId)`
+export const EVICTION_MIN_AGE_MS = 30 * 60 * 1000
+
+/**
+ * Rows no one has used: never authorized. A grant is written together with
+ * lastAuthorizedAt (see approveConsentHandler) and a refresh token only exists
+ * after an authorization code, which is issued after markAuthorized, so
+ * lastAuthorizedAt alone says "no grant and no token" and costs one index scan.
+ */
+const UNUSED_CLIENT_WHERE = `lastAuthorizedAt IS NULL`
 
 export interface RegisterClientInput {
   redirectUris: Array<string>
@@ -86,6 +91,7 @@ interface OauthClientRow {
   softwareId: string | null
   trusted: number
   lastAuthorizedAt: number | null
+  lastSeenAt: number | null
   createdAt: number
 }
 
@@ -153,22 +159,39 @@ export function registerClient(input: RegisterClientInput): RegisteredClient {
 }
 
 /**
- * Delete the oldest unused rows (see UNUSED_CLIENT_SQL) until at most <keep>
- * remain. Rows that completed authorization or hold a grant or token are never
- * deleted here.
+ * Delete the oldest unused rows (see UNUSED_CLIENT_WHERE) until at most <keep>
+ * remain, skipping rows younger than EVICTION_MIN_AGE_MS or opened at /authorize
+ * within it (when only those are left the table holds more than <keep> for a
+ * while). Rows that completed authorization are never deleted here.
  */
 function evictOldestUnusedClients(keep: number): void {
   transaction(() => {
     const { n } = db
-      .prepare(`SELECT COUNT(*) AS n ${UNUSED_CLIENT_SQL}`)
+      .prepare(
+        `SELECT COUNT(*) AS n FROM "OauthClient" WHERE ${UNUSED_CLIENT_WHERE}`,
+      )
       .get() as { n: number }
     if (n <= keep) return
+    const cutoff = nowMs() - EVICTION_MIN_AGE_MS
     db.prepare(
       `DELETE FROM "OauthClient" WHERE clientId IN (
-         SELECT c.clientId ${UNUSED_CLIENT_SQL}
-         ORDER BY c.createdAt ASC, c.rowid ASC LIMIT ?)`,
-    ).run(n - keep)
+         SELECT clientId FROM "OauthClient"
+         WHERE ${UNUSED_CLIENT_WHERE} AND createdAt < ?
+           AND (lastSeenAt IS NULL OR lastSeenAt < ?)
+         ORDER BY createdAt ASC, rowid ASC LIMIT ?)`,
+    ).run(cutoff, cutoff, n - keep)
   })
+}
+
+/**
+ * Note that a client was opened at /authorize, so eviction leaves it alone for
+ * EVICTION_MIN_AGE_MS. No-op for any id without a row (CIMD and static clients).
+ */
+export function markSeen(clientId: string): void {
+  db.prepare(`UPDATE "OauthClient" SET lastSeenAt = ? WHERE clientId = ?`).run(
+    nowMs(),
+    clientId,
+  )
 }
 
 /** Look up a DCR-registered client by clientId. Returns null if not found. */

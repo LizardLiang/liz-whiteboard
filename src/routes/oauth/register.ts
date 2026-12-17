@@ -36,8 +36,12 @@
 
 import { createFileRoute } from '@tanstack/react-router'
 import { z } from 'zod'
-import { networkKey } from '@/lib/net/proxy'
-import { createFixedWindowRateLimiter, extractClientIp } from '@/lib/rate-limit'
+import { isLocalKey, networkKey } from '@/lib/net/proxy'
+import {
+  createFixedWindowRateLimiter,
+  createTokenBucketRateLimiter,
+  extractClientIp,
+} from '@/lib/rate-limit'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Request body validation (W3 fix). DCR is unauthenticated (see header
@@ -105,33 +109,59 @@ export function checkIpRateLimit(ip: string): boolean {
 // Client rows are written for any caller, and a holder of an IPv6 /48 owns
 // 65,536 /64 keys, so the per-IP limit alone does not bound them: registrations
 // are also limited per network (IPv4 /24, IPv6 /48), counting only requests that
-// reach the database. There is no limit shared by everyone: a shared one would
-// let a single network lock every new client out. The stored rows are bounded
-// instead, by evicting the oldest unused client (see registerClient).
-export const MAX_REGISTRATIONS_PER_NETWORK_PER_HOUR = 20
-const _networkLimiter = createFixedWindowRateLimiter({
-  max: MAX_REGISTRATIONS_PER_NETWORK_PER_HOUR,
-  windowMs: 3_600_000,
+// reach the database. The limit is a token bucket of the same hourly rate as
+// 20 an hour: a burst of 5, then one more every 3 minutes, so a network that
+// used its burst (or one that every client shares, see below) waits minutes for
+// the next pass, never an hour. There is no limit shared by everyone: a shared
+// one would let a single network lock every new client out. The stored rows are
+// bounded instead, by evicting the oldest unused client (see registerClient).
+export const NETWORK_REGISTRATION_BURST = 5
+export const NETWORK_REGISTRATION_REFILL_MS = 180_000
+const _networkLimiter = createTokenBucketRateLimiter({
+  capacity: NETWORK_REGISTRATION_BURST,
+  refillMs: NETWORK_REGISTRATION_REFILL_MS,
 })
 
 /**
- * Returns true if one more registration from <network> (see networkKey) fits in
- * this hour's limit. Exported for unit testing; do not call from outside this
- * module in production.
+ * Returns true if one more registration from <network> (see networkKey) has a
+ * token. Exported for unit testing; do not call from outside this module in
+ * production.
  */
 export function checkNetworkRegistrationLimit(network: string): boolean {
   return _networkLimiter.check(network)
 }
 
-/** Whole seconds until <network> may register again. */
+/** Whole seconds until <network> has its next token. */
 export function networkRetryAfterSeconds(network: string): number {
   return _networkLimiter.retryAfterSeconds(network)
 }
 
-/** Clears the in-process rate-limit maps. For tests only. */
+let warnedSharedNetwork = false
+
+/**
+ * One warning the first time a loopback or private network hits its limit while
+ * TRUSTED_PROXY_IPS is unset: every client behind the proxy (or published port)
+ * is then keyed by the same address and shares one bucket.
+ */
+function warnWhenNetworkIsShared(network: string): void {
+  if (warnedSharedNetwork) return
+  if ((process.env.TRUSTED_PROXY_IPS ?? '').trim() || !isLocalKey(network)) {
+    return
+  }
+  warnedSharedNetwork = true
+  console.warn(
+    `[oauth/register] network ${network} hit the registration limit. It is a ` +
+      'loopback or private address and TRUSTED_PROXY_IPS is not set, so every client ' +
+      'that arrives through the same proxy or published port shares this limit. ' +
+      'Set TRUSTED_PROXY_IPS to the address of the proxy in front of the app.',
+  )
+}
+
+/** Clears the in-process rate-limit maps and the one-time warning. For tests only. */
 export function _resetIpRateLimitForTests(): void {
   _rateLimiter.reset()
   _networkLimiter.reset()
+  warnedSharedNetwork = false
 }
 
 /**
@@ -286,6 +316,7 @@ export const Route = createFileRoute('/oauth/register')({
 
         const network = networkKey(clientIp)
         if (!checkNetworkRegistrationLimit(network)) {
+          warnWhenNetworkIsShared(network)
           return registerError(
             'too_many_requests',
             'Too many clients were registered from your network recently. Try again later.',

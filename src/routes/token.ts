@@ -15,6 +15,22 @@
 //   3. Return new access token + new refresh token.
 
 import { createFileRoute } from '@tanstack/react-router'
+import { createFixedWindowRateLimiter, extractClientIp } from '@/lib/rate-limit'
+
+// Every refresh rotates a stored token row and a self-registered user can loop
+// on it, so the endpoint is limited per caller address and client_id. 600 a
+// minute is far above a real client (one refresh an hour) and above a shared
+// CIMD client behind one egress address.
+const MAX_TOKEN_REQUESTS_PER_MINUTE = 600
+const _tokenLimiter = createFixedWindowRateLimiter({
+  max: MAX_TOKEN_REQUESTS_PER_MINUTE,
+  windowMs: 60_000,
+})
+
+/** Clears the token limiter. For tests only. */
+export function _resetTokenRateLimitForTests(): void {
+  _tokenLimiter.reset()
+}
 
 export const Route = createFileRoute('/token')({
   server: {
@@ -30,6 +46,24 @@ export const Route = createFileRoute('/token')({
             'invalid_request',
             'Could not parse request body',
             400,
+          )
+        }
+
+        const limitKey = `${extractClientIp(request)}|${(body.get('client_id') ?? '').slice(0, 200)}`
+        if (!_tokenLimiter.check(limitKey)) {
+          return new Response(
+            JSON.stringify({
+              error: 'slow_down',
+              error_description: 'Too many token requests. Try again shortly.',
+            }),
+            {
+              status: 429,
+              headers: {
+                'Content-Type': 'application/json',
+                'Cache-Control': 'no-store',
+                'Retry-After': String(_tokenLimiter.retryAfterSeconds(limitKey)),
+              },
+            },
           )
         }
 

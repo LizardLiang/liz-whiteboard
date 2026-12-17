@@ -217,6 +217,18 @@ db.exec(SCHEMA_SQL)
   }
 }
 
+// Additive column migration (Hermes round 21, R21-S3): OauthClient gained
+// `lastSeenAt`, set at /authorize so eviction leaves a client mid-consent alone.
+// Nullable, no backfill: a NULL row is aged by createdAt alone.
+{
+  const columns = db.prepare(`PRAGMA table_info("OauthClient")`).all() as Array<{
+    name: string
+  }>
+  if (columns.length > 0 && !columns.some((c) => c.name === 'lastSeenAt')) {
+    db.exec(`ALTER TABLE "OauthClient" ADD COLUMN "lastSeenAt" INTEGER`)
+  }
+}
+
 // Additive column migration (Hermes review, BLOCKER B3, board-undo tactical
 // plan, 2026-08-25): `CanvasElement` gained `revision` in `schema-sql.ts`,
 // but `CREATE TABLE IF NOT EXISTS` above is a no-op on an existing database
