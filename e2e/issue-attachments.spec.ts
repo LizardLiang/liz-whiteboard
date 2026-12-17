@@ -54,6 +54,47 @@ async function pasteFile(
 }
 
 test.describe('Issue attachments', () => {
+  test('Create while a paste is still uploading waits for it: the issue keeps the attachment (R22-9)', async ({
+    page,
+  }) => {
+    await createBoard(page)
+    await page.getByRole('button', { name: /^New issue/ }).click()
+    await page.getByLabel('Title').fill('Submitted mid-upload')
+
+    // Hold the upload until the test lets it go.
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await page.route('**/api/issue-attachments', async (route) => {
+      if (route.request().method() === 'POST') await held
+      await route.continue()
+    })
+    await pasteFile(page, {
+      name: 'late.png',
+      type: 'image/png',
+      base64: PNG_B64,
+    })
+    const editor = page.getByRole('dialog').locator('.cm-content')
+    await expect(editor).toContainText('uploading')
+
+    // Submitting now must not save the placeholder: the dialog stays open, busy.
+    await page.keyboard.press('Control+Enter')
+    await page.waitForTimeout(500)
+    await expect(page.getByRole('dialog')).toBeVisible()
+
+    release()
+    await expect(page.getByRole('dialog')).toBeHidden()
+    await page
+      .getByTestId('issue-row')
+      .filter({ hasText: 'Submitted mid-upload' })
+      .click()
+    await expect(page).toHaveURL(/\/issues\/[^/]+\/[0-9a-f-]{36}$/)
+    await expect(
+      page.getByTestId('issue-attachments').getByText('late.png'),
+    ).toBeVisible()
+    await expect(page.locator('.cm-content')).not.toContainText('uploading')
+  })
   test('Paste into a new issue: staged, shown inline, attached when the issue is created', async ({
     page,
   }) => {

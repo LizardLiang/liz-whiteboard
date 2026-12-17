@@ -4,7 +4,7 @@
 // while the user read the consent screen gets a clean error and no grant or
 // code (R21-S3), and the grant and lastAuthorizedAt are written together.
 
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { approveConsentHandler } from './consent-handlers'
 import { _resetClientStoreForTests, getClient, registerClient } from './clients'
 import { _resetCodesForTests } from './codes'
@@ -46,6 +46,10 @@ const grantRows = () =>
   (db.prepare(`SELECT COUNT(*) AS n FROM "OauthGrant"`).get() as { n: number })
     .n
 
+afterEach(() => {
+  vi.unstubAllEnvs()
+})
+
 beforeEach(() => {
   resetDb()
   _resetClientStoreForTests()
@@ -86,5 +90,21 @@ describe('approveConsentHandler (R21-S3)', () => {
     expect(result.redirectUrl).toBeUndefined()
     expect(result.message).toMatch(/no longer registered/)
     expect(grantRows()).toBe(0)
+  })
+
+  it('a static client that is not first-party can be approved although it has no row (R22-2)', async () => {
+    vi.stubEnv(
+      'OAUTH_ALLOWED_CLIENTS',
+      JSON.stringify([
+        { clientId: 'static-app', name: 'Static app', redirectUris: [REDIRECT] },
+      ]),
+    )
+    const { id: userId } = makeUser()
+    const requestId = pendingFor('static-app', userId)
+
+    const result = await approveConsentHandler(ctxFor(userId), { requestId })
+
+    expect(result.success).toBe(true)
+    expect(getGrant(userId, 'static-app')).not.toBeNull()
   })
 })

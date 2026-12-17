@@ -413,3 +413,38 @@ describe('createTokenBucketRateLimiter (R21-S2)', () => {
     }
   })
 })
+
+describe('limiters under a clock that steps backwards (R22-1)', () => {
+  it('the token bucket never loses tokens and never asks for more than one refill', () => {
+    vi.useFakeTimers()
+    try {
+      const limiter = createTokenBucketRateLimiter({
+        capacity: 5,
+        refillMs: 180_000,
+      })
+      limiter.check('a')
+      vi.setSystemTime(Date.now() - 3_600_000)
+      for (let i = 0; i < 4; i++) expect(limiter.check('a')).toBe(true)
+      expect(limiter.check('a')).toBe(false)
+      expect(limiter.retryAfterSeconds('a')).toBeLessThanOrEqual(180)
+      vi.advanceTimersByTime(181_000)
+      expect(limiter.check('a')).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a fixed window that starts in the future is over, and Retry-After stays within the window', () => {
+    vi.useFakeTimers()
+    try {
+      const limiter = createFixedWindowRateLimiter({ max: 1, windowMs: 60_000 })
+      limiter.check('a')
+      expect(limiter.check('a')).toBe(false)
+      vi.setSystemTime(Date.now() - 3_600_000)
+      expect(limiter.retryAfterSeconds('a')).toBeLessThanOrEqual(60)
+      expect(limiter.check('a')).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

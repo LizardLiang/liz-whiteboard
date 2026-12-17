@@ -40,6 +40,9 @@ const ORPHAN_TTL_MS = 24 * 60 * 60 * 1000 // 24 hours
  */
 const AUTHORIZED_STALE_TTL_MS = 90 * 24 * 60 * 60 * 1000 // 90 days
 
+const SWEEP_MIN_INTERVAL_MS = 60_000
+const TOUCH_MIN_INTERVAL_MS = 24 * 60 * 60 * 1000
+
 /**
  * Most never-used DCR rows kept. A registration beyond it evicts the oldest
  * unused row, so a flood pushes out only other unused registrations and a new
@@ -48,11 +51,29 @@ const AUTHORIZED_STALE_TTL_MS = 90 * 24 * 60 * 60 * 1000 // 90 days
 export const MAX_UNUSED_CLIENTS = 1000
 
 /**
- * A row younger than this, or opened at /authorize within it, is never evicted:
- * a client still on its way through login and consent keeps its registration
- * however many newer ones arrive. The consent request itself lives 5 minutes.
+ * Most never-used rows ever stored. Above it the oldest unused rows are evicted
+ * whatever their age, so the table and its size stay bounded however many
+ * networks register. Only a flood past this ceiling can evict a client that is
+ * still on its way through consent.
+ */
+export const HARD_MAX_UNUSED_CLIENTS = 5000
+
+/**
+ * While the table holds at most HARD_MAX_UNUSED_CLIENTS, a row younger than this,
+ * or first opened at /authorize within it, is not evicted: a client still on its
+ * way through login and consent keeps its registration however many newer ones
+ * arrive. The consent request itself lives 5 minutes.
  */
 export const EVICTION_MIN_AGE_MS = 30 * 60 * 1000
+
+/**
+ * An OauthClient row's id (see registerClient). Open-CIMD grants are stored under
+ * the client's origin and static clients under their configured id, so a grant
+ * or token whose id has this shape and no row is left over from a removed DCR
+ * client.
+ */
+const REMOVED_DCR_CLIENT_WHERE = `clientId NOT IN (SELECT clientId FROM "OauthClient")
+  AND length(clientId) = 32 AND clientId NOT GLOB '*[^0-9a-f]*'`
 
 /**
  * Rows no one has used: never authorized. A grant is written together with
@@ -119,7 +140,7 @@ function mapRow(row: OauthClientRow): RegisteredClient {
  * non-loopback-http rejection before calling this).
  */
 export function registerClient(input: RegisterClientInput): RegisteredClient {
-  sweepOrphanClients()
+  sweepOrphanClientsAtMostOncePerMinute()
   evictOldestUnusedClients(MAX_UNUSED_CLIENTS - 1)
 
   const clientId = randomBytes(16).toString('hex')
@@ -161,17 +182,21 @@ export function registerClient(input: RegisterClientInput): RegisteredClient {
 
 /**
  * Delete the oldest unused rows (see UNUSED_CLIENT_WHERE) until at most <keep>
- * remain, skipping rows younger than EVICTION_MIN_AGE_MS or opened at /authorize
- * within it (when only those are left the table holds more than <keep> for a
- * while). Rows that completed authorization are never deleted here.
+ * remain, skipping rows younger than EVICTION_MIN_AGE_MS or first opened at
+ * /authorize within it, then, if more than HARD_MAX_UNUSED_CLIENTS - 1 remain,
+ * the oldest of any age. Rows that completed authorization are never deleted here.
  */
 function evictOldestUnusedClients(keep: number): void {
+  const countUnused = () =>
+    (
+      db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM "OauthClient" WHERE ${UNUSED_CLIENT_WHERE}`,
+        )
+        .get() as { n: number }
+    ).n
   transaction(() => {
-    const { n } = db
-      .prepare(
-        `SELECT COUNT(*) AS n FROM "OauthClient" WHERE ${UNUSED_CLIENT_WHERE}`,
-      )
-      .get() as { n: number }
+    const n = countUnused()
     if (n <= keep) return
     const cutoff = nowMs() - EVICTION_MIN_AGE_MS
     db.prepare(
@@ -181,18 +206,27 @@ function evictOldestUnusedClients(keep: number): void {
            AND (lastSeenAt IS NULL OR lastSeenAt < ?)
          ORDER BY createdAt ASC, rowid ASC LIMIT ?)`,
     ).run(cutoff, cutoff, n - keep)
+    const over = countUnused() - (HARD_MAX_UNUSED_CLIENTS - 1)
+    if (over <= 0) return
+    db.prepare(
+      `DELETE FROM "OauthClient" WHERE clientId IN (
+         SELECT clientId FROM "OauthClient"
+         WHERE ${UNUSED_CLIENT_WHERE}
+         ORDER BY createdAt ASC, rowid ASC LIMIT ?)`,
+    ).run(over)
   })
 }
 
 /**
  * Note that a client was opened at /authorize, so eviction leaves it alone for
- * EVICTION_MIN_AGE_MS. No-op for any id without a row (CIMD and static clients).
+ * EVICTION_MIN_AGE_MS. The time is stamped once and never refreshed, so a client
+ * cannot keep its row alive by being opened again. No-op for any id without a row
+ * (CIMD and static clients).
  */
 export function markSeen(clientId: string): void {
-  db.prepare(`UPDATE "OauthClient" SET lastSeenAt = ? WHERE clientId = ?`).run(
-    nowMs(),
-    clientId,
-  )
+  db.prepare(
+    `UPDATE "OauthClient" SET lastSeenAt = ? WHERE clientId = ? AND lastSeenAt IS NULL`,
+  ).run(nowMs(), clientId)
 }
 
 /** Look up a DCR-registered client by clientId. Returns null if not found. */
@@ -223,16 +257,17 @@ export function markAuthorized(clientId: string): void {
  *      AUTHORIZED_STALE_TTL_MS — the original version of this function only
  *      swept category 1, so a client that was used once and then abandoned
  *      would occupy a row forever, letting the table grow unbounded.
- * Also deletes any now-orphaned OauthGrant rows (S4 fix): nothing else ever
- * deletes a grant except revokeGrant() (user-initiated), so reaping a client
- * row here without also reaping its grant left /settings/connections listing
- * dead clients by raw hex clientId forever (src/lib/oauth/connections-handlers.ts
- * falls back to the raw clientId when resolveClient() can't find the row).
- * Safe unconditionally: trusted/first-party and CIMD clients never get an
- * OauthGrant row (see grants.ts), so any grant whose clientId has no
- * matching OauthClient row is orphaned DCR state, never a live trusted/CIMD
- * grant. Lazy-invoked on every register() call (mirrors the opportunistic
- * sweep pattern in tokens.ts).
+ * Also deletes the OauthGrant and OauthRefreshToken rows of removed DCR clients
+ * (S4 fix): nothing else ever deletes a grant except revokeGrant()
+ * (user-initiated), so reaping a client row here without also reaping its grant
+ * left /settings/connections listing dead clients by raw hex clientId forever
+ * (src/lib/oauth/connections-handlers.ts falls back to the raw clientId when
+ * resolveClient() can't find the row), and a token left behind outlives the
+ * grant a user could revoke. Only ids shaped like a DCR client id are removed
+ * (REMOVED_DCR_CLIENT_WHERE): open-CIMD grants are stored under the client's
+ * origin (grants.ts grantKeyFor) and have no OauthClient row, and they stay.
+ * Lazy-invoked on every register() call (mirrors the opportunistic sweep
+ * pattern in tokens.ts).
  */
 export function sweepOrphanClients(): void {
   const now = nowMs()
@@ -244,12 +279,35 @@ export function sweepOrphanClients(): void {
       `DELETE FROM "OauthClient" WHERE lastAuthorizedAt IS NOT NULL AND lastAuthorizedAt < ?`,
     ).run(now - AUTHORIZED_STALE_TTL_MS)
     db.prepare(
-      `DELETE FROM "OauthGrant" WHERE clientId NOT IN (SELECT clientId FROM "OauthClient")`,
+      `DELETE FROM "OauthRefreshToken" WHERE ${REMOVED_DCR_CLIENT_WHERE}`,
     ).run()
+    db.prepare(`DELETE FROM "OauthGrant" WHERE ${REMOVED_DCR_CLIENT_WHERE}`).run()
   })
+}
+
+let lastSweepAt = 0
+
+/** The sweep scans the grant and token tables, so registration runs it once a minute at most. */
+function sweepOrphanClientsAtMostOncePerMinute(): void {
+  const now = nowMs()
+  if (now - lastSweepAt < SWEEP_MIN_INTERVAL_MS && now >= lastSweepAt) return
+  lastSweepAt = now
+  sweepOrphanClients()
+}
+
+/**
+ * A refresh by a DCR client counts as use: stamp lastAuthorizedAt at most once a
+ * day, so a client that only refreshes is not swept as stale after 90 days.
+ */
+export function touchAuthorized(clientId: string): void {
+  const now = nowMs()
+  db.prepare(
+    `UPDATE "OauthClient" SET lastAuthorizedAt = ? WHERE clientId = ? AND lastAuthorizedAt < ?`,
+  ).run(now, clientId, now - TOUCH_MIN_INTERVAL_MS)
 }
 
 /** Reset the DCR client store. For tests only. */
 export function _resetClientStoreForTests(): void {
+  lastSweepAt = 0
   db.prepare(`DELETE FROM "OauthClient"`).run()
 }

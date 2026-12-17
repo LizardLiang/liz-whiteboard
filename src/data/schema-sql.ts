@@ -199,7 +199,7 @@ CREATE TABLE IF NOT EXISTS "OauthRefreshToken" (
 CREATE INDEX IF NOT EXISTS "OauthRefreshToken_familyId_idx"  ON "OauthRefreshToken"("familyId");
 CREATE INDEX IF NOT EXISTS "OauthRefreshToken_userId_idx"    ON "OauthRefreshToken"("userId");
 CREATE INDEX IF NOT EXISTS "OauthRefreshToken_expiresAt_idx" ON "OauthRefreshToken"("expiresAt");
-CREATE INDEX IF NOT EXISTS "OauthRefreshToken_clientId_idx"  ON "OauthRefreshToken"("clientId");
+DROP INDEX IF EXISTS "OauthRefreshToken_clientId_idx";
 
 CREATE TABLE IF NOT EXISTS "OauthClient" (
     "clientId"                 TEXT    NOT NULL PRIMARY KEY,
@@ -211,8 +211,8 @@ CREATE TABLE IF NOT EXISTS "OauthClient" (
     "tokenEndpointAuthMethod"  TEXT    NOT NULL DEFAULT 'none',
     "softwareId"               TEXT,
     "trusted"                  INTEGER NOT NULL DEFAULT 0,     -- DCR rows are always untrusted; see clients.ts registerClient
-    "lastAuthorizedAt"         INTEGER,                    -- null until first /authorize (orphan GC)
-    "lastSeenAt"               INTEGER,                    -- last time /authorize opened it; a young row is never evicted
+    "lastAuthorizedAt"         INTEGER,                    -- null until consent is approved or a code is issued (orphan GC)
+    "lastSeenAt"               INTEGER,                    -- first time /authorize opened it (set once); a young row is not evicted
     "createdAt"                INTEGER NOT NULL DEFAULT (unixepoch('now') * 1000)
 );
 CREATE INDEX IF NOT EXISTS "OauthClient_createdAt_idx"        ON "OauthClient"("createdAt");
@@ -241,7 +241,7 @@ CREATE TABLE IF NOT EXISTS "OauthGrant" (
     PRIMARY KEY ("userId", "clientId")
 );
 CREATE INDEX IF NOT EXISTS "OauthGrant_userId_idx" ON "OauthGrant"("userId");
-CREATE INDEX IF NOT EXISTS "OauthGrant_clientId_idx" ON "OauthGrant"("clientId");
+DROP INDEX IF EXISTS "OauthGrant_clientId_idx";
 
 CREATE TABLE IF NOT EXISTS "ProjectInvite" (
     "id" TEXT NOT NULL PRIMARY KEY,

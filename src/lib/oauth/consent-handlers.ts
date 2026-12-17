@@ -149,23 +149,33 @@ export async function approveConsentHandler(
   // the client over the network.
   // A DCR client may have been removed while the user read the screen (see
   // evictOldestUnusedClients); say so instead of granting access to an id that
-  // can no longer exchange a code. CIMD clients have no row.
+  // can no longer exchange a code. Static and CIMD clients have no row. The
+  // check runs in the same transaction as the grant, so nothing can remove the
+  // row between them.
   const { getClient, markAuthorized } = await import('./clients')
-  if (pending.provenance === 'dcr' && !getClient(pending.clientId)) {
+  const { findClient, getOAuthConfig } = await import('./config')
+  const { upsertGrant } = await import('./grants')
+  const { transaction } = await import('@/db')
+  const registered = transaction(() => {
+    if (
+      pending.provenance === 'dcr' &&
+      !findClient(pending.clientId, getOAuthConfig()) &&
+      !getClient(pending.clientId)
+    ) {
+      return false
+    }
+    upsertGrant(user.id, pending.clientId, pending.scope, pending.clientName)
+    markAuthorized(pending.clientId)
+    return true
+  })
+  if (!registered) {
     return {
       success: false,
       message:
         'This application is no longer registered. Please try connecting again from your client.',
     }
   }
-  const { upsertGrant } = await import('./grants')
-  const { transaction } = await import('@/db')
-  transaction(() => {
-    upsertGrant(user.id, pending.clientId, pending.scope, pending.clientName)
-    markAuthorized(pending.clientId)
-  })
 
-  const { getOAuthConfig } = await import('./config')
   const { issueAuthCode } = await import('./codes')
   const config = getOAuthConfig()
 

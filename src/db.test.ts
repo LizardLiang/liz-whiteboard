@@ -12,7 +12,14 @@
 // the two lines of SQL merely exist somewhere in the file.
 
 import { beforeEach, describe, expect, it } from 'vitest'
-import { db, ensureCanvasElementRevisionColumn, genId, insert, nowMs } from '@/db'
+import {
+  addColumnIfMissing,
+  db,
+  ensureCanvasElementRevisionColumn,
+  genId,
+  insert,
+  nowMs,
+} from '@/db'
 import { resetDb } from '@/test/db-helpers'
 
 /**
@@ -100,5 +107,29 @@ describe('CanvasElement.revision additive migration (Hermes review, BLOCKER B3)'
     ensureCanvasElementRevisionColumn(db)
     const after = db.prepare(`PRAGMA table_info("CanvasElement")`).all()
     expect(after).toEqual(before)
+  })
+})
+
+describe('addColumnIfMissing (R22-5)', () => {
+  const columnNames = (table: string) =>
+    (db.prepare(`PRAGMA table_info("${table}")`).all() as Array<{ name: string }>).map(
+      (c) => c.name,
+    )
+
+  it('adds a missing column once, leaves an existing one and a missing table alone', () => {
+    db.exec(`DROP TABLE IF EXISTS "AddColumnProbe"`)
+    db.exec(`CREATE TABLE "AddColumnProbe" ("id" TEXT PRIMARY KEY)`)
+    try {
+      addColumnIfMissing(db, 'AddColumnProbe', 'extra', 'INTEGER NOT NULL DEFAULT 7')
+      addColumnIfMissing(db, 'AddColumnProbe', 'extra', 'INTEGER NOT NULL DEFAULT 7')
+      expect(columnNames('AddColumnProbe')).toEqual(['id', 'extra'])
+      db.exec(`INSERT INTO "AddColumnProbe" ("id") VALUES ('a')`)
+      expect(
+        (db.prepare(`SELECT extra FROM "AddColumnProbe"`).get() as { extra: number }).extra,
+      ).toBe(7)
+      expect(() => addColumnIfMissing(db, 'NoSuchTable', 'x', 'TEXT')).not.toThrow()
+    } finally {
+      db.exec(`DROP TABLE "AddColumnProbe"`)
+    }
   })
 })

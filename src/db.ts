@@ -184,19 +184,31 @@ db.exec('PRAGMA busy_timeout = 5000;')
 
 db.exec(SCHEMA_SQL)
 
+/**
+ * Add <column> to <table> with <ddl> (its type and constraints) when the table
+ * exists without it. `CREATE TABLE IF NOT EXISTS` is a no-op on a deployed
+ * database, so a column added to the schema later needs this. Idempotent, and a
+ * missing table is left alone.
+ */
+export function addColumnIfMissing(
+  database: SqliteDatabase,
+  table: string,
+  column: string,
+  ddl: string,
+): void {
+  const columns = database
+    .prepare(`PRAGMA table_info("${table}")`)
+    .all() as Array<{ name: string }>
+  if (columns.length > 0 && !columns.some((c) => c.name === column)) {
+    database.exec(`ALTER TABLE "${table}" ADD COLUMN "${column}" ${ddl}`)
+  }
+}
 // Additive column migration (mcp-oauth-open-cimd, 2026-08-19): OauthGrant
 // gained `clientName` so /settings/connections can render without resolving
 // each client over the network. CREATE TABLE IF NOT EXISTS above is a no-op
 // on an existing database, so a deployed DB needs the explicit ADD COLUMN.
 // Idempotent: guarded on table_info, and a nullable column needs no backfill.
-{
-  const columns = db.prepare(`PRAGMA table_info("OauthGrant")`).all() as Array<{
-    name: string
-  }>
-  if (columns.length > 0 && !columns.some((c) => c.name === 'clientName')) {
-    db.exec(`ALTER TABLE "OauthGrant" ADD COLUMN "clientName" TEXT`)
-  }
-}
+addColumnIfMissing(db, 'OauthGrant', 'clientName', 'TEXT')
 
 // Additive column migration (oauth-refresh-rotation-race, 2026-08-20):
 // OauthRefreshToken gained `rotatedAt` so rotateRefreshToken() can tell how
@@ -208,26 +220,12 @@ db.exec(SCHEMA_SQL)
 // backfill (existing rotated=1 rows simply have rotatedAt=NULL, which is
 // treated as "outside the grace window" by the fix — safe, matches
 // pre-fix behavior for anything rotated before this migration ran).
-{
-  const columns = db
-    .prepare(`PRAGMA table_info("OauthRefreshToken")`)
-    .all() as Array<{ name: string }>
-  if (columns.length > 0 && !columns.some((c) => c.name === 'rotatedAt')) {
-    db.exec(`ALTER TABLE "OauthRefreshToken" ADD COLUMN "rotatedAt" INTEGER`)
-  }
-}
+addColumnIfMissing(db, 'OauthRefreshToken', 'rotatedAt', 'INTEGER')
 
 // Additive column migration (Hermes round 21, R21-S3): OauthClient gained
 // `lastSeenAt`, set at /authorize so eviction leaves a client mid-consent alone.
 // Nullable, no backfill: a NULL row is aged by createdAt alone.
-{
-  const columns = db.prepare(`PRAGMA table_info("OauthClient")`).all() as Array<{
-    name: string
-  }>
-  if (columns.length > 0 && !columns.some((c) => c.name === 'lastSeenAt')) {
-    db.exec(`ALTER TABLE "OauthClient" ADD COLUMN "lastSeenAt" INTEGER`)
-  }
-}
+addColumnIfMissing(db, 'OauthClient', 'lastSeenAt', 'INTEGER')
 
 // Additive column migration (Hermes review, BLOCKER B3, board-undo tactical
 // plan, 2026-08-25): `CanvasElement` gained `revision` in `schema-sql.ts`,
@@ -247,14 +245,12 @@ db.exec(SCHEMA_SQL)
 export function ensureCanvasElementRevisionColumn(
   database: SqliteDatabase,
 ): void {
-  const columns = database
-    .prepare(`PRAGMA table_info("CanvasElement")`)
-    .all() as Array<{ name: string }>
-  if (columns.length > 0 && !columns.some((c) => c.name === 'revision')) {
-    database.exec(
-      `ALTER TABLE "CanvasElement" ADD COLUMN "revision" INTEGER NOT NULL DEFAULT 0`,
-    )
-  }
+  addColumnIfMissing(
+    database,
+    'CanvasElement',
+    'revision',
+    'INTEGER NOT NULL DEFAULT 0',
+  )
 }
 ensureCanvasElementRevisionColumn(db)
 
@@ -274,30 +270,9 @@ ensureCanvasElementRevisionColumn(db)
 // CASCADE would mean deleting one whiteboard silently deletes reference nodes
 // — and their relationships — on every other board in the project.
 export function ensureTableReferenceColumns(database: SqliteDatabase): void {
-  const tableCols = database
-    .prepare(`PRAGMA table_info("DiagramTable")`)
-    .all() as Array<{ name: string }>
-  if (tableCols.length > 0) {
-    if (!tableCols.some((c) => c.name === 'sourceWhiteboardId')) {
-      database.exec(
-        `ALTER TABLE "DiagramTable" ADD COLUMN "sourceWhiteboardId" TEXT`,
-      )
-    }
-    if (!tableCols.some((c) => c.name === 'sourceTableId')) {
-      database.exec(
-        `ALTER TABLE "DiagramTable" ADD COLUMN "sourceTableId" TEXT`,
-      )
-    }
-  }
-  const columnCols = database
-    .prepare(`PRAGMA table_info("Column")`)
-    .all() as Array<{ name: string }>
-  if (
-    columnCols.length > 0 &&
-    !columnCols.some((c) => c.name === 'sourceColumnId')
-  ) {
-    database.exec(`ALTER TABLE "Column" ADD COLUMN "sourceColumnId" TEXT`)
-  }
+  addColumnIfMissing(database, 'DiagramTable', 'sourceWhiteboardId', 'TEXT')
+  addColumnIfMissing(database, 'DiagramTable', 'sourceTableId', 'TEXT')
+  addColumnIfMissing(database, 'Column', 'sourceColumnId', 'TEXT')
 }
 ensureTableReferenceColumns(db)
 
@@ -311,13 +286,10 @@ ensureTableReferenceColumns(db)
 //
 // Exported so a test can drive the ALTER branch against a rigged old table.
 export function ensureIssueBoardKeyColumn(database: SqliteDatabase): void {
-  const columns = database
-    .prepare(`PRAGMA table_info("IssueBoard")`)
-    .all() as Array<{ name: string }>
-  if (columns.length === 0) return
-  if (!columns.some((c) => c.name === 'key')) {
-    database.exec(`ALTER TABLE "IssueBoard" ADD COLUMN "key" TEXT`)
-  }
+  const hasTable =
+    database.prepare(`PRAGMA table_info("IssueBoard")`).all().length > 0
+  if (!hasTable) return
+  addColumnIfMissing(database, 'IssueBoard', 'key', 'TEXT')
   const unkeyed = database
     .prepare(
       `SELECT "id", "name", "projectId" FROM "IssueBoard"

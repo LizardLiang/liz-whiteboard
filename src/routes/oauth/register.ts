@@ -37,6 +37,7 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { z } from 'zod'
 import { isLocalKey, networkKey } from '@/lib/net/proxy'
+import { oauthError, oauthTooManyRequests } from '@/lib/oauth/http'
 import {
   createFixedWindowRateLimiter,
   createTokenBucketRateLimiter,
@@ -54,13 +55,14 @@ import {
 // plus a bound on the array length itself so a single request can't persist
 // an arbitrarily large row.
 // ─────────────────────────────────────────────────────────────────────────────
-const MAX_REDIRECT_URIS = 10
+const MAX_LIST_ENTRIES = 10
+const MAX_REDIRECT_URIS = MAX_LIST_ENTRIES
 
 const dcrRegisterBodySchema = z.object({
   redirect_uris: z.array(z.string().max(255)).min(1).max(MAX_REDIRECT_URIS),
   client_name: z.string().max(255).optional(),
-  grant_types: z.array(z.string().max(255)).optional(),
-  response_types: z.array(z.string().max(255)).optional(),
+  grant_types: z.array(z.string().max(255)).max(MAX_LIST_ENTRIES).optional(),
+  response_types: z.array(z.string().max(255)).max(MAX_LIST_ENTRIES).optional(),
   scope: z.string().max(255).optional(),
   software_id: z.string().max(255).optional(),
 })
@@ -173,28 +175,6 @@ export function isDcrEnabled(): boolean {
   return process.env.OAUTH_ALLOW_DCR !== 'false'
 }
 
-function registerError(
-  error: string,
-  description?: string,
-  status = 400,
-  headers: Record<string, string> = {},
-): Response {
-  return new Response(
-    JSON.stringify({
-      error,
-      ...(description ? { error_description: description } : {}),
-    }),
-    {
-      status,
-      headers: {
-        'Content-Type': 'application/json',
-        'Cache-Control': 'no-store',
-        ...headers,
-      },
-    },
-  )
-}
-
 /**
  * Validate a candidate redirect_uris array: must be a non-empty array of
  * strings, each of which is either https or loopback-http (never a
@@ -222,7 +202,7 @@ export const Route = createFileRoute('/oauth/register')({
         // OAUTH_ALLOW_DCR=false to disable. Checked before rate limiting /
         // body parsing so a disabled endpoint does the minimum possible work.
         if (!isDcrEnabled()) {
-          return registerError(
+          return oauthError(
             'not_found',
             'Dynamic client registration is disabled.',
             404,
@@ -232,11 +212,9 @@ export const Route = createFileRoute('/oauth/register')({
         // ── Rate limiting (per-IP, fixed window) ──────────────────────────
         const clientIp = extractClientIp(request)
         if (!checkIpRateLimit(clientIp)) {
-          return registerError(
-            'too_many_requests',
+          return oauthTooManyRequests(
             'Rate limit exceeded. Try again in 60 seconds.',
-            429,
-            { 'Retry-After': '60' },
+            60,
           )
         }
 
@@ -244,7 +222,7 @@ export const Route = createFileRoute('/oauth/register')({
         // Checked before request.json() buffers the body — see the
         // isBodyTooLarge doc comment for rationale.
         if (isBodyTooLarge(request)) {
-          return registerError(
+          return oauthError(
             'invalid_client_metadata',
             `Request body exceeds ${MAX_REGISTER_BODY_BYTES} bytes`,
             413,
@@ -256,14 +234,14 @@ export const Route = createFileRoute('/oauth/register')({
         try {
           const contentType = request.headers.get('content-type') ?? ''
           if (!contentType.includes('application/json')) {
-            return registerError(
+            return oauthError(
               'invalid_client_metadata',
               'Content-Type must be application/json',
             )
           }
           rawBody = await request.json()
         } catch {
-          return registerError(
+          return oauthError(
             'invalid_client_metadata',
             'Could not parse request body',
           )
@@ -274,7 +252,7 @@ export const Route = createFileRoute('/oauth/register')({
         // see the dcrRegisterBodySchema doc comment for rationale.
         const parsed = dcrRegisterBodySchema.safeParse(rawBody)
         if (!parsed.success) {
-          return registerError(
+          return oauthError(
             'invalid_client_metadata',
             parsed.error.issues[0]?.message ?? 'Invalid request body',
           )
@@ -283,7 +261,7 @@ export const Route = createFileRoute('/oauth/register')({
 
         const redirectUris = await validateRedirectUris(body.redirect_uris)
         if (!redirectUris) {
-          return registerError(
+          return oauthError(
             'invalid_redirect_uri',
             'redirect_uris must be a non-empty array of https or loopback-http URIs',
           )
@@ -317,11 +295,9 @@ export const Route = createFileRoute('/oauth/register')({
         const network = networkKey(clientIp)
         if (!checkNetworkRegistrationLimit(network)) {
           warnWhenNetworkIsShared(network)
-          return registerError(
-            'too_many_requests',
+          return oauthTooManyRequests(
             'Too many clients were registered from your network recently. Try again later.',
-            429,
-            { 'Retry-After': String(networkRetryAfterSeconds(network)) },
+            networkRetryAfterSeconds(network),
           )
         }
 

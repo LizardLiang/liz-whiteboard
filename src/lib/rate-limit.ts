@@ -136,10 +136,16 @@ export function createFixedWindowRateLimiter(opts: {
   const maxKeys = opts.maxKeys ?? DEFAULT_MAX_KEYS
   let lastSweep = Date.now()
 
+  // A clock stepped backwards puts windowStart in the future; treat that window as over.
+  function windowOver(entry: RateLimitEntry, now: number): boolean {
+    const elapsed = now - entry.windowStart
+    return elapsed < 0 || elapsed >= opts.windowMs
+  }
+
   function sweep(now: number): void {
     lastSweep = now
     for (const [key, entry] of map) {
-      if (now - entry.windowStart >= opts.windowMs) map.delete(key)
+      if (windowOver(entry, now)) map.delete(key)
     }
   }
 
@@ -147,7 +153,7 @@ export function createFixedWindowRateLimiter(opts: {
     check(ip: string): boolean {
       const now = Date.now()
       const entry = map.get(ip)
-      if (!entry || now - entry.windowStart >= opts.windowMs) {
+      if (!entry || windowOver(entry, now)) {
         if (now - lastSweep >= opts.windowMs) sweep(now)
         map.delete(ip)
         if (map.size >= maxKeys) {
@@ -167,7 +173,10 @@ export function createFixedWindowRateLimiter(opts: {
       const entry = map.get(ip)
       if (!entry) return 1
       const left = entry.windowStart + opts.windowMs - Date.now()
-      return Math.max(1, Math.ceil(left / 1000))
+      return Math.min(
+        Math.ceil(opts.windowMs / 1000),
+        Math.max(1, Math.ceil(left / 1000)),
+      )
     },
     reset(): void {
       map.clear()
@@ -207,7 +216,7 @@ export function createTokenBucketRateLimiter(opts: {
   function tokensAt(entry: BucketEntry, now: number): number {
     return Math.min(
       opts.capacity,
-      entry.tokens + (now - entry.updatedAt) / opts.refillMs,
+      entry.tokens + Math.max(0, now - entry.updatedAt) / opts.refillMs,
     )
   }
 
@@ -241,7 +250,10 @@ export function createTokenBucketRateLimiter(opts: {
       const entry = map.get(key)
       if (!entry) return 1
       const missing = 1 - tokensAt(entry, Date.now())
-      return Math.max(1, Math.ceil((missing * opts.refillMs) / 1000))
+      return Math.min(
+        Math.ceil(opts.refillMs / 1000),
+        Math.max(1, Math.ceil((missing * opts.refillMs) / 1000)),
+      )
     },
     reset(): void {
       map.clear()

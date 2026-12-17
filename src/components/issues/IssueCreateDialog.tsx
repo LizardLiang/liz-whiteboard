@@ -3,7 +3,7 @@
 // labels, milestone, start and due dates, and an optional parent. Ctrl+Enter
 // submits from any field, the editor included.
 
-import { useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { MarkdownEditor } from './editor/MarkdownEditor'
 import { LabelChip } from './issue-visuals'
 import type { UploadFile } from './editor/uploads'
@@ -75,6 +75,21 @@ export function IssueCreateDialog({
   const [startDate, setStartDate] = useState('')
   const [dueDate, setDueDate] = useState('')
   const [busy, setBusy] = useState(false)
+  // The notes as last typed or settled by the editor. The state above is a render
+  // behind: an upload settles from a promise callback, so a submit that follows
+  // it at once would still see the placeholder.
+  const notesRef = useRef('')
+  const pendingUploads = useRef(new Set<Promise<unknown>>())
+  const trackedUpload = useMemo<UploadFile | undefined>(() => {
+    if (uploadFile === undefined) return undefined
+    return (file) => {
+      const upload = uploadFile(file)
+      const done = () => pendingUploads.current.delete(upload)
+      pendingUploads.current.add(upload)
+      upload.then(done, done)
+      return upload
+    }
+  }, [uploadFile])
 
   const datesInOrder =
     startDate === '' || dueDate === '' || dueDate >= startDate
@@ -84,9 +99,16 @@ export function IssueCreateDialog({
   const submit = async () => {
     if (!canSubmit) return
     setBusy(true)
+    if (pendingUploads.current.size > 0) {
+      // Wait for the pasted files, then one task more so the editor has put
+      // their embeds into the notes in place of the placeholders.
+      await Promise.allSettled([...pendingUploads.current])
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+    const finalNotes = notesRef.current
     const created = await onCreate({
       title: title.trim(),
-      notes: notes.length > 0 ? notes : undefined,
+      notes: finalNotes.length > 0 ? finalNotes : undefined,
       stateId,
       priority,
       labelIds: labelIds.length > 0 ? labelIds : undefined,
@@ -139,12 +161,15 @@ export function IssueCreateDialog({
             <Label id="issue-notes-label">Notes</Label>
             <MarkdownEditor
               value={notes}
-              onChange={setNotes}
+              onChange={(next) => {
+                notesRef.current = next
+                setNotes(next)
+              }}
               ariaLabelledBy="issue-notes-label"
               placeholder="Add notes in markdown."
               minHeight={120}
               maxHeight={240}
-              uploadFile={uploadFile}
+              uploadFile={trackedUpload}
             />
           </div>
           <div className="grid grid-cols-2 gap-3">

@@ -389,10 +389,12 @@ export async function rotateRefreshToken(
       newExpiresAt,
       rotationTime,
     )
-    // Sweep expired rows opportunistically.
-    db.prepare(`DELETE FROM "OauthRefreshToken" WHERE expiresAt < ?`).run(
-      nowMs(),
-    )
+    // Sweep opportunistically: expired rows, and rotated rows past the grace
+    // window (reuse detection and the replay cache need a rotated row only
+    // inside it), so a loop of rotations does not leave a row per request.
+    db.prepare(
+      `DELETE FROM "OauthRefreshToken" WHERE expiresAt < ? OR (rotated = 1 AND rotatedAt < ?)`,
+    ).run(nowMs(), nowMs() - ROTATION_GRACE_MS)
   })
 
   // Remember the successor so a benign replay of the just-rotated (now
@@ -417,6 +419,27 @@ export async function rotateRefreshToken(
     refreshToken: newRawToken,
     scope: row.scope,
   }
+}
+
+/**
+ * The family and user of a refresh token that rotateRefreshToken would rotate
+ * now (live, unrotated, unexpired and issued to <clientId>), or null. One
+ * indexed lookup. The /token limiter counts rotations against what this returns,
+ * which a caller can only name by holding a valid token.
+ */
+export function peekRotatableRefreshToken(
+  token: string,
+  clientId: string,
+): { familyId: string; userId: string } | null {
+  const row = db
+    .prepare(
+      `SELECT familyId, userId FROM "OauthRefreshToken"
+       WHERE tokenHash = ? AND clientId = ? AND rotated = 0 AND expiresAt >= ?`,
+    )
+    .get(hashToken(token), clientId, nowMs()) as
+    | { familyId: string; userId: string }
+    | undefined
+  return row ?? null
 }
 
 /**

@@ -15,23 +15,51 @@
 //   3. Return new access token + new refresh token.
 
 import { createFileRoute } from '@tanstack/react-router'
+import { oauthError, oauthTooManyRequests } from '@/lib/oauth/http'
 import { createFixedWindowRateLimiter, extractClientIp } from '@/lib/rate-limit'
 
-// Every refresh rotates a stored token row and a self-registered user can loop
-// on it, so the endpoint is limited per caller address and client_id. 600 a
-// minute is far above a real client (one refresh an hour) and above a shared
-// CIMD client behind one egress address.
-const MAX_TOKEN_REQUESTS_PER_MINUTE = 600
-const _tokenLimiter = createFixedWindowRateLimiter({
-  max: MAX_TOKEN_REQUESTS_PER_MINUTE,
-  windowMs: 60_000,
+// A request is validated before it is counted, and it is counted only against
+// something the caller proves it holds, so no caller can use up the allowance of
+// another:
+//   - a token issued or rotated is counted per refresh-token family and per user
+//     (both come from a valid token or code, never from the request body), which
+//     bounds the refresh rows a self-registered user can create;
+//   - a failed request is counted per caller address in its own bucket, which only
+//     changes the answer to a request that already failed, so a valid token is
+//     never refused because of other callers' failures.
+// A real client refreshes about once an hour, so these limits are far above use.
+const MAX_ROTATIONS_PER_FAMILY_PER_MINUTE = 30
+const MAX_ISSUES_PER_USER_PER_MINUTE = 120
+const MAX_FAILURES_PER_ADDRESS_PER_MINUTE = 600
+const WINDOW_MS = 60_000
+const _familyLimiter = createFixedWindowRateLimiter({
+  max: MAX_ROTATIONS_PER_FAMILY_PER_MINUTE,
+  windowMs: WINDOW_MS,
+})
+const _userLimiter = createFixedWindowRateLimiter({
+  max: MAX_ISSUES_PER_USER_PER_MINUTE,
+  windowMs: WINDOW_MS,
+})
+const _failureLimiter = createFixedWindowRateLimiter({
+  max: MAX_FAILURES_PER_ADDRESS_PER_MINUTE,
+  windowMs: WINDOW_MS,
 })
 
-/** Clears the token limiter. For tests only. */
+/** Clears the token limiters. For tests only. */
 export function _resetTokenRateLimitForTests(): void {
-  _tokenLimiter.reset()
+  _familyLimiter.reset()
+  _userLimiter.reset()
+  _failureLimiter.reset()
 }
 
+/** The 429 for a user whose tokens were issued too often, or null when within the limit. */
+function userLimitResponse(userId: string): Response | null {
+  if (_userLimiter.check(`user:${userId}`)) return null
+  return oauthTooManyRequests(
+    'Too many tokens were issued for this user. Try again shortly.',
+    _userLimiter.retryAfterSeconds(`user:${userId}`),
+  )
+}
 export const Route = createFileRoute('/token')({
   server: {
     handlers: {
@@ -49,37 +77,15 @@ export const Route = createFileRoute('/token')({
           )
         }
 
-        const limitKey = `${extractClientIp(request)}|${(body.get('client_id') ?? '').slice(0, 200)}`
-        if (!_tokenLimiter.check(limitKey)) {
-          return new Response(
-            JSON.stringify({
-              error: 'slow_down',
-              error_description: 'Too many token requests. Try again shortly.',
-            }),
-            {
-              status: 429,
-              headers: {
-                'Content-Type': 'application/json',
-                'Cache-Control': 'no-store',
-                'Retry-After': String(_tokenLimiter.retryAfterSeconds(limitKey)),
-              },
-            },
-          )
-        }
+        const response = await handleGrant(body)
+        if (response.status < 400 || response.status === 429) return response
 
-        const grantType = body.get('grant_type') ?? ''
-
-        if (grantType === 'authorization_code') {
-          return handleAuthCodeGrant(body)
-        } else if (grantType === 'refresh_token') {
-          return handleRefreshTokenGrant(body)
-        } else {
-          return tokenError(
-            'unsupported_grant_type',
-            `Unsupported grant_type: ${grantType}`,
-            400,
-          )
-        }
+        const failureKey = extractClientIp(request)
+        if (_failureLimiter.check(failureKey)) return response
+        return oauthTooManyRequests(
+          'Too many failed token requests. Try again shortly.',
+          _failureLimiter.retryAfterSeconds(failureKey),
+        )
       },
     },
   },
@@ -89,23 +95,16 @@ export const Route = createFileRoute('/token')({
 // Helpers
 // ---------------------------------------------------------------------------
 
-function tokenError(
-  error: string,
-  description?: string,
-  status = 400,
-): Response {
-  return new Response(
-    JSON.stringify({
-      error,
-      ...(description ? { error_description: description } : {}),
-    }),
-    {
-      status,
-      headers: {
-        'Content-Type': 'application/json',
-        'Cache-Control': 'no-store',
-      },
-    },
+const tokenError = oauthError
+
+function handleGrant(body: URLSearchParams): Promise<Response> | Response {
+  const grantType = body.get('grant_type') ?? ''
+  if (grantType === 'authorization_code') return handleAuthCodeGrant(body)
+  if (grantType === 'refresh_token') return handleRefreshTokenGrant(body)
+  return tokenError(
+    'unsupported_grant_type',
+    `Unsupported grant_type: ${grantType}`,
+    400,
   )
 }
 
@@ -164,6 +163,9 @@ async function handleAuthCodeGrant(body: URLSearchParams): Promise<Response> {
     )
   }
 
+  const limited = userLimitResponse(authCode.userId)
+  if (limited) return limited
+
   // Issue tokens
   const { issueTokens } = await import('@/lib/oauth/tokens')
   const result = await issueTokens(
@@ -221,12 +223,32 @@ async function handleRefreshTokenGrant(
     return tokenError('invalid_client', 'Unknown client_id', 401)
   }
 
-  const { rotateRefreshToken } = await import('@/lib/oauth/tokens')
+  // Only a rotation that would write a row is counted: a stale token replayed
+  // inside the grace window is re-served from memory, and an invalid one fails.
+  const { peekRotatableRefreshToken, rotateRefreshToken } = await import(
+    '@/lib/oauth/tokens'
+  )
+  const owner = peekRotatableRefreshToken(refreshToken, clientId)
+  if (owner) {
+    const familyKey = `family:${owner.familyId}`
+    if (!_familyLimiter.check(familyKey)) {
+      return oauthTooManyRequests(
+        'This token was refreshed too often. Try again shortly.',
+        _familyLimiter.retryAfterSeconds(familyKey),
+      )
+    }
+    const limited = userLimitResponse(owner.userId)
+    if (limited) return limited
+  }
+
   const result = await rotateRefreshToken(refreshToken, clientId, config)
 
   if (!result) {
     return tokenError('invalid_grant', 'Refresh token is invalid or expired')
   }
+
+  const { touchAuthorized } = await import('@/lib/oauth/clients')
+  touchAuthorized(clientId)
 
   console.log(`[oauth/token] Rotated refresh token for client=${clientId}`)
 

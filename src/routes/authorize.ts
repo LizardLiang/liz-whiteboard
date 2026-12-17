@@ -306,10 +306,15 @@ async function handleUntrustedClient(
   p: UntrustedClientParams,
 ): Promise<Response> {
   // A client that reaches the login and consent steps keeps its registration:
-  // eviction skips a row opened here in the last 30 minutes. No-op (no row)
-  // for a CIMD client.
+  // eviction skips a row first opened here in the last 30 minutes. No-op (no
+  // row) for a CIMD client. The note only protects the row, so a failed write is
+  // logged and the request goes on.
   const { markSeen } = await import('@/lib/oauth/clients')
-  markSeen(p.clientId)
+  try {
+    markSeen(p.clientId)
+  } catch (error) {
+    console.warn('[oauth/authorize] could not note the client as seen', error)
+  }
 
   const requestedScopes = p.requestedScopeParam
     ? p.requestedScopeParam.split(' ').filter(Boolean)

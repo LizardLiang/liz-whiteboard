@@ -15,6 +15,7 @@ import {
 } from './register'
 import {
   EVICTION_MIN_AGE_MS,
+  HARD_MAX_UNUSED_CLIENTS,
   MAX_UNUSED_CLIENTS,
   _resetClientStoreForTests,
   getClient,
@@ -392,5 +393,105 @@ describe('isDcrEnabled: DCR kill switch (mcp-oauth-dcr-consent, on by default)',
   it('is disabled only when OAUTH_ALLOW_DCR is exactly "false"', () => {
     vi.stubEnv('OAUTH_ALLOW_DCR', 'false')
     expect(isDcrEnabled()).toBe(false)
+  })
+})
+
+describe('stored clients have a hard ceiling (R22-S3)', () => {
+  const unused = () =>
+    (
+      db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM "OauthClient" WHERE lastAuthorizedAt IS NULL`,
+        )
+        .get() as { n: number }
+    ).n
+
+  it('a flood of young registrations never leaves more than the ceiling, oldest evicted first', () => {
+    const first = registerClient({ redirectUris: ['http://127.0.0.1:9/cb'] })
+    for (let i = 0; i < HARD_MAX_UNUSED_CLIENTS + 200; i++) {
+      registerClient({ redirectUris: ['http://127.0.0.1:9/cb'] })
+    }
+    expect(unused()).toBe(HARD_MAX_UNUSED_CLIENTS)
+    expect(getClient(first.clientId)).toBeNull()
+  })
+
+  it('markSeen stamps once, so opening a client again does not keep its row young', () => {
+    const c = registerClient({ redirectUris: ['http://127.0.0.1:9/cb'] })
+    markSeen(c.clientId)
+    const stamp = () =>
+      (
+        db
+          .prepare(`SELECT lastSeenAt FROM "OauthClient" WHERE clientId = ?`)
+          .get(c.clientId) as { lastSeenAt: number }
+      ).lastSeenAt
+    const first = stamp()
+    db.prepare(`UPDATE "OauthClient" SET lastSeenAt = ?`).run(first - 5000)
+    markSeen(c.clientId)
+    expect(stamp()).toBe(first - 5000)
+  })
+
+  it('refuses more than 10 grant_types or response_types', async () => {
+    const post = (
+      Route.options.server as unknown as {
+        handlers: { POST: (ctx: { request: Request }) => Promise<Response> }
+      }
+    ).handlers.POST
+    const req = new Request('http://localhost/oauth/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        redirect_uris: ['http://127.0.0.1:9/cb'],
+        grant_types: Array.from({ length: 11 }, () => 'refresh_token'),
+      }),
+    })
+    Object.defineProperty(req, 'ip', { value: '192.0.2.50' })
+    expect((await post({ request: req })).status).toBe(400)
+  })
+})
+
+describe('the orphan sweep leaves open-CIMD grants alone (R22-S6)', () => {
+  const grantFor = (clientId: string) =>
+    db
+      .prepare(
+        `INSERT INTO "OauthGrant" (userId, clientId, scope) VALUES ('u1', ?, 'whiteboard')`,
+      )
+      .run(clientId)
+  const tokenFor = (hash: string, clientId: string) =>
+    db
+      .prepare(
+        `INSERT INTO "OauthRefreshToken" (tokenHash, familyId, userId, clientId, scope, resource, expiresAt)
+         VALUES (?, ?, 'u1', ?, 'whiteboard', 'r', 9999999999999)`,
+      )
+      .run(hash, hash, clientId)
+  const count = (table: string, clientId: string) =>
+    (
+      db
+        .prepare(`SELECT COUNT(*) AS n FROM "${table}" WHERE clientId = ?`)
+        .get(clientId) as { n: number }
+    ).n
+
+  afterEach(() => {
+    db.prepare(`DELETE FROM "OauthGrant"`).run()
+    db.prepare(`DELETE FROM "OauthRefreshToken"`).run()
+  })
+
+  it('keeps the grant and token of an open-CIMD client (stored under its origin) when a client registers', () => {
+    const origin = 'https://cimd.example'
+    grantFor(origin)
+    tokenFor('h-cimd', origin)
+    registerClient({ redirectUris: ['http://127.0.0.1:9/cb'] })
+    expect(count('OauthGrant', origin)).toBe(1)
+    expect(count('OauthRefreshToken', origin)).toBe(1)
+  })
+
+  it('keeps the grant of a static client, and removes grant and token of a removed DCR client', () => {
+    const removed = 'a'.repeat(32)
+    grantFor('mcp-claude')
+    grantFor(removed)
+    tokenFor('h-removed', removed)
+    registerClient({ redirectUris: ['http://127.0.0.1:9/cb'] })
+    expect(count('OauthGrant', 'mcp-claude')).toBe(1)
+    expect(count('OauthGrant', removed)).toBe(0)
+    expect(count('OauthRefreshToken', removed)).toBe(0)
   })
 })
