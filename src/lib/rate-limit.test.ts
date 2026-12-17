@@ -11,11 +11,23 @@ import {
   resetSharedEdgeWarning,
 } from './rate-limit'
 
+/** The address Caddy has on the stack network, listed in TRUSTED_PROXY_IPS. */
+const CADDY = '10.89.0.2'
+
+/** A request as the server sees it: <peer> is the TCP peer (srvx puts it on request.ip). */
+function fromPeer(peer: string | undefined, xff?: string): Request {
+  const request = new Request('http://localhost/', {
+    headers: xff === undefined ? {} : { 'x-forwarded-for': xff },
+  })
+  if (peer !== undefined) Object.defineProperty(request, 'ip', { value: peer })
+  return request
+}
+
 describe('extractClientIp: a client keyed by an address inside the stack (R6-2)', () => {
   const savedSubnet = process.env.STACK_SUBNET
-  const savedTrust = process.env.TRUST_PROXY
+  const savedTrust = process.env.TRUSTED_PROXY_IPS
   beforeEach(() => {
-    process.env.TRUST_PROXY = '1'
+    process.env.TRUSTED_PROXY_IPS = CADDY
     process.env.STACK_SUBNET = '10.89.0.0/24'
     resetSharedEdgeWarning()
   })
@@ -23,11 +35,10 @@ describe('extractClientIp: a client keyed by an address inside the stack (R6-2)'
     vi.restoreAllMocks()
     if (savedSubnet === undefined) delete process.env.STACK_SUBNET
     else process.env.STACK_SUBNET = savedSubnet
-    if (savedTrust === undefined) delete process.env.TRUST_PROXY
-    else process.env.TRUST_PROXY = savedTrust
+    if (savedTrust === undefined) delete process.env.TRUSTED_PROXY_IPS
+    else process.env.TRUSTED_PROXY_IPS = savedTrust
   })
-  const via = (xff: string) =>
-    new Request('http://localhost/', { headers: { 'x-forwarded-for': xff } })
+  const via = (xff: string) => fromPeer(CADDY, xff)
 
   it('warns once for the gateway, whatever the number of requests, and still returns the key', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -108,129 +119,113 @@ describe('createFixedWindowRateLimiter', () => {
   })
 })
 
-const savedTrustProxy = process.env.TRUST_PROXY
-beforeEach(() => {
-  process.env.TRUST_PROXY = '1'
-})
-afterEach(() => {
-  if (savedTrustProxy === undefined) delete process.env.TRUST_PROXY
-  else process.env.TRUST_PROXY = savedTrustProxy
-})
-
-describe('extractClientIp: trusted-proxy last-hop extraction (W2 fix)', () => {
-  it('uses the LAST X-Forwarded-For hop, not the first (spoof resistance)', () => {
-    const request = new Request('http://localhost/', {
-      headers: {
-        // Attacker-controlled first hop, real-proxy-appended last hop.
-        'x-forwarded-for': 'attacker-spoofed-value, 203.0.113.9',
-      },
-    })
-    expect(extractClientIp(request)).toBe('203.0.113.9')
+describe('extractClientIp: X-Forwarded-For is believed only from a trusted peer', () => {
+  const saved = process.env.TRUSTED_PROXY_IPS
+  beforeEach(() => {
+    process.env.TRUSTED_PROXY_IPS = CADDY
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllEnvs()
+    if (saved === undefined) delete process.env.TRUSTED_PROXY_IPS
+    else process.env.TRUSTED_PROXY_IPS = saved
   })
 
-  it('an attacker cannot get a fresh rate-limit bucket by rotating the first XFF hop', () => {
-    const request1 = new Request('http://localhost/', {
-      headers: { 'x-forwarded-for': 'fake-1, 203.0.113.9' },
-    })
-    const request2 = new Request('http://localhost/', {
-      headers: { 'x-forwarded-for': 'fake-2, 203.0.113.9' },
-    })
-    expect(extractClientIp(request1)).toBe(extractClientIp(request2))
+  it('keys a request through the trusted proxy by the address it wrote', () => {
+    expect(extractClientIp(fromPeer(CADDY, '203.0.113.9'))).toBe('203.0.113.9')
   })
 
-  it('handles a single-hop X-Forwarded-For value', () => {
-    const request = new Request('http://localhost/', {
-      headers: { 'x-forwarded-for': '203.0.113.9' },
-    })
-    expect(extractClientIp(request)).toBe('203.0.113.9')
+  it('keys a direct caller by the address it connected from, whatever it forges', () => {
+    expect(extractClientIp(fromPeer('192.168.1.50', '203.0.113.9'))).toBe(
+      '192.168.1.50',
+    )
+    expect(extractClientIp(fromPeer('192.168.1.50', '1.1.1.1, 2.2.2.2'))).toBe(
+      '192.168.1.50',
+    )
+    expect(extractClientIp(fromPeer('::ffff:192.168.1.50', '9.9.9.9'))).toBe(
+      '192.168.1.50',
+    )
   })
 
-  it('trims whitespace around hops', () => {
-    const request = new Request('http://localhost/', {
-      headers: { 'x-forwarded-for': ' fake-1 ,  203.0.113.9  ' },
-    })
-    expect(extractClientIp(request)).toBe('203.0.113.9')
+  it('cannot get a fresh bucket by rotating the header from a direct peer', () => {
+    const a = extractClientIp(fromPeer('192.168.1.50', '1.1.1.1'))
+    const b = extractClientIp(fromPeer('192.168.1.50', '2.2.2.2'))
+    expect(a).toBe(b)
+  })
+
+  it('gives two direct callers their own buckets', () => {
+    expect(extractClientIp(fromPeer('192.168.1.50'))).not.toBe(
+      extractClientIp(fromPeer('192.168.1.51')),
+    )
+  })
+
+  it('is unknown when the runtime exposes no peer', () => {
+    expect(extractClientIp(fromPeer(undefined, '203.0.113.9'))).toBe('unknown')
+  })
+
+  it('reads past a trusted proxy chain to the first other entry', () => {
+    process.env.TRUSTED_PROXY_IPS = `${CADDY}, 10.89.0.0/24`
+    expect(
+      extractClientIp(fromPeer(CADDY, 'forged, 203.0.113.9, 10.89.0.7')),
+    ).toBe('203.0.113.9')
+  })
+
+  it('keys by the proxy when the entry that decides is not an address', () => {
+    expect(extractClientIp(fromPeer(CADDY, 'not-an-address'))).toBe(CADDY)
   })
 
   it('does not believe x-real-ip, which a client can set', () => {
     const request = new Request('http://localhost/', {
       headers: { 'x-real-ip': '198.51.100.7' },
     })
-    expect(extractClientIp(request)).toBe('unknown')
+    Object.defineProperty(request, 'ip', { value: CADDY })
+    expect(extractClientIp(request)).toBe(CADDY)
   })
 
-  it('falls back to "unknown" when neither header is present', () => {
-    const request = new Request('http://localhost/')
-    expect(extractClientIp(request)).toBe('unknown')
+  it('keys by the proxy when it forwards no X-Forwarded-For', () => {
+    expect(extractClientIp(fromPeer(CADDY))).toBe(CADDY)
   })
-})
 
-describe('extractClientIp: TRUST_PROXY gate (S15)', () => {
-  const forged = () =>
-    new Request('http://localhost/', {
-      headers: { 'x-forwarded-for': 'forged-1', 'x-real-ip': 'forged-2' },
+  it.each([undefined, '', '   ', 'garbage', '10.89.0.2/99'])(
+    'trusts nobody when TRUSTED_PROXY_IPS is %j',
+    (value) => {
+      if (value === undefined) delete process.env.TRUSTED_PROXY_IPS
+      else process.env.TRUSTED_PROXY_IPS = value
+      expect(extractClientIp(fromPeer(CADDY, '203.0.113.9'))).toBe(CADDY)
+    },
+  )
+
+  it('ignores the retired TRUST_PROXY hop count', () => {
+    delete process.env.TRUSTED_PROXY_IPS
+    vi.stubEnv('TRUST_PROXY', '1')
+    expect(extractClientIp(fromPeer('192.168.1.50', '203.0.113.9'))).toBe(
+      '192.168.1.50',
+    )
+    expect(extractClientIp(fromPeer(CADDY, '203.0.113.9'))).toBe(CADDY)
+  })
+
+  describe('a proxy inside the stack network that is not listed', () => {
+    beforeEach(() => {
+      process.env.STACK_SUBNET = '10.89.0.0/24'
+      resetSharedEdgeWarning()
+    })
+    afterEach(() => {
+      delete process.env.STACK_SUBNET
     })
 
-  it('ignores X-Forwarded-For and X-Real-IP when TRUST_PROXY is unset', () => {
-    delete process.env.TRUST_PROXY
-    expect(extractClientIp(forged())).toBe('unknown')
-  })
+    it('warns once when a forwarded request arrives from an unlisted address inside the stack', () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      process.env.TRUSTED_PROXY_IPS = '10.89.0.99'
+      expect(extractClientIp(fromPeer(CADDY, '203.0.113.9'))).toBe(CADDY)
+      expect(extractClientIp(fromPeer(CADDY, '203.0.113.8'))).toBe(CADDY)
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(String(warn.mock.calls[0][0])).toContain('TRUSTED_PROXY_IPS')
+    })
 
-  it.each([
-    '',
-    '0',
-    'false',
-    'FALSE',
-    'off',
-    'no',
-    'disabled',
-    'yes',
-    '-1',
-    '1.5',
-    'abc',
-  ])('ignores the headers when TRUST_PROXY is %j', (value) => {
-    process.env.TRUST_PROXY = value
-    expect(extractClientIp(forged())).toBe('unknown')
-  })
-
-  it('honours the last hop when TRUST_PROXY is set', () => {
-    process.env.TRUST_PROXY = '1'
-    expect(extractClientIp(forged())).toBe('forged-1')
-  })
-})
-
-describe('TRUST_PROXY hop count', () => {
-  const request = (xff: string) =>
-    new Request('http://localhost/', { headers: { 'x-forwarded-for': xff } })
-
-  it('picks the Nth entry from the right for N hops', () => {
-    process.env.TRUST_PROXY = '2'
-    expect(extractClientIp(request('forged, 203.0.113.9, 10.0.0.2'))).toBe(
-      '203.0.113.9',
-    )
-  })
-
-  it('two clients behind a proxy chain get distinct buckets with the right hop count', () => {
-    process.env.TRUST_PROXY = '2'
-    const a = extractClientIp(request('203.0.113.1, 172.18.0.1'))
-    const b = extractClientIp(request('203.0.113.2, 172.18.0.1'))
-    expect(a).not.toBe(b)
-  })
-
-  it('with one hop configured but two proxies, every client shares the gateway bucket', () => {
-    process.env.TRUST_PROXY = '1'
-    const a = extractClientIp(request('203.0.113.1, 172.18.0.1'))
-    const b = extractClientIp(request('203.0.113.2, 172.18.0.1'))
-    expect(a).toBe(b)
-  })
-
-  it('is unknown when the chain is shorter than the trusted hops', () => {
-    process.env.TRUST_PROXY = '3'
-    expect(extractClientIp(request('203.0.113.9'))).toBe('unknown')
-  })
-
-  it('is unknown with no X-Forwarded-For at all', () => {
-    process.env.TRUST_PROXY = '1'
-    expect(extractClientIp(new Request('http://localhost/'))).toBe('unknown')
+    it('stays quiet for a stack service that calls the app directly with no X-Forwarded-For', () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      expect(extractClientIp(fromPeer('10.89.0.5'))).toBe('10.89.0.5')
+      expect(warn).not.toHaveBeenCalled()
+    })
   })
 })

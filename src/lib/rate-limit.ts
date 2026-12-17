@@ -3,28 +3,23 @@
 // extraction. Used by every route with a per-IP limit (oauth register,
 // collab-token, the JWT API routes, attachment upload).
 //
-// A well-behaved proxy APPENDS the peer it saw to X-Forwarded-For (nginx's
-// `$proxy_add_x_forwarded_for`), so the left side of the header is whatever the
-// client sent and only the entries the trusted proxies wrote, counted from the
-// right, can be believed. Trusting the FIRST entry would let any caller rotate
-// the header and get a fresh rate-limit bucket on every request.
-//
-// TRUST_PROXY is the number of trusted proxy hops in front of the app. "1" or
-// "true" means one hop, a positive integer means that many, and anything else
-// (unset, "", "0", "false", "off", "no", "disabled", garbage) means none: the
-// headers are ignored and every caller shares the key "unknown". Without that
-// a client that reaches the app directly (`docker run -p 3000:3000`) could
-// forge the header to get a fresh bucket per request, and routes with only a
-// per-IP limit (collab-token, oauth register) would allow that many requests
-// per window for ALL clients together. Set it whenever a proxy fronts the app.
-//
-// With N hops, each trusted proxy appended the peer it saw, so the client is
-// the Nth entry from the right; everything left of it is client-supplied.
+// X-Forwarded-For is believed only when the TCP peer that sent the request is
+// listed in TRUSTED_PROXY_IPS (exact addresses and CIDR ranges; see
+// net/proxy.ts). Read from the right, past every entry that is itself a trusted
+// proxy, the first other entry is the client the outermost trusted proxy saw;
+// everything left of it is client-supplied. From any other peer the header is
+// ignored and the caller is keyed by the address it connected from (the key
+// "unknown" only when the runtime exposes no peer): a client that reaches the
+// app directly (a published app port, a LAN address, `docker run -p 3000:3000`)
+// cannot get a fresh bucket by forging the header. Without TRUSTED_PROXY_IPS no
+// peer is trusted, so every client behind a proxy is keyed by the proxy's own
+// address and all of them share one bucket: set it whenever a proxy fronts the
+// app.
 //
 // This is the only place a client IP is derived.
 
 import { ipv4ToInt } from '@/lib/net/ipv4'
-import { trustedForwardedEntry } from '@/lib/net/proxy'
+import { peerKey, requestPeer, trustedClientIp } from '@/lib/net/proxy'
 
 let warnedSharedEdgeAddress = false
 let warnedUnusableSubnet = false
@@ -85,18 +80,26 @@ function warnWhenKeyIsInsideStack(ip: string): void {
       'not recognised as trusted, so every user behind it shares one ' +
       'rate-limit bucket. Set EDGE_TRUSTED_PROXY on the proxy service to the ' +
       'address the edge connects from (see the liz-whiteboard-mcp README, ' +
-      '"Edge nginx"). Ignore this when you are testing from the host.',
+      '"Edge nginx"), and TRUSTED_PROXY_IPS on the app to the address of the ' +
+      'proxy that talks to it. ' +
+      'Ignore this when you are testing from the host.',
   )
 }
 
 export function extractClientIp(request: Request): string {
-  const ip = trustedForwardedEntry(
-    request.headers.get('x-forwarded-for'),
-    process.env.TRUST_PROXY,
-  )
-  if (ip === null) return 'unknown'
-  warnWhenKeyIsInsideStack(ip)
-  return ip
+  const peer = requestPeer(request)
+  const forwarded = request.headers.get('x-forwarded-for')
+  const ip = trustedClientIp(forwarded, peer, process.env.TRUSTED_PROXY_IPS)
+  if (ip !== null) {
+    warnWhenKeyIsInsideStack(ip)
+    return ip
+  }
+  // Not a trusted proxy: the caller is keyed by the address it connected from,
+  // whatever it wrote in the header.
+  const key = peerKey(peer)
+  if (key === null) return 'unknown'
+  if (forwarded !== null) warnWhenKeyIsInsideStack(key)
+  return key
 }
 
 interface RateLimitEntry {

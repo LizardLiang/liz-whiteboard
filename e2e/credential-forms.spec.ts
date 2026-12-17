@@ -47,8 +47,11 @@ async function submitWithoutScript(
     ),
     page.locator('form button[type="submit"]').click(),
   ])
+  // A 5xx resolves waitForResponse too: report it as a status, not as a
+  // locator timeout on the form that never came back.
+  expect(landed.status()).toBeLessThan(500)
   await expect(page.getByLabel('Password', { exact: true })).toBeVisible()
-  return { urls, landed, finalUrl: page.url() }
+  return { urls, finalUrl: page.url() }
 }
 
 for (const scenario of [
@@ -76,7 +79,7 @@ for (const scenario of [
     test('no request URL, final URL or page body carries the password', async ({
       page,
     }) => {
-      const { urls, landed, finalUrl } = await submitWithoutScript(
+      const { urls, finalUrl } = await submitWithoutScript(
         page,
         scenario.path,
         scenario.fields,
@@ -86,9 +89,8 @@ for (const scenario of [
         expect(url).not.toContain(encodeURIComponent(PASSWORD))
         expect(url).not.toContain(PASSWORD)
       }
-      // The native POST ends on a page, not on an error, and does not echo the
-      // password into it. The form is back (awaited in submitWithoutScript).
-      expect(landed.status()).toBeLessThan(500)
+      // The native POST ends on a page, not on an error (asserted in
+      // submitWithoutScript), and does not echo the password into it.
       expect(await page.content()).not.toContain(PASSWORD)
     })
   })

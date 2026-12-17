@@ -64,7 +64,7 @@ beforeEach(() => {
   // The deployment lists the https host users open and two plain-http hosts.
   vi.stubEnv('APP_BASE_URL', 'https://board.example.com')
   vi.stubEnv('CLIENT_URL', 'http://app.example,http://192.168.1.20:3000')
-  vi.stubEnv('TRUST_PROXY', '')
+  vi.stubEnv('TRUSTED_PROXY_IPS', '')
 })
 
 describe('Origin check on the cookie-setting server functions', () => {
@@ -256,7 +256,7 @@ describe('a plain session_token over https is never a credential', () => {
 
 describe('a configured https host reads only __Host-, on every request type', () => {
   // A page load, GET server function, attachment or /authorize carries no Origin
-  // and, without TRUST_PROXY, no forwarded proto. The host alone decides.
+  // and, without TRUSTED_PROXY_IPS, no forwarded proto. The host alone decides.
   const noOrigin = { host: 'board.example.com' }
 
   it('a planted plain cookie with no Origin and no proxy header is not a login', async () => {

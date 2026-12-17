@@ -76,7 +76,7 @@ afterEach(() => {
 })
 
 function config(env: Record<string, string | undefined>) {
-  for (const key of ['APP_BASE_URL', 'CLIENT_URL', 'TRUST_PROXY']) {
+  for (const key of ['APP_BASE_URL', 'CLIENT_URL', 'TRUSTED_PROXY_IPS']) {
     delete process.env[key]
   }
   for (const [key, value] of Object.entries(env)) {
@@ -185,11 +185,18 @@ describe('parseSessionCookie: the name a request may use', () => {
 })
 
 describe('requestScheme: the deployment decides, not the request', () => {
-  const scheme = (headers: Record<string, string>, env: object = {}) =>
-    requestScheme(
-      new Request('http://app/', { headers }),
-      env as NodeJS.ProcessEnv,
-    )
+  const scheme = (
+    headers: Record<string, string>,
+    env: object = {},
+    peer?: string,
+  ) => {
+    const request = new Request('http://app/', { headers })
+    if (peer !== undefined)
+      Object.defineProperty(request, 'ip', { value: peer })
+    return requestScheme(request, env as NodeJS.ProcessEnv)
+  }
+  const PROXY = '203.0.113.5'
+  const behindProxy = { TRUSTED_PROXY_IPS: PROXY }
   const configured = { CLIENT_URL: 'https://board.example.com' }
 
   it('a host listed as https is https whatever the request carries ', () => {
@@ -205,7 +212,8 @@ describe('requestScheme: the deployment decides, not the request', () => {
           origin: 'http://board.example.com',
           'x-forwarded-proto': 'http',
         },
-        { ...configured, TRUST_PROXY: '1' },
+        { ...configured, ...behindProxy },
+        PROXY,
       ),
     ).toBe('https')
   })
@@ -220,7 +228,8 @@ describe('requestScheme: the deployment decides, not the request', () => {
           origin: 'https://evil.test',
           'x-forwarded-proto': 'https',
         },
-        { ...env, TRUST_PROXY: '1' },
+        { ...env, ...behindProxy },
+        PROXY,
       ),
     ).toBe('http')
   })
@@ -234,28 +243,36 @@ describe('requestScheme: the deployment decides, not the request', () => {
     )
     expect(scheme({ host: 'x', cookie: 'session_token=v' })).toBe('http')
     expect(scheme({ host: 'x', origin: 'null' })).toBe('http')
-    // An https tunnel in front of the dev server: no TRUST_PROXY needed.
+    // An https tunnel in front of the dev server: no TRUSTED_PROXY_IPS needed.
     expect(scheme({ host: 'x', 'x-forwarded-proto': 'https' })).toBe('https')
     expect(scheme({ host: 'x', 'x-forwarded-proto': 'http' })).toBe('http')
     expect(
-      scheme({ host: 'x', 'x-forwarded-proto': 'https' }, { TRUST_PROXY: '1' }),
+      scheme({ host: 'x', 'x-forwarded-proto': 'https' }, behindProxy, PROXY),
     ).toBe('https')
+    // The trusted proxy's own entry, the right-most, decides.
     expect(
       scheme(
         { host: 'x', 'x-forwarded-proto': 'https, http' },
-        { TRUST_PROXY: '1' },
+        behindProxy,
+        PROXY,
       ),
     ).toBe('http')
+    // From a peer that is not listed the claim counts as any client's claim.
     expect(
       scheme(
         { host: 'x', 'x-forwarded-proto': 'https, http' },
-        { TRUST_PROXY: '2' },
+        behindProxy,
+        '198.51.100.1',
       ),
     ).toBe('https')
   })
 
   it('in production a host the deployment does not list has no scheme, whatever the request proves', () => {
-    const prod = { ...configured, NODE_ENV: 'production', TRUST_PROXY: '1' }
+    const prod = {
+      ...configured,
+      NODE_ENV: 'production',
+      ...behindProxy,
+    }
     expect(scheme({ host: 'alias.example.com' }, prod)).toBeNull()
     expect(scheme({ host: '192.168.1.20:3000' }, prod)).toBeNull()
     expect(
@@ -338,7 +355,7 @@ describe('Secure follows the host (through the real srvx adapter)', () => {
   })
 
   it('trusted proxy that says https, on a host the deployment does not list: Secure', async () => {
-    config({ TRUST_PROXY: '1' })
+    config({ TRUSTED_PROXY_IPS: '127.0.0.1' })
     const [cookie] = await call('set', { 'x-forwarded-proto': 'https' })
     expect(cookie).toMatch(SECURE)
   })
@@ -417,7 +434,7 @@ describe('untrustedCookiePlan: a plain cookie is never honoured on an https host
       'x-forwarded-proto': 'https',
       cookie: 'session_token=tok',
     }
-    expect(plan(headers, { TRUST_PROXY: '1' })).toBeNull()
+    expect(plan(headers, { TRUSTED_PROXY_IPS: '127.0.0.1' })).toBeNull()
     expect(plan(headers)).toBeNull()
   })
 
@@ -458,7 +475,7 @@ describe('untrustedCookiePlan: a plain cookie is never honoured on an https host
           host: 'rebind.test',
           cookie: 'session_token=tok',
         },
-        { TRUST_PROXY: '1' },
+        { TRUSTED_PROXY_IPS: '127.0.0.1' },
       ),
     ).toBeNull()
   })

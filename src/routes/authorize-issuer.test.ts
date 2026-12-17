@@ -33,7 +33,7 @@ beforeEach(() => {
   vi.stubEnv('NODE_ENV', 'production')
   vi.stubEnv('APP_BASE_URL', 'https://app.example.com')
   vi.stubEnv('CLIENT_URL', 'http://lan.test:4510')
-  vi.stubEnv('TRUST_PROXY', '')
+  vi.stubEnv('TRUSTED_PROXY_IPS', '')
 })
 
 afterEach(() => {

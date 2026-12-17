@@ -1,7 +1,7 @@
 // playwright.https.config.ts
 // Playwright config for e2e/session-cookie-https.spec.ts: the session cookie
 // rules on https, plain-http and unlisted hosts, in real Chromium, with NO
-// TRUST_PROXY.
+// TRUSTED_PROXY_IPS.
 //
 // The production build (server.prod.ts) runs on HTTPS_APP_PORT with
 // CLIENT_URL naming an https host (`localhost` behind the TLS front in
@@ -64,7 +64,7 @@ export default defineConfig({
       // An http issuer keeps /authorize from redirecting to an https issuer
       // (which the plain-http hosts of this suite cannot reach).
       OAUTH_ISSUER: 'http://localhost:3000',
-      TRUST_PROXY: '',
+      TRUSTED_PROXY_IPS: '',
       // The suite lists http://app.parent.test, a plain-http DNS name, to show what
       // a sibling can do there; production refuses that without the opt-in.
       ALLOW_INSECURE_HTTP_HOSTNAMES: '1',

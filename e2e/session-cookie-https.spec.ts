@@ -1,5 +1,5 @@
 // e2e/session-cookie-https.spec.ts
-// Real Chromium against the production build with NO TRUST_PROXY, behind a TLS
+// Real Chromium against the production build with NO TRUSTED_PROXY_IPS, behind a TLS
 // front (e2e/https-front.ts). `localhost` is listed as an https host and
 // `127.0.0.1` as a plain-http host; `127.0.0.2` and `unlisted.test` are listed
 // nowhere. The app decides per host:
@@ -151,7 +151,7 @@ test.beforeEach(async ({ context }) => {
   await blockExternalHosts(context)
 })
 
-test.describe('https host (localhost behind the TLS front, no TRUST_PROXY)', () => {
+test.describe('https host (localhost behind the TLS front, no TRUSTED_PROXY_IPS)', () => {
   test.skip(
     () => process.env.E2E_HTTPS_FRONT === 'missing',
     'E2E_HTTPS_ALLOW_SKIP=1 and openssl is not on PATH, so the TLS front has no certificate',

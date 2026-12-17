@@ -5,7 +5,7 @@
 //
 // Rate limit: 600/60s per IP before auth (a flood guard for the token check and the body
 // read), then 120/60s per JWT subject (the real per-actor budget). `extractClientIp` answers
-// "unknown" unless TRUST_PROXY names the proxy hops in front of the app, and the MCP server
+// the TCP peer's own address unless that peer is listed in TRUSTED_PROXY_IPS, and the MCP server
 // calls these routes directly with no x-forwarded-for, so a per-IP bucket alone would be one
 // shared bucket for every MCP user.
 

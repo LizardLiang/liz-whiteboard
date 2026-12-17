@@ -3,7 +3,7 @@
 // a throw-away self-signed certificate for `localhost`, forwarding every request
 // to the app over plain http with the browser's Host header intact and NO
 // X-Forwarded-* header. That is the deployment the cookie rules must hold on
-// without TRUST_PROXY. The certificate comes from the `openssl` binary on PATH.
+// without TRUSTED_PROXY_IPS. The certificate comes from the `openssl` binary on PATH.
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'

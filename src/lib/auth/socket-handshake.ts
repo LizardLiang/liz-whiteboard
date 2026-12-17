@@ -24,6 +24,8 @@ import {
 export interface HandshakeSocket {
   handshake: {
     auth: unknown
+    /** The TCP peer of the connection (socket.io sets it from the socket). */
+    address?: string
     headers: {
       cookie?: string
       host?: string
@@ -93,7 +95,11 @@ export async function authenticateSocketHandshake(
     const headers: Record<string, string | undefined> = socket.handshake.headers
     const token = parseSessionCookie(
       headers.cookie,
-      requestSchemeOf((name) => headers[name]),
+      requestSchemeOf(
+        (name) => headers[name],
+        process.env,
+        socket.handshake.address ?? null,
+      ),
     )
     if (!token) {
       return next(new Error(UNAUTHORIZED_HANDSHAKE))

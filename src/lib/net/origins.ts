@@ -2,7 +2,9 @@
 // Origin parsing and the origin allowlist, shared by the Socket.IO guard
 // (auth/socket-guard.ts), the cookie decisions (auth/cookies.ts) and the
 // login/register/logout Origin check (auth/origin-guard.ts). A leaf module: it
-// imports nothing from the app.
+// imports nothing from the app but the leaf ./proxy (relative: vite.config.ts loads this file without the @/ alias).
+
+import { assertTrustedProxyConfig } from './proxy'
 
 /** The origin (`scheme://host[:port]`) of a URL string, or null. */
 export function toOrigin(value: string): string | null {
@@ -167,6 +169,49 @@ const ADDRESS_VARIABLES = [
   'OAUTH_ISSUER',
 ] as const
 
+/** The address variables the app publishes (discovery, resource metadata) or reads. */
+const USERINFO_VARIABLES = [
+  ...ADDRESS_VARIABLES,
+  'MCP_RESOURCE_URI',
+  'COLLAB_RESOURCE_URI',
+] as const
+
+const USERINFO_PATTERN = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i
+
+/**
+ * The address variables whose value carries a username or password
+ * (`https://user:secret@host`). Names only: the value may hold the secret.
+ */
+export function variablesWithUserinfo(
+  env: NodeJS.ProcessEnv = process.env,
+): Array<string> {
+  return USERINFO_VARIABLES.filter((name) => {
+    const value = (env[name] ?? '').trim()
+    if (USERINFO_PATTERN.test(value)) return true
+    return value.split(',').some((entry) => {
+      const text = entry.trim()
+      if (USERINFO_PATTERN.test(text)) return true
+      try {
+        const url = new URL(text)
+        return url.username !== '' || url.password !== ''
+      } catch {
+        return false
+      }
+    })
+  })
+}
+
+/** Throws, naming the variables but never their values, when an address carries userinfo. */
+function assertNoUserinfo(env: NodeJS.ProcessEnv): void {
+  const names = variablesWithUserinfo(env)
+  if (names.length === 0) return
+  throw new Error(
+    `${names.join(', ')} ${names.length === 1 ? 'has' : 'have'} a username or password in the address ` +
+      '(https://user:secret@host). The app publishes these addresses (OAuth discovery, resource metadata) ' +
+      'and logs them, so the secret would be served to anyone. Remove the credentials from the address.',
+  )
+}
+
 /** The opt-in that lets a production server run on plain http at a DNS name. */
 export const INSECURE_HOSTNAMES_VARIABLE = 'ALLOW_INSECURE_HTTP_HOSTNAMES'
 
@@ -257,6 +302,8 @@ export function assertDeploymentOrigins(
   env: NodeJS.ProcessEnv = process.env,
 ): Array<string> {
   assertConsistentOrigins(env)
+  assertNoUserinfo(env)
+  assertTrustedProxyConfig(env)
   if (!isProduction(env)) return []
   const accepted = acceptedInsecureEntries(env)
   if (configuredOrigins(env).size > 0) return accepted

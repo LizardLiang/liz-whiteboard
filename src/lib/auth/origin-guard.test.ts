@@ -91,7 +91,9 @@ describe('refuseForeignOrigin', () => {
       host: 'app.example',
       'x-forwarded-host': 'evil.test',
     })
-    expect(status(request, prod({ TRUST_PROXY: '1' }))).toBe(403)
+    expect(status(request, prod({ TRUSTED_PROXY_IPS: '203.0.113.5' }))).toBe(
+      403,
+    )
     expect(status(request, prod())).toBe(403)
   })
 

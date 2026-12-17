@@ -32,7 +32,7 @@ import {
   isProduction,
   originScheme,
 } from '@/lib/net/origins'
-import { trustedForwardedEntry } from '@/lib/net/proxy'
+import { requestPeer, trustedForwardedProto } from '@/lib/net/proxy'
 
 /** Cookie name over plain HTTP. */
 const PLAIN_COOKIE = 'session_token'
@@ -148,7 +148,7 @@ export type HeaderReader = (name: string) => string | null | undefined
 
 /**
  * True when any entry of an `x-forwarded-proto` value says https, for a request
- * with no trusted proxy hop. Only outside production, for a host the deployment
+ * that did not come from a trusted proxy. Only outside production, for a host the deployment
  * does not list: a tunnel in front of a dev server writes it, and a visitor who
  * has no `__Host-` cookie yet must not read a plain cookie a sibling subdomain
  * planted. A client that sends it by hand only narrows its own cookie to
@@ -175,8 +175,8 @@ function claimsHttps(value: string | null | undefined): boolean {
  *   3. Outside production, any other host (dev server): https when the request
  *      proves it, else http. Proof is an https `Origin` (a browser sends it
  *      and page script cannot forge it), the `x-forwarded-proto` entry the
- *      outermost trusted proxy wrote (only when TRUST_PROXY names a trusted
- *      hop), any `x-forwarded-proto` entry that says https (an https tunnel
+ *      trusted proxy wrote (only when the TCP peer is listed in
+ *      TRUSTED_PROXY_IPS), any `x-forwarded-proto` entry that says https (an https tunnel
  *      in front of the dev server; listing the tunnel's origin in CLIENT_URL
  *      is the stronger rule), or a `__Host-session_token` cookie (a browser
  *      stores it only from a secure origin, and a network attacker or sibling
@@ -187,14 +187,16 @@ function claimsHttps(value: string | null | undefined): boolean {
 export function requestSchemeOf(
   header: HeaderReader,
   env: NodeJS.ProcessEnv = process.env,
+  peer: string | null = null,
 ): Scheme | null {
   const configured = configuredHostScheme(header('host'), env)
   if (configured) return configured
   if (isProduction(env)) return null
   if (originScheme(header('origin')) === 'https') return 'https'
-  const proto = trustedForwardedEntry(
+  const proto = trustedForwardedProto(
     header('x-forwarded-proto'),
-    env.TRUST_PROXY,
+    peer,
+    env.TRUSTED_PROXY_IPS,
   )?.toLowerCase()
   if (proto === 'https') return 'https'
   if (proto === undefined && claimsHttps(header('x-forwarded-proto'))) {
@@ -208,7 +210,11 @@ export function requestScheme(
   request: Request,
   env: NodeJS.ProcessEnv = process.env,
 ): Scheme | null {
-  return requestSchemeOf((name) => request.headers.get(name), env)
+  return requestSchemeOf(
+    (name) => request.headers.get(name),
+    env,
+    requestPeer(request),
+  )
 }
 
 /** The only cookie names the app sends. */
