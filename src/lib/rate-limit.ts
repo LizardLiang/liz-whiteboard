@@ -156,6 +156,9 @@ export function createFixedWindowRateLimiter(opts: {
         return true
       }
       entry.count += 1
+      // A key that is active stays young, so a flood of new keys drops idle ones first.
+      map.delete(ip)
+      map.set(ip, entry)
       return entry.count <= opts.max
     },
     reset(): void {

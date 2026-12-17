@@ -85,7 +85,6 @@ describe('the global registration cap', () => {
     }
     const over = await register('203.0.113.77')
     expect(over.status).toBe(429)
-    expect(over.headers.get('retry-after')).toBe('3600')
     log.mockRestore()
   })
 })

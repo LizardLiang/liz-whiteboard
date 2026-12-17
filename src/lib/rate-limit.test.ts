@@ -146,6 +146,19 @@ describe('createFixedWindowRateLimiter: memory is bounded', () => {
     expect(limiter.check('k0')).toBe(true)
   })
 
+  it('keeps a key that is still being hit when idle keys are dropped', () => {
+    const limiter = createFixedWindowRateLimiter({
+      max: 1,
+      windowMs: 60_000,
+      maxKeys: 10,
+    })
+    limiter.check('busy')
+    for (let i = 0; i < 9; i++) limiter.check('idle' + i)
+    expect(limiter.check('busy')).toBe(false)
+    for (let i = 0; i < 5; i++) limiter.check('new' + i)
+    expect(limiter.check('busy')).toBe(false)
+  })
+
   it('has a default cap', () => {
     const limiter = createFixedWindowRateLimiter({ max: 1, windowMs: 60_000 })
     for (let i = 0; i < 25_000; i++) limiter.check('k' + i)

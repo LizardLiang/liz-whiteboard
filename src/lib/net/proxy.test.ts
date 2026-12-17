@@ -262,6 +262,15 @@ describe('assertTrustedProxyConfig', () => {
     ).toThrow(/shorter than \/8/)
   })
 
+  it('refuses a STACK_GATEWAY that is not an address', () => {
+    expect(() =>
+      assertTrustedProxyConfig({
+        STACK_GATEWAY: '10.89.0.1/24',
+        TRUSTED_PROXY_IPS: '10.89.0.0/24',
+      }),
+    ).toThrow(/STACK_GATEWAY is not/)
+  })
+
   it('refuses an entry with a zone', () => {
     expect(() =>
       assertTrustedProxyConfig({ TRUSTED_PROXY_IPS: 'fe80::1%eth0' }),

@@ -227,7 +227,13 @@ export function assertTrustedProxyConfig(
         `${invalid.map((entry) => JSON.stringify(entry)).join(', ')}.`,
     )
   }
-  const gateway = parseAddress(env.STACK_GATEWAY ?? '')
+  const gatewayText = (env.STACK_GATEWAY ?? '').trim()
+  const gateway = gatewayText ? parseAddress(gatewayText) : null
+  if (gatewayText && gateway === null) {
+    throw new Error(
+      `STACK_GATEWAY is not an IPv4/IPv6 address (write the gateway alone, such as 10.89.0.1, without a prefix length), so TRUSTED_PROXY_IPS cannot be checked against it.`,
+    )
+  }
   const holder =
     gateway === null ? undefined : proxies.find((p) => isTrusted(gateway, [p]))
   if (holder) {

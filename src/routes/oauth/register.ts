@@ -294,14 +294,13 @@ export const Route = createFileRoute('/oauth/register')({
             JSON.stringify({
               error: 'too_many_requests',
               error_description:
-                'Too many clients were registered in the last hour. Try again later.',
+                'Too many clients were registered recently. Try again later.',
             }),
             {
               status: 429,
               headers: {
                 'Content-Type': 'application/json',
                 'Cache-Control': 'no-store',
-                'Retry-After': '3600',
               },
             },
           )
