@@ -161,31 +161,31 @@ export function assertConsistentOrigins(
   )
 }
 
-/** The variables that name an address users (or the MCP server) open. */
-const ADDRESS_VARIABLES = [
-  'APP_BASE_URL',
-  'CLIENT_URL',
-  'PUBLIC_ORIGIN',
-  'OAUTH_ISSUER',
-] as const
-
-/** The address variables the app publishes (discovery, resource metadata) or reads. */
-const USERINFO_VARIABLES = [
-  ...ADDRESS_VARIABLES,
-  'MCP_RESOURCE_URI',
-  'COLLAB_RESOURCE_URI',
-] as const
-
-/** One address per variable: a comma in these is part of the value, not a separator. */
-const SINGLE_ADDRESS_VARIABLES: ReadonlyArray<string> = [
-  'OAUTH_ISSUER',
-  'MCP_RESOURCE_URI',
-  'COLLAB_RESOURCE_URI',
+/**
+ * Every variable that holds an address the app publishes (discovery, resource
+ * metadata) or reads. `single`: one address per variable, so a comma is part of
+ * the value, not a separator. `origin`: the variable names an address users open,
+ * so it counts for the plain-http-on-a-DNS-name check.
+ */
+const ADDRESS_VARIABLES: ReadonlyArray<{
+  name: string
+  single: boolean
+  origin: boolean
+}> = [
+  { name: 'APP_BASE_URL', single: false, origin: true },
+  { name: 'CLIENT_URL', single: false, origin: true },
+  { name: 'PUBLIC_ORIGIN', single: false, origin: true },
+  { name: 'OAUTH_ISSUER', single: true, origin: true },
+  { name: 'MCP_RESOURCE_URI', single: true, origin: false },
+  { name: 'COLLAB_RESOURCE_URI', single: true, origin: false },
 ]
 
 /** The addresses one variable holds: the whole value, or a comma list. */
-function addressesOf(name: string, value: string): Array<string> {
-  if (SINGLE_ADDRESS_VARIABLES.includes(name)) {
+function addressesOf(
+  variable: (typeof ADDRESS_VARIABLES)[number],
+  value: string,
+): Array<string> {
+  if (variable.single) {
     return value.trim() ? [value.trim()] : []
   }
   return value
@@ -195,21 +195,24 @@ function addressesOf(name: string, value: string): Array<string> {
 }
 
 /**
- * True when an address is not a plain http(s) URL: it does not parse, uses
- * another scheme, carries a username or password, or has a query or fragment
- * (an address has neither, and a `?` or `#` in the secret of `user:secret@host`
- * moves the secret there). Allow-list: only an address that parses and shows
- * none of these passes.
+ * True when an address is not a plain http(s) URL. Allow-list, and it never
+ * looks for the secret: a secret can be spelled in more ways than any parser
+ * reads (`u:80/x@host`, `Zm9v/cXV4@host`, `u:80\x@host`, a fullwidth `@`), so
+ * the delimiter itself is refused. The value must start with `http://` or
+ * `https://`, hold no `@` or `\` anywhere (in its NFKC form too; a real `@` in
+ * a path is written `%40`), parse, and have no query or fragment.
  */
-function isUnsafeAddress(text: string): boolean {
+export function isUnsafeAddress(text: string): boolean {
+  if (!/^https?:\/\//i.test(text)) return true
+  const folded = text.normalize('NFKC')
+  if (/[@\\]/.test(text) || /[@\\]/.test(folded)) return true
+  if (/[?#]/.test(folded)) return true
   try {
     const url = new URL(text)
     return (
       (url.protocol !== 'http:' && url.protocol !== 'https:') ||
       url.username !== '' ||
-      url.password !== '' ||
-      text.includes('?') ||
-      text.includes('#')
+      url.password !== ''
     )
   } catch {
     return true
@@ -223,9 +226,9 @@ function isUnsafeAddress(text: string): boolean {
 export function unsafeAddressVariables(
   env: NodeJS.ProcessEnv = process.env,
 ): Array<string> {
-  return USERINFO_VARIABLES.filter((name) =>
-    addressesOf(name, env[name] ?? '').some(isUnsafeAddress),
-  )
+  return ADDRESS_VARIABLES.filter((variable) =>
+    addressesOf(variable, env[variable.name] ?? '').some(isUnsafeAddress),
+  ).map((variable) => variable.name)
 }
 
 /** Throws, naming the variables but never their values, when an address is not a plain URL. */
@@ -234,14 +237,15 @@ function assertPlainAddresses(env: NodeJS.ProcessEnv): void {
   if (names.length === 0) return
   throw new Error(
     `${names.join(', ')} ${names.length === 1 ? 'has' : 'have'} an address that is not a plain URL ` +
-      'such as https://board.example.com: it does not parse, is not http or https, has a username or password ' +
-      '(https://user:secret@host), or has a ? or # in it. The app publishes these addresses ' +
-      '(OAuth discovery, resource metadata) and logs them, so a secret in one would be served to anyone. ' +
+      'such as https://board.example.com: it does not start with http:// or https://, does not parse, ' +
+      'has a ? or # in it, or has an @ or a backslash anywhere (a username or password: ' +
+      'https://user:secret@host; write an @ that belongs in a path as %40). ' +
+      'The app publishes these addresses (OAuth discovery, resource metadata) and logs them, ' +
+      'so a secret in one would be served to anyone. ' +
       'Write each address with its scheme and without credentials; remove them from the value ' +
       '(the value is not printed here).',
   )
 }
-
 /** The opt-in that lets a production server run on plain http at a DNS name. */
 export const INSECURE_HOSTNAMES_VARIABLE = 'ALLOW_INSECURE_HTTP_HOSTNAMES'
 
@@ -270,10 +274,9 @@ export function insecureHostnameEntries(
   env: NodeJS.ProcessEnv = process.env,
 ): Array<string> {
   const found: Array<string> = []
-  for (const name of ADDRESS_VARIABLES) {
-    for (const entry of (env[name] ?? '').split(',')) {
-      const value = entry.trim()
-      if (!value) continue
+  for (const variable of ADDRESS_VARIABLES.filter((v) => v.origin)) {
+    const name = variable.name
+    for (const value of addressesOf(variable, env[name] ?? '')) {
       let url: URL
       try {
         url = new URL(value)
@@ -332,8 +335,8 @@ function acceptedInsecureEntries(env: NodeJS.ProcessEnv): Array<string> {
 export function assertDeploymentOrigins(
   env: NodeJS.ProcessEnv = process.env,
 ): Array<string> {
-  assertConsistentOrigins(env)
   assertPlainAddresses(env)
+  assertConsistentOrigins(env)
   assertTrustedProxyConfig(env)
   if (!isProduction(env)) return []
   const accepted = acceptedInsecureEntries(env)

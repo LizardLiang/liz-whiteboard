@@ -4,7 +4,7 @@
 // redirect matching (the tactical plan's "must-fix").
 
 import { describe, expect, it } from 'vitest'
-import { redirectUriAllowed } from './config'
+import { publishedAddress, redirectUriAllowed } from './config'
 
 describe('redirectUriAllowed: loopback any-port matching (AC3)', () => {
   it('matches a loopback redirect_uri with a different ephemeral port than registered', () => {
@@ -121,10 +121,31 @@ describe('redirectUriAllowed: scheme allowlist (W1 fix)', () => {
 
   it('rejects an arbitrary custom-scheme redirect_uri even if registered verbatim', () => {
     expect(
-      redirectUriAllowed(
-        ['com.evil.app:/callback'],
-        'com.evil.app:/callback',
-      ),
+      redirectUriAllowed(['com.evil.app:/callback'], 'com.evil.app:/callback'),
     ).toBe(false)
+  })
+})
+
+describe('publishedAddress: only the parsed address is published (R20-8)', () => {
+  const at = (value: string | undefined) =>
+    publishedAddress('OAUTH_ISSUER', 'http://localhost:3000', {
+      OAUTH_ISSUER: value,
+    } as NodeJS.ProcessEnv)
+
+  it('treats an empty or blank value as unset', () => {
+    expect(at('')).toBe('http://localhost:3000')
+    expect(at('   ')).toBe('http://localhost:3000')
+    expect(at(undefined)).toBe('http://localhost:3000')
+  })
+
+  it('trims, and drops a trailing slash', () => {
+    expect(at(' https://a.example/ ')).toBe('https://a.example')
+    expect(at('HTTPS://A.example:443/p')).toBe('https://a.example/p')
+  })
+
+  it('never returns the raw string of a value that is not http(s)', () => {
+    expect(at('https://Zm9vYmFy/cXV4@a.example')).not.toContain('cXV4')
+    expect(at('ftp://secret.example')).toBe('http://localhost:3000')
+    expect(at('not a url')).toBe('http://localhost:3000')
   })
 })

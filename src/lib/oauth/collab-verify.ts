@@ -9,6 +9,7 @@
 // aud contains collabResourceUri, exp not in the past.
 
 import { jwtVerify } from 'jose'
+import { publishedAddress } from './config'
 import { getSigningKeyPair } from './keys'
 
 export interface CollabTokenPayload {
@@ -26,9 +27,11 @@ export interface CollabTokenPayload {
 export async function validateCollabToken(
   token: string,
 ): Promise<CollabTokenPayload> {
-  const issuer = process.env.OAUTH_ISSUER ?? 'http://localhost:3000'
-  const collabResourceUri =
-    process.env.COLLAB_RESOURCE_URI ?? 'http://localhost:3010'
+  const issuer = publishedAddress('OAUTH_ISSUER', 'http://localhost:3000')
+  const collabResourceUri = publishedAddress(
+    'COLLAB_RESOURCE_URI',
+    'http://localhost:3010',
+  )
 
   const { publicKey } = await getSigningKeyPair()
 

@@ -4,6 +4,7 @@ import {
   assertTrustedProxyConfig,
   clientKey,
   isTrustedPeer,
+  networkKey,
   parseAddress,
   parseTrustedProxies,
   requestPeer,
@@ -232,6 +233,7 @@ describe('requestPeer', () => {
 
 describe('assertTrustedProxyConfig', () => {
   const prod = { NODE_ENV: 'production' }
+  const allow = { TRUSTED_PROXY_ALLOW_RANGES: '1' }
 
   it('passes with no proxy settings and with a valid list', () => {
     expect(() => assertTrustedProxyConfig(prod)).not.toThrow()
@@ -265,6 +267,7 @@ describe('assertTrustedProxyConfig', () => {
   it('refuses a STACK_GATEWAY that is not an address', () => {
     expect(() =>
       assertTrustedProxyConfig({
+        ...allow,
         STACK_GATEWAY: '10.89.0.1/24',
         TRUSTED_PROXY_IPS: '10.89.0.0/24',
       }),
@@ -281,13 +284,13 @@ describe('assertTrustedProxyConfig', () => {
     'accepts the widest range %j',
     (value) => {
       expect(() =>
-        assertTrustedProxyConfig({ TRUSTED_PROXY_IPS: value }),
+        assertTrustedProxyConfig({ ...allow, TRUSTED_PROXY_IPS: value }),
       ).not.toThrow()
     },
   )
 
   it('refuses an entry that contains the network gateway, exact or in a range', () => {
-    const env = { STACK_GATEWAY: '10.89.0.1' }
+    const env = { ...allow, STACK_GATEWAY: '10.89.0.1' }
     expect(() =>
       assertTrustedProxyConfig({ ...env, TRUSTED_PROXY_IPS: '10.89.0.0/24' }),
     ).toThrow(/10\.89\.0\.0\/24.*contains the network gateway/)
@@ -301,9 +304,63 @@ describe('assertTrustedProxyConfig', () => {
       }),
     ).not.toThrow()
     expect(() =>
-      assertTrustedProxyConfig({ TRUSTED_PROXY_IPS: '10.89.0.0/24' }),
+      assertTrustedProxyConfig({ ...allow, TRUSTED_PROXY_IPS: '10.89.0.0/24' }),
     ).not.toThrow()
   })
+  it('refuses a range unless TRUSTED_PROXY_ALLOW_RANGES is set, with or without STACK_GATEWAY (R20-S3)', () => {
+    for (const range of ['172.17.0.0/16', '10.89.0.248/29', 'fd00::/64']) {
+      for (const env of [{}, { STACK_GATEWAY: '10.89.0.1' }, prod]) {
+        expect(() =>
+          assertTrustedProxyConfig({ ...env, TRUSTED_PROXY_IPS: range }),
+        ).toThrow(/wider than one address.*TRUSTED_PROXY_ALLOW_RANGES=1/s)
+      }
+    }
+    expect(() =>
+      assertTrustedProxyConfig({
+        TRUSTED_PROXY_IPS: '10.89.0.254, 10.89.0.248/29',
+      }),
+    ).toThrow(/"10\.89\.0\.248\/29"/)
+    for (const flag of ['0', 'false', '', 'yes']) {
+      expect(() =>
+        assertTrustedProxyConfig({
+          TRUSTED_PROXY_ALLOW_RANGES: flag,
+          TRUSTED_PROXY_IPS: '172.17.0.0/16',
+        }),
+      ).toThrow(/TRUSTED_PROXY_ALLOW_RANGES/)
+    }
+  })
+
+  it.each([
+    '10.89.0.254',
+    '10.1.1.1/32',
+    'fd00::2',
+    'fd00::2/128',
+    '::ffff:10.1.1.1/128',
+  ])('takes the exact address %j without the opt-in', (value) => {
+    expect(() =>
+      assertTrustedProxyConfig({ TRUSTED_PROXY_IPS: value }),
+    ).not.toThrow()
+  })
+
+  it('with the opt-in, still refuses a range that holds the gateway and a range under the floor', () => {
+    expect(() =>
+      assertTrustedProxyConfig({
+        ...allow,
+        STACK_GATEWAY: '172.17.0.1',
+        TRUSTED_PROXY_IPS: '172.17.0.0/16',
+      }),
+    ).toThrow(/contains the network gateway/)
+    expect(() =>
+      assertTrustedProxyConfig({ ...allow, TRUSTED_PROXY_IPS: '10.0.0.0/7' }),
+    ).toThrow(/shorter than \/8/)
+  })
+
+  it('names the zone as the cause when an entry has one (R20-9)', () => {
+    expect(() =>
+      assertTrustedProxyConfig({ TRUSTED_PROXY_IPS: 'fe80::1%eth0' }),
+    ).toThrow(/has a zone/)
+  })
+
   it.each(['1', 'true', 'TRUE', '2', ' 3 '])(
     'refuses TRUST_PROXY=%j in production and says what replaced it',
     (value) => {
@@ -346,5 +403,20 @@ describe('trustedProxyWarnings', () => {
       expect.stringContaining('"fd00::/64"'),
     ])
     expect(trustedProxyWarnings({})).toEqual([])
+  })
+})
+
+describe('networkKey', () => {
+  it('keys IPv4 and IPv4-mapped clients by /24, IPv6 clients by /48', () => {
+    expect(networkKey('198.51.100.7')).toBe('198.51.100.0/24')
+    expect(networkKey('198.51.100.250')).toBe('198.51.100.0/24')
+    expect(networkKey('::ffff:198.51.100.7')).toBe('198.51.100.0/24')
+    expect(networkKey('2001:db8:abcd:1::/64')).toBe('2001:db8:abcd::/48')
+    expect(networkKey('2001:db8:abcd:ffff::/64')).toBe('2001:db8:abcd::/48')
+    expect(networkKey('2001:db8:abce:1::/64')).toBe('2001:db8:abce::/48')
+  })
+
+  it('keeps a key that is not an address', () => {
+    expect(networkKey('unknown')).toBe('unknown')
   })
 })

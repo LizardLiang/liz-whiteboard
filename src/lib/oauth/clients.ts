@@ -40,6 +40,23 @@ const ORPHAN_TTL_MS = 24 * 60 * 60 * 1000 // 24 hours
  */
 const AUTHORIZED_STALE_TTL_MS = 90 * 24 * 60 * 60 * 1000 // 90 days
 
+/**
+ * Most never-used DCR rows kept. A registration beyond it evicts the oldest
+ * unused row, so a flood pushes out only other unused registrations and a new
+ * client is never refused.
+ */
+export const MAX_UNUSED_CLIENTS = 1000
+
+/**
+ * Rows no one has used: never authorized, no consent grant and no refresh token.
+ * Only these are ever evicted; a client that completed authorization, or holds a
+ * consent or a token, stays until the staleness sweep.
+ */
+const UNUSED_CLIENT_SQL = `FROM "OauthClient" c
+  WHERE c.lastAuthorizedAt IS NULL
+    AND NOT EXISTS (SELECT 1 FROM "OauthGrant" g WHERE g.clientId = c.clientId)
+    AND NOT EXISTS (SELECT 1 FROM "OauthRefreshToken" r WHERE r.clientId = c.clientId)`
+
 export interface RegisterClientInput {
   redirectUris: Array<string>
   clientName?: string
@@ -96,13 +113,11 @@ function mapRow(row: OauthClientRow): RegisteredClient {
  */
 export function registerClient(input: RegisterClientInput): RegisteredClient {
   sweepOrphanClients()
+  evictOldestUnusedClients(MAX_UNUSED_CLIENTS - 1)
 
   const clientId = randomBytes(16).toString('hex')
   const createdAt = nowMs()
-  const grantTypes = input.grantTypes ?? [
-    'authorization_code',
-    'refresh_token',
-  ]
+  const grantTypes = input.grantTypes ?? ['authorization_code', 'refresh_token']
   const responseTypes = input.responseTypes ?? ['code']
 
   db.prepare(
@@ -135,6 +150,25 @@ export function registerClient(input: RegisterClientInput): RegisteredClient {
     tokenEndpointAuthMethod: 'none',
     softwareId: input.softwareId,
   }
+}
+
+/**
+ * Delete the oldest unused rows (see UNUSED_CLIENT_SQL) until at most <keep>
+ * remain. Rows that completed authorization or hold a grant or token are never
+ * deleted here.
+ */
+function evictOldestUnusedClients(keep: number): void {
+  transaction(() => {
+    const { n } = db
+      .prepare(`SELECT COUNT(*) AS n ${UNUSED_CLIENT_SQL}`)
+      .get() as { n: number }
+    if (n <= keep) return
+    db.prepare(
+      `DELETE FROM "OauthClient" WHERE clientId IN (
+         SELECT c.clientId ${UNUSED_CLIENT_SQL}
+         ORDER BY c.createdAt ASC, c.rowid ASC LIMIT ?)`,
+    ).run(n - keep)
+  })
 }
 
 /** Look up a DCR-registered client by clientId. Returns null if not found. */

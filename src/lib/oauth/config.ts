@@ -12,6 +12,8 @@
 //   - Auth codes: in-memory Map with TTL cleanup (acceptable for single-instance
 //     dev; replace with DB table before multi-instance production).
 
+import { isUnsafeAddress } from '@/lib/net/origins'
+
 export interface OAuthClient {
   clientId: string
   /** Exact allowed redirect URIs */
@@ -97,12 +99,35 @@ function loadClients(): Array<OAuthClient> {
   }
 }
 
+/**
+ * The address an environment variable names, rebuilt from the parsed URL (origin
+ * and path), never the raw string: what the app publishes (discovery, resource
+ * metadata) and signs into tokens is only what parsed as a plain http(s) address.
+ * A blank value is unset. A value that is not a plain address (see
+ * isUnsafeAddress) falls back to the default; the boot check refuses it first,
+ * so a running server never gets here with one.
+ */
+export function publishedAddress(
+  name: string,
+  fallback: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const raw = (env[name] ?? '').trim()
+  if (!raw || isUnsafeAddress(raw)) return fallback
+  const url = new URL(raw)
+  return url.origin + (url.pathname === '/' ? '' : url.pathname)
+}
+
 export function getOAuthConfig(): OAuthConfig {
-  const issuer = process.env.OAUTH_ISSUER ?? 'http://localhost:3000'
-  const mcpResourceUri =
-    process.env.MCP_RESOURCE_URI ?? 'http://localhost:8080/mcp'
-  const collabResourceUri =
-    process.env.COLLAB_RESOURCE_URI ?? 'http://localhost:3010'
+  const issuer = publishedAddress('OAUTH_ISSUER', 'http://localhost:3000')
+  const mcpResourceUri = publishedAddress(
+    'MCP_RESOURCE_URI',
+    'http://localhost:8080/mcp',
+  )
+  const collabResourceUri = publishedAddress(
+    'COLLAB_RESOURCE_URI',
+    'http://localhost:3010',
+  )
 
   return {
     issuer,
@@ -162,7 +187,8 @@ export function redirectUriAllowed(
   }
 
   const isPresentedLoopbackHttp =
-    presentedUrl.protocol === 'http:' && LOOPBACK_HOSTS.has(presentedUrl.hostname)
+    presentedUrl.protocol === 'http:' &&
+    LOOPBACK_HOSTS.has(presentedUrl.hostname)
 
   if (isPresentedLoopbackHttp) {
     return registered.some((reg) => {

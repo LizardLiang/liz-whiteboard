@@ -36,6 +36,7 @@
 
 import { createFileRoute } from '@tanstack/react-router'
 import { z } from 'zod'
+import { networkKey } from '@/lib/net/proxy'
 import { createFixedWindowRateLimiter, extractClientIp } from '@/lib/rate-limit'
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -101,27 +102,36 @@ export function checkIpRateLimit(ip: string): boolean {
   return _rateLimiter.check(ip)
 }
 
-// Client rows are written for any caller, and a /48 holder owns 65,536 /64 keys,
-// so the per-IP limit alone does not bound them: this caps all registrations
-// together, counting only requests that reach the database.
-export const MAX_REGISTRATIONS_PER_HOUR = 300
-const _registrationCap = createFixedWindowRateLimiter({
-  max: MAX_REGISTRATIONS_PER_HOUR,
+// Client rows are written for any caller, and a holder of an IPv6 /48 owns
+// 65,536 /64 keys, so the per-IP limit alone does not bound them: registrations
+// are also limited per network (IPv4 /24, IPv6 /48), counting only requests that
+// reach the database. There is no limit shared by everyone: a shared one would
+// let a single network lock every new client out. The stored rows are bounded
+// instead, by evicting the oldest unused client (see registerClient).
+export const MAX_REGISTRATIONS_PER_NETWORK_PER_HOUR = 20
+const _networkLimiter = createFixedWindowRateLimiter({
+  max: MAX_REGISTRATIONS_PER_NETWORK_PER_HOUR,
   windowMs: 3_600_000,
 })
 
 /**
- * Returns true if one more registration fits in this hour's cap. Exported for
- * unit testing; do not call from outside this module in production.
+ * Returns true if one more registration from <network> (see networkKey) fits in
+ * this hour's limit. Exported for unit testing; do not call from outside this
+ * module in production.
  */
-export function checkRegistrationCap(): boolean {
-  return _registrationCap.check('all')
+export function checkNetworkRegistrationLimit(network: string): boolean {
+  return _networkLimiter.check(network)
+}
+
+/** Whole seconds until <network> may register again. */
+export function networkRetryAfterSeconds(network: string): number {
+  return _networkLimiter.retryAfterSeconds(network)
 }
 
 /** Clears the in-process rate-limit maps. For tests only. */
 export function _resetIpRateLimitForTests(): void {
   _rateLimiter.reset()
-  _registrationCap.reset()
+  _networkLimiter.reset()
 }
 
 /**
@@ -137,6 +147,7 @@ function registerError(
   error: string,
   description?: string,
   status = 400,
+  headers: Record<string, string> = {},
 ): Response {
   return new Response(
     JSON.stringify({
@@ -148,6 +159,7 @@ function registerError(
       headers: {
         'Content-Type': 'application/json',
         'Cache-Control': 'no-store',
+        ...headers,
       },
     },
   )
@@ -180,38 +192,21 @@ export const Route = createFileRoute('/oauth/register')({
         // OAUTH_ALLOW_DCR=false to disable. Checked before rate limiting /
         // body parsing so a disabled endpoint does the minimum possible work.
         if (!isDcrEnabled()) {
-          return new Response(
-            JSON.stringify({
-              error: 'not_found',
-              error_description: 'Dynamic client registration is disabled.',
-            }),
-            {
-              status: 404,
-              headers: {
-                'Content-Type': 'application/json',
-                'Cache-Control': 'no-store',
-              },
-            },
+          return registerError(
+            'not_found',
+            'Dynamic client registration is disabled.',
+            404,
           )
         }
 
         // ── Rate limiting (per-IP, fixed window) ──────────────────────────
         const clientIp = extractClientIp(request)
         if (!checkIpRateLimit(clientIp)) {
-          return new Response(
-            JSON.stringify({
-              error: 'too_many_requests',
-              error_description:
-                'Rate limit exceeded. Try again in 60 seconds.',
-            }),
-            {
-              status: 429,
-              headers: {
-                'Content-Type': 'application/json',
-                'Cache-Control': 'no-store',
-                'Retry-After': '60',
-              },
-            },
+          return registerError(
+            'too_many_requests',
+            'Rate limit exceeded. Try again in 60 seconds.',
+            429,
+            { 'Retry-After': '60' },
           )
         }
 
@@ -289,20 +284,13 @@ export const Route = createFileRoute('/oauth/register')({
             ? body.response_types
             : SUPPORTED_RESPONSE_TYPES
 
-        if (!checkRegistrationCap()) {
-          return new Response(
-            JSON.stringify({
-              error: 'too_many_requests',
-              error_description:
-                'Too many clients were registered recently. Try again later.',
-            }),
-            {
-              status: 429,
-              headers: {
-                'Content-Type': 'application/json',
-                'Cache-Control': 'no-store',
-              },
-            },
+        const network = networkKey(clientIp)
+        if (!checkNetworkRegistrationLimit(network)) {
+          return registerError(
+            'too_many_requests',
+            'Too many clients were registered from your network recently. Try again later.',
+            429,
+            { 'Retry-After': String(networkRetryAfterSeconds(network)) },
           )
         }
 

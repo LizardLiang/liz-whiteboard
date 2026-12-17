@@ -106,6 +106,8 @@ interface RateLimitEntry {
 export interface RateLimiter {
   /** Returns true if `ip` is within the configured limit, false if it exceeds it. */
   check: (ip: string) => boolean
+  /** Whole seconds until `ip`'s window ends (at least 1); 1 when it has none. */
+  retryAfterSeconds: (ip: string) => number
   /** Clears all tracked windows. For tests only. */
   reset: () => void
   /** Number of keys held. */
@@ -160,6 +162,12 @@ export function createFixedWindowRateLimiter(opts: {
       map.delete(ip)
       map.set(ip, entry)
       return entry.count <= opts.max
+    },
+    retryAfterSeconds(ip: string): number {
+      const entry = map.get(ip)
+      if (!entry) return 1
+      const left = entry.windowStart + opts.windowMs - Date.now()
+      return Math.max(1, Math.ceil(left / 1000))
     },
     reset(): void {
       map.clear()

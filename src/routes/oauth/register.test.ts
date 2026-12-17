@@ -6,18 +6,20 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  MAX_REGISTRATIONS_PER_HOUR,
+  MAX_REGISTRATIONS_PER_NETWORK_PER_HOUR,
   Route,
   _resetIpRateLimitForTests,
   checkIpRateLimit,
-  checkRegistrationCap,
   isDcrEnabled,
 } from './register'
 import {
+  MAX_UNUSED_CLIENTS,
   _resetClientStoreForTests,
   getClient,
+  markAuthorized,
   registerClient,
 } from '@/lib/oauth/clients'
+import { db } from '@/db'
 import { redirectUriAllowed } from '@/lib/oauth/config'
 
 beforeEach(() => {
@@ -52,43 +54,165 @@ describe('checkIpRateLimit (per-IP fixed window)', () => {
   })
 })
 
-describe('the global registration cap', () => {
-  it('allows MAX_REGISTRATIONS_PER_HOUR registrations, then none until reset', () => {
-    for (let i = 0; i < MAX_REGISTRATIONS_PER_HOUR; i++) {
-      expect(checkRegistrationCap()).toBe(true)
+describe('registration is limited per network and bounded by eviction (R20-S2)', () => {
+  const PROXY = '10.89.0.254'
+  const post = (
+    Route.options.server as unknown as {
+      handlers: {
+        POST: (ctx: { request: Request }) => Promise<Response>
+      }
     }
-    expect(checkRegistrationCap()).toBe(false)
-    _resetIpRateLimitForTests()
-    expect(checkRegistrationCap()).toBe(true)
+  ).handlers.POST
+  /** A registration that reached the app through the trusted proxy for <client>. */
+  const register = (client: string) => {
+    const request = new Request('http://localhost/oauth/register', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-forwarded-for': client,
+      },
+      body: JSON.stringify({ redirect_uris: ['http://127.0.0.1:9/cb'] }),
+    })
+    Object.defineProperty(request, 'ip', { value: PROXY })
+    return post({ request })
+  }
+  const unusedRows = () =>
+    (
+      db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM "OauthClient" WHERE lastAuthorizedAt IS NULL`,
+        )
+        .get() as { n: number }
+    ).n
+
+  beforeEach(() => {
+    vi.stubEnv('TRUSTED_PROXY_IPS', PROXY)
+    vi.spyOn(console, 'log').mockImplementation(() => {})
   })
 
-  it('answers 429 to a registration from a fresh address once the hour is full', async () => {
-    const post = (
-      Route.options.server as unknown as {
-        handlers: {
-          POST: (ctx: { request: Request }) => Promise<Response>
-        }
-      }
-    ).handlers.POST
-    const register = (ip: string) => {
-      const request = new Request('http://localhost/oauth/register', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ redirect_uris: ['http://127.0.0.1:9/cb'] }),
-      })
-      Object.defineProperty(request, 'ip', { value: ip })
-      return post({ request })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('one IPv6 /48 cannot register more than its bucket, however many /64s it uses', async () => {
+    for (let i = 0; i < MAX_REGISTRATIONS_PER_NETWORK_PER_HOUR; i++) {
+      const res = await register(`2001:db8:abcd:${(i + 1).toString(16)}::1`)
+      expect(res.status).toBe(201)
     }
-    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
-    for (let i = 0; i < MAX_REGISTRATIONS_PER_HOUR; i++) {
-      expect((await register('198.51.100.' + (i % 250))).status).not.toBe(429)
-    }
-    const over = await register('203.0.113.77')
+    const over = await register('2001:db8:abcd:ffff::1')
     expect(over.status).toBe(429)
-    log.mockRestore()
+    expect(Number(over.headers.get('retry-after'))).toBeGreaterThan(0)
+    expect(Number(over.headers.get('retry-after'))).toBeLessThanOrEqual(3600)
+    expect(over.headers.get('content-type')).toBe('application/json')
+    expect((await register('2001:db8:abce::1')).status).toBe(201)
+  })
+
+  it('one IPv4 /24 shares a bucket, and another /24 does not', async () => {
+    for (let i = 0; i < MAX_REGISTRATIONS_PER_NETWORK_PER_HOUR; i++) {
+      expect((await register(`198.51.100.${i + 1}`)).status).toBe(201)
+    }
+    expect((await register('198.51.100.200')).status).toBe(429)
+    expect((await register('198.51.101.1')).status).toBe(201)
+  })
+
+  it('a flood from many networks never makes a fresh registration fail, and stored unused rows stay at the cap', async () => {
+    for (let i = 0; i < MAX_UNUSED_CLIENTS + 40; i++) {
+      registerClient({ redirectUris: ['http://127.0.0.1:9/cb'] })
+    }
+    expect(unusedRows()).toBe(MAX_UNUSED_CLIENTS)
+    for (let n = 0; n < 60; n++) {
+      expect((await register(`203.0.${n}.9`)).status).toBe(201)
+    }
+    expect(unusedRows()).toBeLessThanOrEqual(MAX_UNUSED_CLIENTS)
+    const fresh = await register('192.0.2.77')
+    expect(fresh.status).toBe(201)
+    const { client_id } = (await fresh.json()) as { client_id: string }
+    expect(getClient(client_id)).not.toBeNull()
+  })
+
+  it('evicts the oldest unused client first', () => {
+    const first = registerClient({ redirectUris: ['http://127.0.0.1:9/cb'] })
+    for (let i = 0; i < MAX_UNUSED_CLIENTS - 1; i++) {
+      registerClient({ redirectUris: ['http://127.0.0.1:9/cb'] })
+    }
+    expect(getClient(first.clientId)).not.toBeNull()
+    const last = registerClient({ redirectUris: ['http://127.0.0.1:9/cb'] })
+    expect(getClient(first.clientId)).toBeNull()
+    expect(getClient(last.clientId)).not.toBeNull()
+  })
+
+  it('never evicts a client that was authorized, holds a consent, or holds a token', () => {
+    const authorized = registerClient({
+      redirectUris: ['http://127.0.0.1:9/cb'],
+    })
+    markAuthorized(authorized.clientId)
+    const consented = registerClient({
+      redirectUris: ['http://127.0.0.1:9/cb'],
+    })
+    db.prepare(
+      `INSERT INTO "OauthGrant" (userId, clientId, scope) VALUES ('u1', ?, 'whiteboard')`,
+    ).run(consented.clientId)
+    const withToken = registerClient({
+      redirectUris: ['http://127.0.0.1:9/cb'],
+    })
+    db.prepare(
+      `INSERT INTO "OauthRefreshToken" (tokenHash, familyId, userId, clientId, scope, resource, expiresAt)
+       VALUES ('h1', 'f1', 'u1', ?, 'whiteboard', 'r', 9999999999999)`,
+    ).run(withToken.clientId)
+    for (let i = 0; i < MAX_UNUSED_CLIENTS * 2; i++) {
+      registerClient({ redirectUris: ['http://127.0.0.1:9/cb'] })
+    }
+    for (const kept of [authorized, consented, withToken]) {
+      expect(getClient(kept.clientId)).not.toBeNull()
+    }
+    db.prepare(`DELETE FROM "OauthGrant" WHERE userId = 'u1'`).run()
+    db.prepare(`DELETE FROM "OauthRefreshToken" WHERE tokenHash = 'h1'`).run()
   })
 })
 
+describe('registration errors share one response builder (R20-6)', () => {
+  const post = (
+    Route.options.server as unknown as {
+      handlers: {
+        POST: (ctx: { request: Request }) => Promise<Response>
+      }
+    }
+  ).handlers.POST
+  const request = (ip: string) => {
+    const req = new Request('http://localhost/oauth/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ redirect_uris: ['http://127.0.0.1:9/cb'] }),
+    })
+    Object.defineProperty(req, 'ip', { value: ip })
+    return req
+  }
+
+  it('answers a disabled endpoint with the standard JSON error and no-store', async () => {
+    vi.stubEnv('OAUTH_ALLOW_DCR', 'false')
+    const res = await post({ request: request('192.0.2.1') })
+    expect(res.status).toBe(404)
+    expect(res.headers.get('content-type')).toBe('application/json')
+    expect(res.headers.get('cache-control')).toBe('no-store')
+    expect(await res.json()).toEqual({
+      error: 'not_found',
+      error_description: 'Dynamic client registration is disabled.',
+    })
+  })
+
+  it('answers the per-IP limit with Retry-After 60', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    for (let i = 0; i < 10; i++) await post({ request: request('192.0.2.2') })
+    const res = await post({ request: request('192.0.2.2') })
+    expect(res.status).toBe(429)
+    expect(res.headers.get('retry-after')).toBe('60')
+    expect(res.headers.get('cache-control')).toBe('no-store')
+    expect(((await res.json()) as { error: string }).error).toBe(
+      'too_many_requests',
+    )
+    vi.restoreAllMocks()
+  })
+})
 describe('redirect_uris validation reuses redirectUriAllowed (AC4)', () => {
   it('accepts a loopback-http redirect_uri', () => {
     expect(

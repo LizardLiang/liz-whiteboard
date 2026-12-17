@@ -510,27 +510,93 @@ describe('assertDeploymentOrigins: an address that carries a username or passwor
   })
 
   it('reads OAUTH_ISSUER and the resource URIs as one value, not a list', () => {
-    const env = { OAUTH_ISSUER: 'https://a.example/p,q@r' } as NodeJS.ProcessEnv
-    expect(unsafeAddressVariables(env)).toEqual([])
+    expect(
+      unsafeAddressVariables({
+        OAUTH_ISSUER: 'https://a.example/p,q',
+      } as NodeJS.ProcessEnv),
+    ).toEqual([])
     expect(
       unsafeAddressVariables({
         OAUTH_ISSUER: 'https://a.example/p,https://u:p@h',
         CLIENT_URL: 'https://a.example/p,https://u:p@h',
       } as NodeJS.ProcessEnv),
-    ).toEqual(['CLIENT_URL'])
+    ).toEqual(['CLIENT_URL', 'OAUTH_ISSUER'])
   })
 
-  it('accepts addresses with an @ outside the authority', () => {
+  it('refuses an @ or a backslash anywhere, even after a slash (R20-S1)', () => {
+    for (const value of [
+      'https://a.example/p,q@r',
+      'https://a.example/x@y',
+      'https://a.example/x\\y',
+    ]) {
+      expect(
+        unsafeAddressVariables({ OAUTH_ISSUER: value } as NodeJS.ProcessEnv),
+      ).toEqual(['OAUTH_ISSUER'])
+    }
+  })
+
+  it('accepts a path @ written as %40, and the shipped address shapes', () => {
     expect(
       unsafeAddressVariables({
-        OAUTH_ISSUER: 'https://a.example/x@y',
-        APP_BASE_URL: 'https://a.example',
-        CLIENT_URL: 'https://a.example, http://10.0.0.2:3000',
+        OAUTH_ISSUER: 'https://a.example/x%40y',
+        APP_BASE_URL: 'HTTPS://a.example/',
+        CLIENT_URL:
+          'https://a.example, http://10.0.0.2:3000, http://[::1]:3000,',
+        PUBLIC_ORIGIN: 'http://localhost:3000',
       } as NodeJS.ProcessEnv),
     ).toEqual([])
   })
-})
 
+  it.each([
+    'https://u:80/x@host',
+    'https://Zm9vYmFy/cXV4@board.example.com',
+    'https://Zm9vYmFy/cXV4:pw@board.example.com',
+    'https://u:80\\x@host',
+    'https://Tok\\en@host',
+    'https:Zm9vYmFy/cXV4@board.example.com',
+    'https://tok/x\uFF20board.example.com',
+    'https://tok\uFF3Cx\uFF20board.example.com',
+    'http://Zm9vYmFy.ab/cXV4@x.y',
+    'Zm9vYmFy/cXV4@board.example.com',
+    'ftp://a.example',
+    '//a.example',
+  ])(
+    'refuses %s in every address variable, never prints any of it, and does so before any other check',
+    (value) => {
+      for (const name of [
+        'OAUTH_ISSUER',
+        'APP_BASE_URL',
+        'CLIENT_URL',
+        'PUBLIC_ORIGIN',
+        'MCP_RESOURCE_URI',
+        'COLLAB_RESOURCE_URI',
+      ]) {
+        for (const env of [
+          { APP_BASE_URL: 'https://a.example', [name]: value },
+          {
+            NODE_ENV: 'production',
+            APP_BASE_URL: 'https://a.example',
+            [name]: value,
+          },
+          { NODE_ENV: 'production', [name]: value },
+        ]) {
+          let message = ''
+          try {
+            assertDeploymentOrigins(env as NodeJS.ProcessEnv)
+          } catch (error) {
+            message = (error as Error).message
+          }
+          expect(message).toContain(name)
+          expect(message).toContain('not a plain URL')
+          expect(message).not.toContain(value)
+          for (const secret of ['zm9vymfy', 'cxv4', 'u:80', 'tok\\en', '/x']) {
+            expect(message.toLowerCase()).not.toContain(secret)
+          }
+        }
+      }
+    },
+  )
+})
 describe('assertDeploymentOrigins: the proxy settings', () => {
   const ok = { APP_BASE_URL: 'https://a.example' }
 
@@ -544,6 +610,14 @@ describe('assertDeploymentOrigins: the proxy settings', () => {
     expect(() =>
       assertDeploymentOrigins(prod({ ...ok, TRUSTED_PROXY_IPS: 'caddy' })),
     ).toThrow(/"caddy"/)
+  })
+
+  it('refuses a TRUSTED_PROXY_IPS range at boot unless opted in (R20-S3)', () => {
+    expect(() =>
+      assertDeploymentOrigins(
+        prod({ ...ok, TRUSTED_PROXY_IPS: '172.17.0.0/16' }),
+      ),
+    ).toThrow(/TRUSTED_PROXY_ALLOW_RANGES=1/)
   })
 
   it('boots with a valid TRUSTED_PROXY_IPS', () => {
@@ -567,6 +641,7 @@ describe('assertDeploymentOriginsOrExit', () => {
       'server',
       prod({
         APP_BASE_URL: 'https://a.example',
+        TRUSTED_PROXY_ALLOW_RANGES: '1',
         TRUSTED_PROXY_IPS: '10.89.0.254, 10.89.0.248/29',
       }),
     )

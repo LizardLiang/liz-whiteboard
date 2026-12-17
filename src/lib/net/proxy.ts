@@ -4,7 +4,8 @@
 // nothing from the app.
 //
 // TRUSTED_PROXY_IPS lists the addresses of the proxies in front of the app: exact
-// IPv4 or IPv6 addresses and CIDR ranges, separated by commas or spaces. A
+// IPv4 or IPv6 addresses (a /32 or /128 counts as exact), separated by commas or
+// spaces. A wider CIDR range is refused at boot unless TRUSTED_PROXY_ALLOW_RANGES=1. A
 // forwarding header (X-Forwarded-For, X-Forwarded-Proto) is believed only when
 // the TCP peer that sent the request is one of them. A client that reaches the
 // app directly is the peer itself, so a header it writes is ignored and every
@@ -18,6 +19,8 @@ const ALL_BITS = (1n << 128n) - 1n
 /** The shortest range a TRUSTED_PROXY_IPS entry may be, as a 128-bit prefix: /8 of IPv4, /32 of IPv6. */
 const MIN_V4_TOTAL_BITS = 104
 const MIN_V6_BITS = 32
+/** The opt-in that lets TRUSTED_PROXY_IPS hold a range wider than one address. */
+export const ALLOW_RANGES_VARIABLE = 'TRUSTED_PROXY_ALLOW_RANGES'
 
 /** One entry of TRUSTED_PROXY_IPS as a 128-bit network and mask (IPv4 is IPv4-mapped). */
 export interface TrustedProxy {
@@ -80,7 +83,7 @@ export function parseTrustedProxy(entry: string): TrustedProxy | null {
 
 export interface ParsedTrustedProxies {
   proxies: ReadonlyArray<TrustedProxy>
-  /** Entries that are neither an address nor a CIDR, or that are shorter than /8 (IPv4) or /32 (IPv6). */
+  /** Entries that are neither an address nor a CIDR, have a zone (%eth0), or are shorter than /8 (IPv4) or /32 (IPv6). */
   invalid: ReadonlyArray<string>
 }
 
@@ -88,9 +91,20 @@ export interface ParsedTrustedProxies {
 export function parseTrustedProxies(
   value: string | undefined,
 ): ParsedTrustedProxies {
+  const text = value ?? ''
+  if (lastParsed?.text === text) return lastParsed.parsed
+  const parsed = parseTrustedProxyList(text)
+  lastParsed = { text, parsed }
+  return parsed
+}
+
+/** The last value parsed: a request reads the same value two or three times. */
+let lastParsed: { text: string; parsed: ParsedTrustedProxies } | null = null
+
+function parseTrustedProxyList(text: string): ParsedTrustedProxies {
   const proxies: Array<TrustedProxy> = []
   const invalid: Array<string> = []
-  for (const entry of (value ?? '').split(/[\s,]+/).filter(Boolean)) {
+  for (const entry of text.split(/[\s,]+/).filter(Boolean)) {
     const proxy = parseTrustedProxy(entry)
     if (proxy === null) {
       invalid.push(entry)
@@ -149,6 +163,26 @@ export function clientKey(address: string | null | undefined): string | null {
 }
 
 /**
+ * The network a client key (see clientKey) belongs to: an IPv4 or IPv4-mapped
+ * address as its /24, an IPv6 address as its /48 (what one site or customer is
+ * given), so a limit on it holds against a holder of many addresses. A key that
+ * is not an address (such as "unknown") is returned as is.
+ */
+export function networkKey(key: string): string {
+  const slash = key.indexOf('/')
+  const value = parseAddress(slash < 0 ? key : key.slice(0, slash))
+  if (value === null) return key
+  if (value >> 32n === 0xffffn) {
+    const v4 = Number(value & 0xffffffffn)
+    return `${v4 >>> 24}.${(v4 >>> 16) & 255}.${(v4 >>> 8) & 255}.0/24`
+  }
+  const groups = [112n, 96n, 80n].map((shift) =>
+    ((value >> shift) & 0xffffn).toString(16),
+  )
+  return `${groups.join(':')}::/48`
+}
+
+/**
  * The client key (see clientKey) of the address in an X-Forwarded-For value,
  * believed only when the TCP <peer> is a trusted proxy. Read from the right,
  * past every entry that is itself a trusted proxy: the first other entry is the
@@ -199,6 +233,13 @@ export function requestPeer(request: Request): string | null {
   return typeof peer === 'string' && peer !== '' ? peer : null
 }
 
+/** True when the operator has accepted ranges in TRUSTED_PROXY_IPS. */
+function rangesAllowed(env: NodeJS.ProcessEnv): boolean {
+  return ['1', 'true'].includes(
+    (env[ALLOW_RANGES_VARIABLE] ?? '').trim().toLowerCase(),
+  )
+}
+
 /** The values the retired hop count was set to. */
 function isHopCount(value: string | undefined): boolean {
   const flag = (value ?? '').trim().toLowerCase()
@@ -208,8 +249,11 @@ function isHopCount(value: string | undefined): boolean {
 /**
  * Refuses a proxy configuration that would trust the wrong peer. Throws an
  * Error that says what to set:
- *   - a TRUSTED_PROXY_IPS entry that is not an address or CIDR, or is a range
- *     shorter than /8 (IPv4) or /32 (IPv6);
+ *   - a TRUSTED_PROXY_IPS entry that is not an address or CIDR, has a zone
+ *     (%eth0), or is a range shorter than /8 (IPv4) or /32 (IPv6);
+ *   - a TRUSTED_PROXY_IPS entry wider than one address, unless
+ *     TRUSTED_PROXY_ALLOW_RANGES=1 (a client from a runtime that rewrites the
+ *     source to the gateway would be believed as a proxy);
  *   - a TRUSTED_PROXY_IPS entry that contains STACK_GATEWAY, the address a
  *     request to a published port arrives from;
  *   - in production, TRUST_PROXY set to a hop count (retired: it believed any
@@ -222,9 +266,22 @@ export function assertTrustedProxyConfig(
   if (invalid.length > 0) {
     throw new Error(
       `TRUSTED_PROXY_IPS has ${invalid.length} entr${invalid.length === 1 ? 'y' : 'ies'} that ` +
-        'is not an IPv4/IPv6 address or a CIDR range (such as 10.89.0.254 or 10.89.0.248/29), or is a range ' +
-        'shorter than /8 (IPv4) or /32 (IPv6), which would trust whole networks: ' +
+        'is not an IPv4/IPv6 address or a CIDR range (such as 10.89.0.254 or 10.89.0.248/29), has a zone ' +
+        '(a % suffix such as fe80::1%eth0), or is a range shorter than /8 (IPv4) or /32 (IPv6), ' +
+        'which would trust whole networks: ' +
         `${invalid.map((entry) => JSON.stringify(entry)).join(', ')}.`,
+    )
+  }
+  const ranges = proxies.filter((p) => p.mask !== ALL_BITS)
+  if (ranges.length > 0 && !rangesAllowed(env)) {
+    throw new Error(
+      `TRUSTED_PROXY_IPS has ${ranges.length === 1 ? 'a range' : 'ranges'} wider than one address: ` +
+        `${ranges.map((p) => JSON.stringify(p.entry)).join(', ')}. ` +
+        'Every address in a range is believed when it sends X-Forwarded-For, and Docker Desktop, rootless Docker and Podman ' +
+        'rewrite the source of a published-port client to the network gateway, which a range would hold: ' +
+        'that client could choose its own rate-limit key. List the proxy by its exact address ' +
+        '(such as 10.89.0.254; a /32 or /128 is exact), or set ' +
+        `${ALLOW_RANGES_VARIABLE}=1 to accept ranges (STACK_GATEWAY is then checked, the /8 and /32 floors apply, and one warning is logged).`,
     )
   }
   const gatewayText = (env.STACK_GATEWAY ?? '').trim()

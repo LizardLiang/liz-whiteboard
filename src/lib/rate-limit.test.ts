@@ -318,3 +318,22 @@ describe('extractClientIp: X-Forwarded-For is believed only from a trusted peer'
     })
   })
 })
+
+describe('createFixedWindowRateLimiter: retryAfterSeconds', () => {
+  it('counts down to the end of the key window, and is 1 for an unknown key', () => {
+    vi.useFakeTimers()
+    try {
+      const limiter = createFixedWindowRateLimiter({
+        max: 1,
+        windowMs: 3_600_000,
+      })
+      expect(limiter.retryAfterSeconds('a')).toBe(1)
+      limiter.check('a')
+      expect(limiter.retryAfterSeconds('a')).toBe(3600)
+      vi.advanceTimersByTime(3_599_500)
+      expect(limiter.retryAfterSeconds('a')).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
