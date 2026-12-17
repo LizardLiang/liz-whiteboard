@@ -25,6 +25,7 @@
 // long-stale authorized rows (W6 fix) to bound table growth.
 
 import { randomBytes } from 'node:crypto'
+import { getOAuthConfig } from './config'
 import type { OAuthClient } from './config'
 import { db, nowMs, transaction } from '@/db'
 
@@ -72,8 +73,13 @@ export const EVICTION_MIN_AGE_MS = 30 * 60 * 1000
  * or token whose id has this shape and no row is left over from a removed DCR
  * client.
  */
-const REMOVED_DCR_CLIENT_WHERE = `clientId NOT IN (SELECT clientId FROM "OauthClient")
-  AND length(clientId) = 32 AND clientId NOT GLOB '*[^0-9a-f]*'`
+function removedDcrClientWhere(): string {
+  const staticIds = getOAuthConfig()
+    .clients.map((c) => `'${c.clientId.replaceAll("'","''")}'`)
+    .join(',')
+  return `clientId NOT IN (SELECT clientId FROM "OauthClient")
+  AND length(clientId) = 32 AND clientId NOT GLOB '*[^0-9a-f]*'
+  AND clientId NOT IN (${staticIds || "''"})`}
 
 /**
  * Rows no one has used: never authorized. A grant is written together with
@@ -279,9 +285,9 @@ export function sweepOrphanClients(): void {
       `DELETE FROM "OauthClient" WHERE lastAuthorizedAt IS NOT NULL AND lastAuthorizedAt < ?`,
     ).run(now - AUTHORIZED_STALE_TTL_MS)
     db.prepare(
-      `DELETE FROM "OauthRefreshToken" WHERE ${REMOVED_DCR_CLIENT_WHERE}`,
+      `DELETE FROM "OauthRefreshToken" WHERE ${removedDcrClientWhere()}`,
     ).run()
-    db.prepare(`DELETE FROM "OauthGrant" WHERE ${REMOVED_DCR_CLIENT_WHERE}`).run()
+    db.prepare(`DELETE FROM "OauthGrant" WHERE ${removedDcrClientWhere()}`).run()
   })
 }
 
@@ -291,8 +297,8 @@ let lastSweepAt = 0
 function sweepOrphanClientsAtMostOncePerMinute(): void {
   const now = nowMs()
   if (now - lastSweepAt < SWEEP_MIN_INTERVAL_MS && now >= lastSweepAt) return
-  lastSweepAt = now
   sweepOrphanClients()
+  lastSweepAt = now
 }
 
 /**

@@ -390,8 +390,9 @@ export async function rotateRefreshToken(
       rotationTime,
     )
     // Sweep opportunistically: expired rows, and rotated rows past the grace
-    // window (reuse detection and the replay cache need a rotated row only
-    // inside it), so a loop of rotations does not leave a row per request.
+    // window, so a loop of rotations does not leave a row per request. A stale
+    // token replayed after its row is gone is refused as unknown; the family is
+    // revoked only for a replay of a rotated row that still exists.
     db.prepare(
       `DELETE FROM "OauthRefreshToken" WHERE expiresAt < ? OR (rotated = 1 AND rotatedAt < ?)`,
     ).run(nowMs(), nowMs() - ROTATION_GRACE_MS)

@@ -494,4 +494,15 @@ describe('the orphan sweep leaves open-CIMD grants alone (R22-S6)', () => {
     expect(count('OauthGrant', removed)).toBe(0)
     expect(count('OauthRefreshToken', removed)).toBe(0)
   })
+
+  it('keeps the grant of a static client whose id looks like a DCR id', () => {
+    const id = 'b'.repeat(32)
+    vi.stubEnv(
+      'OAUTH_ALLOWED_CLIENTS',
+      JSON.stringify([{ clientId: id, name: 's', redirectUris: ['https://a.example/cb'] }]),
+    )
+    grantFor(id)
+    registerClient({ redirectUris: ['http://127.0.0.1:9/cb'] })
+    expect(count('OauthGrant', id)).toBe(1)
+  })
 })

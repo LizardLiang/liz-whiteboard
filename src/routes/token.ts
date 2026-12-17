@@ -78,7 +78,7 @@ export const Route = createFileRoute('/token')({
         }
 
         const response = await handleGrant(body)
-        if (response.status < 400 || response.status === 429) return response
+        if (response.status < 400 || response.status >= 429) return response
 
         const failureKey = extractClientIp(request)
         if (_failureLimiter.check(failureKey)) return response
@@ -247,8 +247,13 @@ async function handleRefreshTokenGrant(
     return tokenError('invalid_grant', 'Refresh token is invalid or expired')
   }
 
-  const { touchAuthorized } = await import('@/lib/oauth/clients')
-  touchAuthorized(clientId)
+  // Bookkeeping only: the client already holds its new token.
+  try {
+    const { touchAuthorized } = await import('@/lib/oauth/clients')
+    touchAuthorized(clientId)
+  } catch (error) {
+    console.warn('[oauth/token] could not stamp client use', error)
+  }
 
   console.log(`[oauth/token] Rotated refresh token for client=${clientId}`)
 
