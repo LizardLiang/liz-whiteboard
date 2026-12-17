@@ -8,30 +8,23 @@
 // forwarding header (X-Forwarded-For, X-Forwarded-Proto) is believed only when
 // the TCP peer that sent the request is one of them. A client that reaches the
 // app directly is the peer itself, so a header it writes is ignored and every
-// such caller is keyed by its own address. Counting hops instead would believe any
-// peer, and a LAN client that reaches a published app port would pick its own
-// rate-limit key.
+// such caller is keyed by its own address.
+
+import { ipv4ToInt } from './ipv4'
+import { ipv6ToBigInt } from './ipv6'
 
 const V4_MAPPED_PREFIX = 0xffffn << 32n
 const ALL_BITS = (1n << 128n) - 1n
+/** The shortest range a TRUSTED_PROXY_IPS entry may be, as a 128-bit prefix: /8 of IPv4, /32 of IPv6. */
+const MIN_V4_TOTAL_BITS = 104
+const MIN_V6_BITS = 32
 
 /** One entry of TRUSTED_PROXY_IPS as a 128-bit network and mask (IPv4 is IPv4-mapped). */
 export interface TrustedProxy {
   network: bigint
   mask: bigint
-}
-
-function ipv4Value(text: string): bigint | null {
-  const parts = text.split('.')
-  if (parts.length !== 4) return null
-  let value = 0n
-  for (const part of parts) {
-    if (!/^\d{1,3}$/.test(part)) return null
-    const octet = Number(part)
-    if (octet > 255) return null
-    value = value * 256n + BigInt(octet)
-  }
-  return value
+  /** The entry as written. */
+  entry: string
 }
 
 /**
@@ -47,73 +40,57 @@ export function parseAddress(text: string): bigint | null {
   const zone = address.indexOf('%')
   if (zone >= 0) address = address.slice(0, zone)
   if (!address.includes(':')) {
-    const v4 = ipv4Value(address)
-    return v4 === null ? null : V4_MAPPED_PREFIX | v4
+    const v4 = ipv4ToInt(address)
+    return v4 === null ? null : V4_MAPPED_PREFIX | BigInt(v4)
   }
-  let tail = 0n
-  let groupsText = address
-  const lastColon = address.lastIndexOf(':')
-  if (address.slice(lastColon + 1).includes('.')) {
-    const v4 = ipv4Value(address.slice(lastColon + 1))
-    if (v4 === null) return null
-    tail = v4
-    groupsText = `${address.slice(0, lastColon + 1)}0:0`
-  }
-  const halves = groupsText.split('::')
-  if (halves.length > 2) return null
-  const toGroups = (part: string): Array<string> | null => {
-    if (part === '') return []
-    const groups = part.split(':')
-    return groups.every((g) => /^[0-9a-fA-F]{1,4}$/.test(g)) ? groups : null
-  }
-  const head = toGroups(halves[0])
-  const rest = halves.length === 2 ? toGroups(halves[1]) : []
-  if (head === null || rest === null) return null
-  const missing = 8 - head.length - rest.length
-  if (halves.length === 2 ? missing < 1 : missing !== 0) return null
-  const groups = [...head, ...Array<string>(missing).fill('0'), ...rest]
-  let value = 0n
-  for (const group of groups)
-    value = (value << 16n) | BigInt(parseInt(group, 16))
-  return value | tail
+  return ipv6ToBigInt(address)
 }
 
-/** A TRUSTED_PROXY_IPS entry (address or CIDR), or null when it is neither or is /0, which trusts every peer. */
+/**
+ * A TRUSTED_PROXY_IPS entry (address or CIDR), or null when it is neither or
+ * is a range wide enough to trust whole networks: shorter than /8 (IPv4) or
+ * /32 (IPv6), which includes /0 and ranges that hold all of IPv4
+ * (`::ffff:0:0/96`, `::/32`).
+ */
 export function parseTrustedProxy(entry: string): TrustedProxy | null {
   const slash = entry.indexOf('/')
-  const address = parseAddress(slash < 0 ? entry : entry.slice(0, slash))
+  const addressText = slash < 0 ? entry : entry.slice(0, slash)
+  // A zone names an interface; the match ignores it, so an entry with one would trust every interface.
+  if (addressText.includes('%')) return null
+  const address = parseAddress(addressText)
   if (address === null) return null
-  const isV4 = !entry.slice(0, slash < 0 ? undefined : slash).includes(':')
+  const isV4 = !addressText.includes(':')
   const max = isV4 ? 32 : 128
   let bits = max
   if (slash >= 0) {
     const text = entry.slice(slash + 1)
     if (!/^\d{1,3}$/.test(text)) return null
     bits = Number(text)
-    if (bits > max || bits === 0) return null
+    if (bits > max) return null
   }
   const total = isV4 ? bits + 96 : bits
   const mask = (ALL_BITS << BigInt(128 - total)) & ALL_BITS
-  return { network: address & mask, mask }
+  const network = address & mask
+  // Does the range overlap the IPv4-mapped block (all of IPv4)? Compare the bits both fix.
+  const shared = mask & (ALL_BITS << 32n)
+  const holdsIpv4 = (network & shared) === (V4_MAPPED_PREFIX & shared)
+  if (total < (holdsIpv4 ? MIN_V4_TOTAL_BITS : MIN_V6_BITS)) return null
+  return { network, mask, entry }
 }
 
 export interface ParsedTrustedProxies {
   proxies: ReadonlyArray<TrustedProxy>
-  /** Entries that are neither an address nor a CIDR, or that trust everyone (/0). */
+  /** Entries that are neither an address nor a CIDR, or that are shorter than /8 (IPv4) or /32 (IPv6). */
   invalid: ReadonlyArray<string>
 }
-
-let parsedMemo: { value: string; parsed: ParsedTrustedProxies } | null = null
 
 /** The entries of a TRUSTED_PROXY_IPS value. */
 export function parseTrustedProxies(
   value: string | undefined,
 ): ParsedTrustedProxies {
-  const text = value ?? ''
-  if (parsedMemo?.value === text) return parsedMemo.parsed
   const proxies: Array<TrustedProxy> = []
   const invalid: Array<string> = []
-  for (const entry of text.split(/[\s,]+/).filter(Boolean)) {
+  for (const entry of (value ?? '').split(/[\s,]+/).filter(Boolean)) {
     const proxy = parseTrustedProxy(entry)
     if (proxy === null) {
       invalid.push(entry)
@@ -121,9 +98,7 @@ export function parseTrustedProxies(
       proxies.push(proxy)
     }
   }
-  const parsed = { proxies, invalid }
-  parsedMemo = { value: text, parsed }
-  return parsed
+  return { proxies, invalid }
 }
 
 function isTrusted(
@@ -144,11 +119,41 @@ export function isTrustedPeer(
   return isTrusted(address, parseTrustedProxies(trustedProxyIps).proxies)
 }
 
+/** The entries of a comma-separated forwarding header, trimmed, empty ones dropped. */
+function forwardedEntries(header: string | null | undefined): Array<string> {
+  return (header ?? '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+}
+
 /**
- * The client address in an X-Forwarded-For value, believed only when the TCP
- * <peer> is a trusted proxy. Read from the right, past every entry that is
- * itself a trusted proxy: the first other entry is the address the outermost
- * trusted proxy saw. Null when the peer is not trusted, the header is empty, or
+ * The rate-limit key of a client address: an IPv4 or IPv4-mapped address as
+ * dotted quad, any other IPv6 address as its /64 (one household or host owns a
+ * whole /64, so a /128 key would give it unlimited buckets). An unparseable text
+ * is kept lower-cased; null for an empty one.
+ */
+export function clientKey(address: string | null | undefined): string | null {
+  const text = (address ?? '').trim().toLowerCase()
+  if (!text) return null
+  const value = parseAddress(text)
+  if (value === null) return text
+  if (value >> 32n === 0xffffn) {
+    const v4 = Number(value & 0xffffffffn)
+    return [v4 >>> 24, (v4 >>> 16) & 255, (v4 >>> 8) & 255, v4 & 255].join('.')
+  }
+  const groups = [48n, 32n, 16n, 0n].map((shift) =>
+    ((value >> (64n + shift)) & 0xffffn).toString(16),
+  )
+  return `${groups.join(':')}::/64`
+}
+
+/**
+ * The client key (see clientKey) of the address in an X-Forwarded-For value,
+ * believed only when the TCP <peer> is a trusted proxy. Read from the right,
+ * past every entry that is itself a trusted proxy: the first other entry is the
+ * address the outermost trusted proxy saw; when every entry is a trusted proxy,
+ * the left-most one. Null when the peer is not trusted, the header is empty, or
  * the entry that decides is not an address.
  */
 export function trustedClientIp(
@@ -158,14 +163,11 @@ export function trustedClientIp(
 ): string | null {
   if (!isTrustedPeer(peer, trustedProxyIps)) return null
   const { proxies } = parseTrustedProxies(trustedProxyIps)
-  const entries = (header ?? '')
-    .split(',')
-    .map((entry) => entry.trim())
-    .filter(Boolean)
+  const entries = forwardedEntries(header)
   for (let i = entries.length - 1; i >= 0; i--) {
     const address = parseAddress(entries[i])
     if (address === null) return null
-    if (i === 0 || !isTrusted(address, proxies)) return entries[i]
+    if (i === 0 || !isTrusted(address, proxies)) return clientKey(entries[i])
   }
   return null
 }
@@ -180,13 +182,9 @@ export function trustedForwardedProto(
   trustedProxyIps: string | undefined,
 ): string | null {
   if (!isTrustedPeer(peer, trustedProxyIps)) return null
-  const entries = (header ?? '')
-    .split(',')
-    .map((entry) => entry.trim())
-    .filter(Boolean)
+  const entries = forwardedEntries(header)
   return entries.length > 0 ? entries[entries.length - 1] : null
 }
-
 /**
  * The TCP peer of a request: the address the server's socket saw, which the
  * client cannot write. Null when the runtime does not expose it, which the
@@ -201,19 +199,6 @@ export function requestPeer(request: Request): string | null {
   return typeof peer === 'string' && peer !== '' ? peer : null
 }
 
-/**
- * The key for a caller that is not a trusted proxy: its own TCP peer address
- * (an IPv4-mapped IPv6 form reads as IPv4, a zone is dropped), or null when the
- * runtime exposes none. The peer is what the server's socket saw, so a client
- * cannot write it.
- */
-export function peerKey(peer: string | null | undefined): string | null {
-  if (!peer) return null
-  const bare = peer.trim().replace(/%.*$/, '').toLowerCase()
-  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(bare)
-  return mapped ? mapped[1] : bare || null
-}
-
 /** The values the retired hop count was set to. */
 function isHopCount(value: string | undefined): boolean {
   const flag = (value ?? '').trim().toLowerCase()
@@ -223,19 +208,34 @@ function isHopCount(value: string | undefined): boolean {
 /**
  * Refuses a proxy configuration that would trust the wrong peer. Throws an
  * Error that says what to set:
- *   - a TRUSTED_PROXY_IPS entry that is not an address or CIDR, or is /0;
+ *   - a TRUSTED_PROXY_IPS entry that is not an address or CIDR, or is a range
+ *     shorter than /8 (IPv4) or /32 (IPv6);
+ *   - a TRUSTED_PROXY_IPS entry that contains STACK_GATEWAY, the address a
+ *     request to a published port arrives from;
  *   - in production, TRUST_PROXY set to a hop count (retired: it believed any
  *     peer, so a client reaching the app directly chose its own X-Forwarded-For).
  */
 export function assertTrustedProxyConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): void {
-  const { invalid } = parseTrustedProxies(env.TRUSTED_PROXY_IPS)
+  const { proxies, invalid } = parseTrustedProxies(env.TRUSTED_PROXY_IPS)
   if (invalid.length > 0) {
     throw new Error(
       `TRUSTED_PROXY_IPS has ${invalid.length} entr${invalid.length === 1 ? 'y' : 'ies'} that ` +
-        'is not an IPv4/IPv6 address or a CIDR range (such as 10.89.0.2 or 10.89.0.0/24; /0 trusts everyone): ' +
+        'is not an IPv4/IPv6 address or a CIDR range (such as 10.89.0.254 or 10.89.0.248/29), or is a range ' +
+        'shorter than /8 (IPv4) or /32 (IPv6), which would trust whole networks: ' +
         `${invalid.map((entry) => JSON.stringify(entry)).join(', ')}.`,
+    )
+  }
+  const gateway = parseAddress(env.STACK_GATEWAY ?? '')
+  const holder =
+    gateway === null ? undefined : proxies.find((p) => isTrusted(gateway, [p]))
+  if (holder) {
+    throw new Error(
+      `TRUSTED_PROXY_IPS entry ${JSON.stringify(holder.entry)} contains the network gateway (STACK_GATEWAY). ` +
+        'Traffic to a published port arrives from the gateway, so a client that reaches the app directly would be ' +
+        "believed as a proxy and could choose its own rate-limit key. List the proxy's own address, " +
+        'an exact one such as 10.89.0.254, and keep any range clear of the gateway and of every address clients arrive from.',
     )
   }
   if (env.NODE_ENV === 'production' && isHopCount(env.TRUST_PROXY)) {
@@ -243,7 +243,24 @@ export function assertTrustedProxyConfig(
       'TRUST_PROXY (a count of proxy hops) is no longer read: it believed X-Forwarded-For from any peer, ' +
         'so a client that reaches the app directly could choose its own rate-limit key. ' +
         'Unset it and set TRUSTED_PROXY_IPS to the address of the proxy in front of the app ' +
-        '(for example TRUSTED_PROXY_IPS=10.89.0.2); only requests from that address are believed.',
+        '(for example TRUSTED_PROXY_IPS=10.89.0.254); only requests from that address are believed.',
     )
   }
+}
+
+/**
+ * One warning per TRUSTED_PROXY_IPS entry wider than a single address (/32 of
+ * IPv4, /128 of IPv6): every address in the range is believed when it sends a
+ * forwarding header, and a client arriving from one of them chooses its own key.
+ */
+export function trustedProxyWarnings(
+  env: NodeJS.ProcessEnv = process.env,
+): Array<string> {
+  return parseTrustedProxies(env.TRUSTED_PROXY_IPS)
+    .proxies.filter((p) => p.mask !== ALL_BITS)
+    .map(
+      (p) =>
+        `TRUSTED_PROXY_IPS entry ${JSON.stringify(p.entry)} is a range, not one address: every address in it is believed when it sends X-Forwarded-For. ` +
+        "Use the proxy's exact address, and keep a range clear of the network gateway and of every address clients arrive from.",
+    )
 }

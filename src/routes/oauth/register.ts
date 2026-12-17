@@ -101,9 +101,27 @@ export function checkIpRateLimit(ip: string): boolean {
   return _rateLimiter.check(ip)
 }
 
-/** Clears the in-process rate-limit map. For tests only. */
+// Client rows are written for any caller, and a /48 holder owns 65,536 /64 keys,
+// so the per-IP limit alone does not bound them: this caps all registrations
+// together, counting only requests that reach the database.
+export const MAX_REGISTRATIONS_PER_HOUR = 300
+const _registrationCap = createFixedWindowRateLimiter({
+  max: MAX_REGISTRATIONS_PER_HOUR,
+  windowMs: 3_600_000,
+})
+
+/**
+ * Returns true if one more registration fits in this hour's cap. Exported for
+ * unit testing; do not call from outside this module in production.
+ */
+export function checkRegistrationCap(): boolean {
+  return _registrationCap.check('all')
+}
+
+/** Clears the in-process rate-limit maps. For tests only. */
 export function _resetIpRateLimitForTests(): void {
   _rateLimiter.reset()
+  _registrationCap.reset()
 }
 
 /**
@@ -127,7 +145,10 @@ function registerError(
     }),
     {
       status,
-      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      headers: {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'no-store',
+      },
     },
   )
 }
@@ -267,6 +288,24 @@ export const Route = createFileRoute('/oauth/register')({
           body.response_types.length > 0
             ? body.response_types
             : SUPPORTED_RESPONSE_TYPES
+
+        if (!checkRegistrationCap()) {
+          return new Response(
+            JSON.stringify({
+              error: 'too_many_requests',
+              error_description:
+                'Too many clients were registered in the last hour. Try again later.',
+            }),
+            {
+              status: 429,
+              headers: {
+                'Content-Type': 'application/json',
+                'Cache-Control': 'no-store',
+                'Retry-After': '3600',
+              },
+            },
+          )
+        }
 
         // token_endpoint_auth_method is ALWAYS forced to "none" — public
         // clients only, no client_secret is ever issued.

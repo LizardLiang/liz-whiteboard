@@ -119,6 +119,82 @@ describe('createFixedWindowRateLimiter', () => {
   })
 })
 
+describe('createFixedWindowRateLimiter: memory is bounded', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('drops expired windows once a window has passed', () => {
+    vi.useFakeTimers()
+    const limiter = createFixedWindowRateLimiter({ max: 1, windowMs: 1000 })
+    for (let i = 0; i < 500; i++) limiter.check('k' + i)
+    expect(limiter.size()).toBe(500)
+    vi.advanceTimersByTime(1500)
+    limiter.check('fresh')
+    expect(limiter.size()).toBe(1)
+  })
+
+  it('never holds more than maxKeys keys, dropping the oldest', () => {
+    const limiter = createFixedWindowRateLimiter({
+      max: 1,
+      windowMs: 60_000,
+      maxKeys: 100,
+    })
+    for (let i = 0; i < 10_000; i++) limiter.check('k' + i)
+    expect(limiter.size()).toBe(100)
+    expect(limiter.check('k9999')).toBe(false)
+    expect(limiter.check('k0')).toBe(true)
+  })
+
+  it('has a default cap', () => {
+    const limiter = createFixedWindowRateLimiter({ max: 1, windowMs: 60_000 })
+    for (let i = 0; i < 25_000; i++) limiter.check('k' + i)
+    expect(limiter.size()).toBeLessThanOrEqual(10_000)
+  })
+})
+
+describe('extractClientIp: one IPv6 /64 is one client', () => {
+  const saved = process.env.TRUSTED_PROXY_IPS
+  beforeEach(() => {
+    process.env.TRUSTED_PROXY_IPS = CADDY
+  })
+  afterEach(() => {
+    if (saved === undefined) delete process.env.TRUSTED_PROXY_IPS
+    else process.env.TRUSTED_PROXY_IPS = saved
+  })
+  const inSlash64 = (i: number) =>
+    '2001:db8:0:7:' +
+    [i + 1, i * 31, i * 7919, 65535 - i]
+      .map((n) => (n & 0xffff).toString(16))
+      .join(':')
+
+  it('gives 1000 direct addresses of one /64 one bucket, so the limiter stops them', () => {
+    const limiter = createFixedWindowRateLimiter({ max: 10, windowMs: 60_000 })
+    let allowed = 0
+    for (let i = 0; i < 1000; i++) {
+      if (limiter.check(extractClientIp(fromPeer(inSlash64(i))))) allowed++
+    }
+    expect(allowed).toBe(10)
+    expect(limiter.size()).toBe(1)
+  })
+
+  it('does the same through the trusted proxy', () => {
+    const limiter = createFixedWindowRateLimiter({ max: 10, windowMs: 60_000 })
+    let allowed = 0
+    for (let i = 0; i < 1000; i++) {
+      if (limiter.check(extractClientIp(fromPeer(CADDY, inSlash64(i)))))
+        allowed++
+    }
+    expect(allowed).toBe(10)
+  })
+
+  it('keeps another /64 and an IPv4 client in their own buckets', () => {
+    expect(extractClientIp(fromPeer('2001:db8:0:8::1'))).not.toBe(
+      extractClientIp(fromPeer('2001:db8:0:7::1')),
+    )
+    expect(extractClientIp(fromPeer('::ffff:192.0.2.1'))).toBe('192.0.2.1')
+  })
+})
 describe('extractClientIp: X-Forwarded-For is believed only from a trusted peer', () => {
   const saved = process.env.TRUSTED_PROXY_IPS
   beforeEach(() => {

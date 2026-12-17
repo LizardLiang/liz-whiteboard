@@ -25,6 +25,7 @@ import { isIP } from 'node:net'
 import { lookup } from 'node:dns/promises'
 import { getCimdTestOrigins } from './cimd-origins'
 import { ipv4ToInt } from '@/lib/net/ipv4'
+import { ipv6ToBytes } from '@/lib/net/ipv6'
 
 /**
  * Hostname suffixes that never resolve to a public host. Blocked before DNS
@@ -66,78 +67,8 @@ function blockedV4Reason(ip: string): string | null {
   return null
 }
 
-/**
- * Expand an IPv6 literal to its 16 bytes. Handles `::` compression and a
- * trailing dotted-quad (`::ffff:127.0.0.1`). Returns null if unparsable.
- */
-function expandIpv6(ip: string): Uint8Array | null {
-  let text = ip.toLowerCase()
-  // Strip a zone id (fe80::1%eth0) — the address is what matters.
-  const zone = text.indexOf('%')
-  if (zone !== -1) text = text.slice(0, zone)
-
-  const bytes = new Uint8Array(16)
-  let tail: Array<number> = []
-
-  // A trailing dotted-quad occupies the last 4 bytes.
-  const lastColon = text.lastIndexOf(':')
-  const maybeV4 = text.slice(lastColon + 1)
-  if (maybeV4.includes('.')) {
-    const value = ipv4ToInt(maybeV4)
-    if (value === null) return null
-    tail = [
-      (value >>> 24) & 0xff,
-      (value >>> 16) & 0xff,
-      (value >>> 8) & 0xff,
-      value & 0xff,
-    ]
-    text = text.slice(0, lastColon + 1) + '0'
-  }
-
-  const halves = text.split('::')
-  if (halves.length > 2) return null
-
-  const parseGroups = (segment: string): Array<number> | null => {
-    if (segment === '') return []
-    const groups: Array<number> = []
-    for (const group of segment.split(':')) {
-      if (!/^[0-9a-f]{1,4}$/.test(group)) return null
-      groups.push(parseInt(group, 16))
-    }
-    return groups
-  }
-
-  const head = parseGroups(halves[0])
-  const rest = halves.length === 2 ? parseGroups(halves[1]) : []
-  if (head === null || rest === null) return null
-
-  // When a dotted-quad was consumed, its placeholder group is dropped and the
-  // four literal bytes are appended instead.
-  const groupBytes: Array<number> = []
-  const pushGroup = (g: number) => groupBytes.push((g >>> 8) & 0xff, g & 0xff)
-  head.forEach(pushGroup)
-
-  if (halves.length === 2) {
-    const restBytes: Array<number> = []
-    rest.forEach((g) => restBytes.push((g >>> 8) & 0xff, g & 0xff))
-    const withTail =
-      tail.length > 0 ? restBytes.slice(0, -2).concat(tail) : restBytes
-    const gapLength = 16 - groupBytes.length - withTail.length
-    if (gapLength < 0) return null
-    bytes.set(groupBytes, 0)
-    bytes.set(withTail, 16 - withTail.length)
-    return bytes
-  }
-
-  const withTail =
-    tail.length > 0 ? groupBytes.slice(0, -2).concat(tail) : groupBytes
-  if (withTail.length !== 16) return null
-  bytes.set(withTail, 0)
-  return bytes
-}
-
 function blockedV6Reason(ip: string): string | null {
-  const bytes = expandIpv6(ip)
+  const bytes = ipv6ToBytes(ip)
   if (!bytes) return 'unparsable IPv6 address'
 
   // IPv4-mapped (::ffff:a.b.c.d) and NAT64 (64:ff9b::a.b.c.d) both embed a v4

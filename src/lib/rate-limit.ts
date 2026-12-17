@@ -11,15 +11,16 @@
 // ignored and the caller is keyed by the address it connected from (the key
 // "unknown" only when the runtime exposes no peer): a client that reaches the
 // app directly (a published app port, a LAN address, `docker run -p 3000:3000`)
-// cannot get a fresh bucket by forging the header. Without TRUSTED_PROXY_IPS no
-// peer is trusted, so every client behind a proxy is keyed by the proxy's own
-// address and all of them share one bucket: set it whenever a proxy fronts the
-// app.
+// cannot get a fresh bucket by forging the header. An IPv6 client is keyed by
+// its /64, an IPv4 or IPv4-mapped client by its address (net/proxy.ts clientKey).
+// Without TRUSTED_PROXY_IPS no peer is trusted, so every client behind a proxy
+// is keyed by the proxy's own address and all of them share one bucket: set it
+// whenever a proxy fronts the app.
 //
 // This is the only place a client IP is derived.
 
 import { ipv4ToInt } from '@/lib/net/ipv4'
-import { peerKey, requestPeer, trustedClientIp } from '@/lib/net/proxy'
+import { clientKey, requestPeer, trustedClientIp } from '@/lib/net/proxy'
 
 let warnedSharedEdgeAddress = false
 let warnedUnusableSubnet = false
@@ -28,11 +29,6 @@ let warnedUnusableSubnet = false
 export function resetSharedEdgeWarning(): void {
   warnedSharedEdgeAddress = false
   warnedUnusableSubnet = false
-}
-
-/** The address as a 32-bit number; an IPv4-mapped IPv6 form counts as IPv4. */
-function clientIpv4(address: string): number | null {
-  return ipv4ToInt(address.trim().replace(/^::ffff:/i, ''))
 }
 
 /** The subnet's first address and mask, or null when it is not `a.b.c.d/n`. */
@@ -66,7 +62,7 @@ function warnWhenKeyIsInsideStack(ip: string): void {
     )
     return
   }
-  const address = clientIpv4(ip)
+  const address = ipv4ToInt(ip)
   if (
     address === null ||
     (address & range.mask) >>> 0 !== (range.start & range.mask) >>> 0
@@ -96,7 +92,7 @@ export function extractClientIp(request: Request): string {
   }
   // Not a trusted proxy: the caller is keyed by the address it connected from,
   // whatever it wrote in the header.
-  const key = peerKey(peer)
+  const key = clientKey(peer)
   if (key === null) return 'unknown'
   if (forwarded !== null) warnWhenKeyIsInsideStack(key)
   return key
@@ -112,25 +108,50 @@ export interface RateLimiter {
   check: (ip: string) => boolean
   /** Clears all tracked windows. For tests only. */
   reset: () => void
+  /** Number of keys held. */
+  size: () => number
 }
+
+/** Most keys one limiter holds before it drops the oldest. */
+const DEFAULT_MAX_KEYS = 10_000
 
 /**
  * Create an in-process fixed-window rate limiter (resets on restart).
  * Each call to check() with the same `ip` within `windowMs` of the first
  * call increments a counter; once the counter exceeds `max`, check()
  * returns false until the window rolls over.
+ *
+ * Memory is bounded: expired windows are swept at most once per window, and the
+ * map never holds more than `maxKeys` keys (the oldest is dropped for a new
+ * one), so a client that invents keys cannot grow it without limit.
  */
 export function createFixedWindowRateLimiter(opts: {
   max: number
   windowMs: number
+  maxKeys?: number
 }): RateLimiter {
   const map = new Map<string, RateLimitEntry>()
+  const maxKeys = opts.maxKeys ?? DEFAULT_MAX_KEYS
+  let lastSweep = Date.now()
+
+  function sweep(now: number): void {
+    lastSweep = now
+    for (const [key, entry] of map) {
+      if (now - entry.windowStart >= opts.windowMs) map.delete(key)
+    }
+  }
 
   return {
     check(ip: string): boolean {
       const now = Date.now()
       const entry = map.get(ip)
       if (!entry || now - entry.windowStart >= opts.windowMs) {
+        if (now - lastSweep >= opts.windowMs) sweep(now)
+        map.delete(ip)
+        if (map.size >= maxKeys) {
+          const oldest = map.keys().next()
+          if (!oldest.done) map.delete(oldest.value)
+        }
         map.set(ip, { count: 1, windowStart: now })
         return true
       }
@@ -139,6 +160,9 @@ export function createFixedWindowRateLimiter(opts: {
     },
     reset(): void {
       map.clear()
+    },
+    size(): number {
+      return map.size
     },
   }
 }

@@ -12,7 +12,7 @@ import {
   isAllowedOriginName,
   isOriginAllowed,
   originScheme,
-  variablesWithUserinfo,
+  unsafeAddressVariables,
 } from './origins'
 
 const prod = (extra: Record<string, string> = {}) =>
@@ -250,7 +250,7 @@ describe('assertDeploymentOrigins', () => {
   it('refuses a production process whose only entries are not origins', () => {
     expect(() =>
       assertDeploymentOrigins(prod({ CLIENT_URL: 'localhost:3000' })),
-    ).toThrow(/APP_BASE_URL/)
+    ).toThrow(/CLIENT_URL/)
   })
 
   it('passes a production process with an origin listed, in either variable', () => {
@@ -371,27 +371,6 @@ describe('assertDeploymentOrigins: plain http on a DNS name', () => {
     expect(String(error.mock.calls[0][0])).not.toContain('s3cret')
     vi.restoreAllMocks()
   })
-  it('keeps a password out of the "no origin in it" refusal too', () => {
-    expect(() =>
-      assertDeploymentOrigins(
-        prod({ APP_BASE_URL: 'admin:s3cret@board.example.com' }),
-      ),
-    ).toThrow(/is set to "\(hidden: contains "@"\)"/)
-  })
-
-  it.each(['alice:SEC/@host', 'alice:SEC,@x', 'alice:SEC @x', 'alice:Zq9@C@x'])(
-    'never prints a value with an @ in it: %s',
-    (value) => {
-      const secret = value.split('@')[0].replace('alice:', '')
-      const boot = () => assertDeploymentOrigins(prod({ CLIENT_URL: value }))
-      expect(boot).toThrow('has no origin in it')
-      // not.toThrow(text) passes when the error message lacks that text.
-      expect(boot).not.toThrow(secret)
-      expect(boot).not.toThrow('@x')
-      expect(boot).not.toThrow('@host')
-    },
-  )
-
   it('returns the entries an opted-in operator accepted', () => {
     expect(
       assertDeploymentOrigins(
@@ -430,21 +409,23 @@ describe('a CLIENT_URL entry with no origin', () => {
   })
 })
 
-describe('assertDeploymentOrigins: a variable that is set but is not an origin', () => {
-  it('names the variable and its value, and asks for a scheme', () => {
-    for (const [name, value] of [
-      ['APP_BASE_URL', 'board.example.com'],
-      ['CLIENT_URL', 'localhost:3000'],
-    ] as const) {
-      let message = ''
-      try {
-        assertDeploymentOrigins(prod({ [name]: value }))
-      } catch (error) {
-        message = (error as Error).message
-      }
-      expect(message).toContain(`${name} is set to "${value}"`)
-      expect(message).toContain('with its scheme')
-      expect(message).not.toContain('neither is set')
+describe('assertDeploymentOrigins: an address that is not an http(s) URL', () => {
+  it.each([
+    ['APP_BASE_URL', 'board2.example'],
+    ['CLIENT_URL', 'https://ok.example, board2.example'],
+    ['CLIENT_URL', 'alice:SEC,@x'],
+    ['CLIENT_URL', 'localhost:3000'],
+    ['CLIENT_URL', 'mailto:x@y'],
+    ['CLIENT_URL', 'alice:SEC/@host'],
+    ['CLIENT_URL', 'alice:Zq9@C@x'],
+  ])('refuses %s=%s, naming the variable and not the value', (name, value) => {
+    for (const env of [prod({ [name]: value }), { [name]: value }]) {
+      const boot = () => assertDeploymentOrigins(env)
+      expect(boot).toThrow(` has an address that is not a plain URL`)
+      // not.toThrow(text) passes when the message lacks that text.
+      expect(boot).not.toThrow('board2')
+      expect(boot).not.toThrow('SEC')
+      expect(boot).not.toThrow('Zq9')
     }
   })
 
@@ -454,7 +435,6 @@ describe('assertDeploymentOrigins: a variable that is set but is not an origin',
     ).toThrow(/neither is set/)
   })
 })
-
 describe('assertDeploymentOrigins: an address that carries a username or password (R17-S3)', () => {
   const ok = { APP_BASE_URL: 'https://a.example' }
 
@@ -487,25 +467,62 @@ describe('assertDeploymentOrigins: an address that carries a username or passwor
 
   it('finds userinfo in any entry of a list, with a comma in the password, or without a path', () => {
     expect(
-      variablesWithUserinfo({
+      unsafeAddressVariables({
         CLIENT_URL: 'https://a.example, http://u:p@10.0.0.2:3000',
       } as NodeJS.ProcessEnv),
     ).toEqual(['CLIENT_URL'])
     expect(
-      variablesWithUserinfo({
+      unsafeAddressVariables({
         OAUTH_ISSUER: 'https://u:a,b@a.example',
       } as NodeJS.ProcessEnv),
     ).toEqual(['OAUTH_ISSUER'])
     expect(
-      variablesWithUserinfo({
+      unsafeAddressVariables({
         OAUTH_ISSUER: 'https://token@a.example',
       } as NodeJS.ProcessEnv),
     ).toEqual(['OAUTH_ISSUER'])
   })
 
+  it.each([
+    'https://edge:Zm9v/YmFy+cXV4@host',
+    'https://u:a?b@host',
+    'https://u:a#b@host',
+    'https://u:80?b@host',
+    '//u:p@host',
+    'https://u:p\uFF20host',
+    'edge:Zm9v@host',
+    'u:p@host',
+  ])('refuses %s in every address variable, and never prints it', (value) => {
+    for (const name of [
+      'OAUTH_ISSUER',
+      'APP_BASE_URL',
+      'CLIENT_URL',
+      'PUBLIC_ORIGIN',
+      'MCP_RESOURCE_URI',
+      'COLLAB_RESOURCE_URI',
+    ]) {
+      const env = { APP_BASE_URL: 'https://a.example', [name]: value }
+      const boot = () => assertDeploymentOrigins(env as NodeJS.ProcessEnv)
+      expect(boot).toThrow(name)
+      expect(boot).not.toThrow('Zm9v')
+      expect(boot).not.toThrow('YmFy')
+    }
+  })
+
+  it('reads OAUTH_ISSUER and the resource URIs as one value, not a list', () => {
+    const env = { OAUTH_ISSUER: 'https://a.example/p,q@r' } as NodeJS.ProcessEnv
+    expect(unsafeAddressVariables(env)).toEqual([])
+    expect(
+      unsafeAddressVariables({
+        OAUTH_ISSUER: 'https://a.example/p,https://u:p@h',
+        CLIENT_URL: 'https://a.example/p,https://u:p@h',
+      } as NodeJS.ProcessEnv),
+    ).toEqual(['CLIENT_URL'])
+  })
+
   it('accepts addresses with an @ outside the authority', () => {
     expect(
-      variablesWithUserinfo({
+      unsafeAddressVariables({
         OAUTH_ISSUER: 'https://a.example/x@y',
         APP_BASE_URL: 'https://a.example',
         CLIENT_URL: 'https://a.example, http://10.0.0.2:3000',
@@ -539,6 +556,34 @@ describe('assertDeploymentOrigins: the proxy settings', () => {
 describe('assertDeploymentOriginsOrExit', () => {
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it('warns at boot for a TRUSTED_PROXY_IPS range, and for nothing else', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const exit = vi
+      .spyOn(process, 'exit')
+      .mockImplementation((() => undefined) as never)
+    assertDeploymentOriginsOrExit(
+      'server',
+      prod({
+        APP_BASE_URL: 'https://a.example',
+        TRUSTED_PROXY_IPS: '10.89.0.254, 10.89.0.248/29',
+      }),
+    )
+    expect(exit).not.toHaveBeenCalled()
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(String(warn.mock.calls[0][0])).toMatch(
+      /\[server\] WARNING: TRUSTED_PROXY_IPS entry "10\.89\.0\.248\/29" is a range/,
+    )
+    warn.mockClear()
+    assertDeploymentOriginsOrExit(
+      'server',
+      prod({
+        APP_BASE_URL: 'https://a.example',
+        TRUSTED_PROXY_IPS: '10.89.0.254',
+      }),
+    )
+    expect(warn).not.toHaveBeenCalled()
   })
 
   it('prints the refusal under the tag and exits 1', () => {

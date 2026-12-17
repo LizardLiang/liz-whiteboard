@@ -4,7 +4,7 @@
 // login/register/logout Origin check (auth/origin-guard.ts). A leaf module: it
 // imports nothing from the app but the leaf ./proxy (relative: vite.config.ts loads this file without the @/ alias).
 
-import { assertTrustedProxyConfig } from './proxy'
+import { assertTrustedProxyConfig, trustedProxyWarnings } from './proxy'
 
 /** The origin (`scheme://host[:port]`) of a URL string, or null. */
 export function toOrigin(value: string): string | null {
@@ -176,39 +176,69 @@ const USERINFO_VARIABLES = [
   'COLLAB_RESOURCE_URI',
 ] as const
 
-const USERINFO_PATTERN = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i
+/** One address per variable: a comma in these is part of the value, not a separator. */
+const SINGLE_ADDRESS_VARIABLES: ReadonlyArray<string> = [
+  'OAUTH_ISSUER',
+  'MCP_RESOURCE_URI',
+  'COLLAB_RESOURCE_URI',
+]
 
-/**
- * The address variables whose value carries a username or password
- * (`https://user:secret@host`). Names only: the value may hold the secret.
- */
-export function variablesWithUserinfo(
-  env: NodeJS.ProcessEnv = process.env,
-): Array<string> {
-  return USERINFO_VARIABLES.filter((name) => {
-    const value = (env[name] ?? '').trim()
-    if (USERINFO_PATTERN.test(value)) return true
-    return value.split(',').some((entry) => {
-      const text = entry.trim()
-      if (USERINFO_PATTERN.test(text)) return true
-      try {
-        const url = new URL(text)
-        return url.username !== '' || url.password !== ''
-      } catch {
-        return false
-      }
-    })
-  })
+/** The addresses one variable holds: the whole value, or a comma list. */
+function addressesOf(name: string, value: string): Array<string> {
+  if (SINGLE_ADDRESS_VARIABLES.includes(name)) {
+    return value.trim() ? [value.trim()] : []
+  }
+  return value
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
 }
 
-/** Throws, naming the variables but never their values, when an address carries userinfo. */
-function assertNoUserinfo(env: NodeJS.ProcessEnv): void {
-  const names = variablesWithUserinfo(env)
+/**
+ * True when an address is not a plain http(s) URL: it does not parse, uses
+ * another scheme, carries a username or password, or has a query or fragment
+ * (an address has neither, and a `?` or `#` in the secret of `user:secret@host`
+ * moves the secret there). Allow-list: only an address that parses and shows
+ * none of these passes.
+ */
+function isUnsafeAddress(text: string): boolean {
+  try {
+    const url = new URL(text)
+    return (
+      (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+      url.username !== '' ||
+      url.password !== '' ||
+      text.includes('?') ||
+      text.includes('#')
+    )
+  } catch {
+    return true
+  }
+}
+
+/**
+ * The address variables with an entry that is not a plain URL (see
+ * isUnsafeAddress). Names only: the value may hold a secret.
+ */
+export function unsafeAddressVariables(
+  env: NodeJS.ProcessEnv = process.env,
+): Array<string> {
+  return USERINFO_VARIABLES.filter((name) =>
+    addressesOf(name, env[name] ?? '').some(isUnsafeAddress),
+  )
+}
+
+/** Throws, naming the variables but never their values, when an address is not a plain URL. */
+function assertPlainAddresses(env: NodeJS.ProcessEnv): void {
+  const names = unsafeAddressVariables(env)
   if (names.length === 0) return
   throw new Error(
-    `${names.join(', ')} ${names.length === 1 ? 'has' : 'have'} a username or password in the address ` +
-      '(https://user:secret@host). The app publishes these addresses (OAuth discovery, resource metadata) ' +
-      'and logs them, so the secret would be served to anyone. Remove the credentials from the address.',
+    `${names.join(', ')} ${names.length === 1 ? 'has' : 'have'} an address that is not a plain URL ` +
+      'such as https://board.example.com: it does not parse, is not http or https, has a username or password ' +
+      '(https://user:secret@host), or has a ? or # in it. The app publishes these addresses ' +
+      '(OAuth discovery, resource metadata) and logs them, so a secret in one would be served to anyone. ' +
+      'Write each address with its scheme and without credentials; remove them from the value ' +
+      '(the value is not printed here).',
   )
 }
 
@@ -294,34 +324,22 @@ function acceptedInsecureEntries(env: NodeJS.ProcessEnv): Array<string> {
  * is refused everywhere. In production the deployment must also list the
  * addresses users open: a request whose Host is not listed signs nobody in
  * (see `requestSchemeOf`), so a production server with nothing listed would
- * sign nobody in at all. Throws an Error that says what to set, and names a
- * variable that is set to something that is not an origin. Returns the plain
+ * sign nobody in at all. Every address variable must be a plain http(s) URL (no
+ * credentials, query or fragment), and the proxy settings must be usable. Throws an
+ * Error that says what to set, naming variables but never their values. Returns the plain
  * http DNS-name entries a production operator opted in to (empty otherwise).
  */
 export function assertDeploymentOrigins(
   env: NodeJS.ProcessEnv = process.env,
 ): Array<string> {
   assertConsistentOrigins(env)
-  assertNoUserinfo(env)
+  assertPlainAddresses(env)
   assertTrustedProxyConfig(env)
   if (!isProduction(env)) return []
   const accepted = acceptedInsecureEntries(env)
   if (configuredOrigins(env).size > 0) return accepted
-  const unusable = (['APP_BASE_URL', 'CLIENT_URL'] as const)
-    .filter((name) => (env[name] ?? '').trim() !== '')
-    .map((name) => {
-      // A value with "@" may hold a password (user:secret@host) in any shape,
-      // so it is never echoed, not even in part.
-      const value = env[name] ?? ''
-      const shown = value.includes('@') ? '(hidden: contains "@")' : value
-      return `${name} is set to "${shown}", which has no origin in it`
-    })
-  const why =
-    unusable.length > 0
-      ? `${unusable.join('; ')}: write each address with its scheme, for example https://board.example.com.`
-      : 'neither is set, so no address could sign anyone in.'
   throw new Error(
-    `Production needs APP_BASE_URL (and CLIENT_URL for more addresses): ${why} ` +
+    'Production needs APP_BASE_URL (and CLIENT_URL for more addresses): neither is set, so no address could sign anyone in. ' +
       'Set APP_BASE_URL to the address users open ' +
       '(for example https://board.example.com), and list every other address ' +
       '(a LAN IP, an extra DNS name) in CLIENT_URL, comma separated. ' +
@@ -343,6 +361,9 @@ export function assertDeploymentOriginsOrExit(
   } catch (error) {
     console.error(`[${tag}] ${(error as Error).message}`)
     process.exit(1)
+  }
+  for (const warning of trustedProxyWarnings(env)) {
+    console.warn(`[${tag}] WARNING: ${warning}`)
   }
   if (accepted.length > 0) {
     console.warn(

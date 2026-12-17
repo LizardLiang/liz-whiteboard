@@ -6,11 +6,18 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  MAX_REGISTRATIONS_PER_HOUR,
+  Route,
   _resetIpRateLimitForTests,
   checkIpRateLimit,
+  checkRegistrationCap,
   isDcrEnabled,
 } from './register'
-import { _resetClientStoreForTests, getClient, registerClient } from '@/lib/oauth/clients'
+import {
+  _resetClientStoreForTests,
+  getClient,
+  registerClient,
+} from '@/lib/oauth/clients'
 import { redirectUriAllowed } from '@/lib/oauth/config'
 
 beforeEach(() => {
@@ -45,6 +52,44 @@ describe('checkIpRateLimit (per-IP fixed window)', () => {
   })
 })
 
+describe('the global registration cap', () => {
+  it('allows MAX_REGISTRATIONS_PER_HOUR registrations, then none until reset', () => {
+    for (let i = 0; i < MAX_REGISTRATIONS_PER_HOUR; i++) {
+      expect(checkRegistrationCap()).toBe(true)
+    }
+    expect(checkRegistrationCap()).toBe(false)
+    _resetIpRateLimitForTests()
+    expect(checkRegistrationCap()).toBe(true)
+  })
+
+  it('answers 429 to a registration from a fresh address once the hour is full', async () => {
+    const post = (
+      Route.options.server as unknown as {
+        handlers: {
+          POST: (ctx: { request: Request }) => Promise<Response>
+        }
+      }
+    ).handlers.POST
+    const register = (ip: string) => {
+      const request = new Request('http://localhost/oauth/register', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ redirect_uris: ['http://127.0.0.1:9/cb'] }),
+      })
+      Object.defineProperty(request, 'ip', { value: ip })
+      return post({ request })
+    }
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    for (let i = 0; i < MAX_REGISTRATIONS_PER_HOUR; i++) {
+      expect((await register('198.51.100.' + (i % 250))).status).not.toBe(429)
+    }
+    const over = await register('203.0.113.77')
+    expect(over.status).toBe(429)
+    expect(over.headers.get('retry-after')).toBe('3600')
+    log.mockRestore()
+  })
+})
+
 describe('redirect_uris validation reuses redirectUriAllowed (AC4)', () => {
   it('accepts a loopback-http redirect_uri', () => {
     expect(
@@ -57,19 +102,13 @@ describe('redirect_uris validation reuses redirectUriAllowed (AC4)', () => {
 
   it('rejects a non-loopback http redirect_uri', () => {
     expect(
-      redirectUriAllowed(
-        ['http://evil.example/cb'],
-        'http://evil.example/cb',
-      ),
+      redirectUriAllowed(['http://evil.example/cb'], 'http://evil.example/cb'),
     ).toBe(false)
   })
 
   it('rejects a javascript: redirect_uri (W1 fix)', () => {
     expect(
-      redirectUriAllowed(
-        ['javascript:alert(1)'],
-        'javascript:alert(1)',
-      ),
+      redirectUriAllowed(['javascript:alert(1)'], 'javascript:alert(1)'),
     ).toBe(false)
   })
 

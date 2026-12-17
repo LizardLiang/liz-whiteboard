@@ -2,13 +2,14 @@
 import { describe, expect, it } from 'vitest'
 import {
   assertTrustedProxyConfig,
+  clientKey,
   isTrustedPeer,
   parseAddress,
   parseTrustedProxies,
-  peerKey,
   requestPeer,
   trustedClientIp,
   trustedForwardedProto,
+  trustedProxyWarnings,
 } from './proxy'
 
 describe('parseAddress', () => {
@@ -54,7 +55,7 @@ describe('parseAddress', () => {
 describe('parseTrustedProxies', () => {
   it('reads addresses and CIDR ranges separated by commas or spaces', () => {
     const { proxies, invalid } = parseTrustedProxies(
-      '10.89.0.2, 192.168.0.0/16 fd00::/8,::1',
+      '10.89.0.2, 192.168.0.0/16 fd00::/32,::1',
     )
     expect(proxies).toHaveLength(4)
     expect(invalid).toEqual([])
@@ -97,7 +98,7 @@ describe('isTrustedPeer', () => {
     expect(isTrustedPeer('fd00::3', 'fd00::2')).toBe(false)
     expect(isTrustedPeer('fd00:0:0:1::5', 'fd00::/64')).toBe(false)
     expect(isTrustedPeer('fd00::ffff:ffff:ffff:ffff', 'fd00::/64')).toBe(true)
-    expect(isTrustedPeer('fd00::1', 'fd00::/8')).toBe(true)
+    expect(isTrustedPeer('fd00::1', 'fd00::/32')).toBe(true)
     expect(isTrustedPeer('fe80::1%eth0', 'fe80::1')).toBe(true)
   })
 
@@ -162,7 +163,7 @@ describe('trustedClientIp', () => {
 
   it('accepts an IPv6 client behind a v4-mapped peer', () => {
     expect(trustedClientIp('2001:db8::7', '::ffff:10.89.0.2', caddy)).toBe(
-      '2001:db8::7',
+      '2001:db8:0:0::/64',
     )
   })
 })
@@ -179,21 +180,37 @@ describe('trustedForwardedProto', () => {
   })
 })
 
-describe('peerKey', () => {
-  it('is the peer address, IPv4-mapped IPv6 read as IPv4, a zone dropped', () => {
-    expect(peerKey('192.168.1.50')).toBe('192.168.1.50')
-    expect(peerKey('::ffff:192.168.1.50')).toBe('192.168.1.50')
-    expect(peerKey('FE80::1%eth0')).toBe('fe80::1')
-    expect(peerKey('2001:DB8::7')).toBe('2001:db8::7')
+describe('clientKey', () => {
+  it('is the address of an IPv4 or IPv4-mapped client, the /64 of an IPv6 one', () => {
+    expect(clientKey('192.168.1.50')).toBe('192.168.1.50')
+    expect(clientKey('::ffff:192.168.1.50')).toBe('192.168.1.50')
+    expect(clientKey('::FFFF:c0a8:0132')).toBe('192.168.1.50')
+    expect(clientKey('FE80::1%eth0')).toBe('fe80:0:0:0::/64')
+    expect(clientKey('[2001:DB8::7]')).toBe('2001:db8:0:0::/64')
   })
 
-  it('is null when there is no peer', () => {
-    expect(peerKey(undefined)).toBeNull()
-    expect(peerKey(null)).toBeNull()
-    expect(peerKey('')).toBeNull()
+  it('gives every address of one /64 the same key and another /64 another', () => {
+    const keys = new Set<string | null>()
+    for (let i = 0; i < 1000; i++) {
+      const tail = [
+        i + 1,
+        (i * 31) & 0xffff,
+        (i * 7919) & 0xffff,
+        65535 - i,
+      ].map((n) => n.toString(16))
+      keys.add(clientKey('2001:db8:0:1:' + tail.join(':')))
+    }
+    expect([...keys]).toEqual(['2001:db8:0:1::/64'])
+    expect(clientKey('2001:db8:0:2::1')).not.toBe(clientKey('2001:db8:0:1::1'))
+  })
+
+  it('keeps the text of something that is not an address, and is null for none', () => {
+    expect(clientKey('Unknown')).toBe('unknown')
+    expect(clientKey(undefined)).toBeNull()
+    expect(clientKey(null)).toBeNull()
+    expect(clientKey('')).toBeNull()
   })
 })
-
 describe('requestPeer', () => {
   it('reads the address the runtime put on the request', () => {
     const request = new Request('http://app/')
@@ -227,11 +244,57 @@ describe('assertTrustedProxyConfig', () => {
     expect(() =>
       assertTrustedProxyConfig({ TRUSTED_PROXY_IPS: '10.89.0.2, caddy' }),
     ).toThrow(/"caddy"/)
-    expect(() =>
-      assertTrustedProxyConfig({ TRUSTED_PROXY_IPS: '0.0.0.0/0' }),
-    ).toThrow(/trusts everyone/)
   })
 
+  it.each([
+    '0.0.0.0/0',
+    '::/0',
+    '0.0.0.0/1 128.0.0.0/1',
+    '::/1 8000::/1',
+    '10.0.0.0/7',
+    '::ffff:0:0/96',
+    '::ffff:0.0.0.0/103',
+    '::/32',
+    'fd00::/31',
+  ])('refuses the catch-all range %j', (value) => {
+    expect(() =>
+      assertTrustedProxyConfig({ TRUSTED_PROXY_IPS: value }),
+    ).toThrow(/shorter than \/8/)
+  })
+
+  it('refuses an entry with a zone', () => {
+    expect(() =>
+      assertTrustedProxyConfig({ TRUSTED_PROXY_IPS: 'fe80::1%eth0' }),
+    ).toThrow(/fe80::1%eth0/)
+  })
+
+  it.each(['10.0.0.0/8', '::ffff:10.0.0.0/104', 'fd00::/32', '2001:db8::/32'])(
+    'accepts the widest range %j',
+    (value) => {
+      expect(() =>
+        assertTrustedProxyConfig({ TRUSTED_PROXY_IPS: value }),
+      ).not.toThrow()
+    },
+  )
+
+  it('refuses an entry that contains the network gateway, exact or in a range', () => {
+    const env = { STACK_GATEWAY: '10.89.0.1' }
+    expect(() =>
+      assertTrustedProxyConfig({ ...env, TRUSTED_PROXY_IPS: '10.89.0.0/24' }),
+    ).toThrow(/10\.89\.0\.0\/24.*contains the network gateway/)
+    expect(() =>
+      assertTrustedProxyConfig({ ...env, TRUSTED_PROXY_IPS: '10.89.0.1' }),
+    ).toThrow(/gateway/)
+    expect(() =>
+      assertTrustedProxyConfig({
+        ...env,
+        TRUSTED_PROXY_IPS: '10.89.0.254, 10.89.0.248/29',
+      }),
+    ).not.toThrow()
+    expect(() =>
+      assertTrustedProxyConfig({ TRUSTED_PROXY_IPS: '10.89.0.0/24' }),
+    ).not.toThrow()
+  })
   it.each(['1', 'true', 'TRUE', '2', ' 3 '])(
     'refuses TRUST_PROXY=%j in production and says what replaced it',
     (value) => {
@@ -259,5 +322,20 @@ describe('assertTrustedProxyConfig', () => {
 
   it('does not refuse TRUST_PROXY outside production, where it is ignored', () => {
     expect(() => assertTrustedProxyConfig({ TRUST_PROXY: '1' })).not.toThrow()
+  })
+})
+
+describe('trustedProxyWarnings', () => {
+  it('names each entry wider than one address, and nothing for exact addresses', () => {
+    expect(
+      trustedProxyWarnings({
+        TRUSTED_PROXY_IPS:
+          '10.89.0.254, 10.89.0.248/29, fd00::2/128, fd00::/64, 10.1.1.1/32',
+      }),
+    ).toEqual([
+      expect.stringContaining('"10.89.0.248/29"'),
+      expect.stringContaining('"fd00::/64"'),
+    ])
+    expect(trustedProxyWarnings({})).toEqual([])
   })
 })
