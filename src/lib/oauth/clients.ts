@@ -56,9 +56,10 @@ export const EVICTION_MIN_AGE_MS = 30 * 60 * 1000
 
 /**
  * Rows no one has used: never authorized. A grant is written together with
- * lastAuthorizedAt (see approveConsentHandler) and a refresh token only exists
- * after an authorization code, which is issued after markAuthorized, so
- * lastAuthorizedAt alone says "no grant and no token" and costs one index scan.
+ * lastAuthorizedAt (see approveConsentHandler), and a refresh token only exists
+ * after an authorization code, which needs either that consent or an existing
+ * grant (so lastAuthorizedAt is already set). lastAuthorizedAt alone therefore
+ * says "no grant and no token" and costs one index scan.
  */
 const UNUSED_CLIENT_WHERE = `lastAuthorizedAt IS NULL`
 
