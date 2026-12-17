@@ -138,9 +138,9 @@ describe('publishedAddress: only the parsed address is published (R20-8)', () =>
     expect(at(undefined)).toBe('http://localhost:3000')
   })
 
-  it('trims, and drops a trailing slash', () => {
-    expect(at(' https://a.example/ ')).toBe('https://a.example')
-    expect(at('HTTPS://A.example:443/p')).toBe('https://a.example/p')
+  it('trims and keeps the value as written, so the MCP server compares the same string', () => {
+    expect(at(' https://a.example/ ')).toBe('https://a.example/')
+    expect(at('HTTPS://A.example:443/p')).toBe('HTTPS://A.example:443/p')
   })
 
   it('never returns the raw string of a value that is not http(s)', () => {

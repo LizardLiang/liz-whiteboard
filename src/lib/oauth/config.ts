@@ -100,12 +100,12 @@ function loadClients(): Array<OAuthClient> {
 }
 
 /**
- * The address an environment variable names, rebuilt from the parsed URL (origin
- * and path), never the raw string: what the app publishes (discovery, resource
- * metadata) and signs into tokens is only what parsed as a plain http(s) address.
- * A blank value is unset. A value that is not a plain address (see
- * isUnsafeAddress) falls back to the default; the boot check refuses it first,
- * so a running server never gets here with one.
+ * The address an environment variable names, as written (trimmed) once it is a plain
+ * http(s) address (see isUnsafeAddress: no credentials, so nothing secret is
+ * published or signed into a token). A blank value is unset. Anything else falls
+ * back to the default; the boot check refuses it first, so a running server never
+ * gets here with one. The value is not rewritten: the MCP server compares the same
+ * strings.
  */
 export function publishedAddress(
   name: string,
@@ -114,8 +114,7 @@ export function publishedAddress(
 ): string {
   const raw = (env[name] ?? '').trim()
   if (!raw || isUnsafeAddress(raw)) return fallback
-  const url = new URL(raw)
-  return url.origin + (url.pathname === '/' ? '' : url.pathname)
+  return raw
 }
 
 export function getOAuthConfig(): OAuthConfig {

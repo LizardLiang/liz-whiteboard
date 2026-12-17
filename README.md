@@ -150,11 +150,13 @@ Outside production (`NODE_ENV` is not `production`) socket origins on `localhost
 
 #### Limits on unauthenticated routes
 
-Rate-limit tables hold at most 10,000 clients each and drop expired ones. OAuth dynamic client registration allows 10 requests per minute per client and 20 new clients per hour per network (an IPv4 /24 or an IPv6 /48); a refusal answers 429 with `Retry-After`. There is no limit shared by everyone, so no one network can lock other clients out. At most 1,000 never-used registrations are stored: a new one evicts the oldest unused one, and a client that completed authorization or holds a consent or token is never evicted.
+Rate-limit tables hold at most 10,000 clients each and drop expired ones. OAuth dynamic client registration allows 10 requests per minute per client and 20 new clients per hour per network (an IPv4 /24 or an IPv6 /48); a refusal answers 429 with `Retry-After`. There is no limit shared by everyone: each network has its own. Behind a proxy, set `TRUSTED_PROXY_IPS`: without it every client is keyed by the proxy's address, so all of them share one network's 20 per hour. At most 1,000 never-used registrations are stored: a new one evicts the oldest unused one, and a client that completed authorization or holds a consent or token is never evicted.
 
 #### Socket origins outside production
 
-Outside production with Claude & Cursor)
+Outside production (`NODE_ENV` is not `production`) socket origins on `localhost`, `127.0.0.1` and private LAN addresses (10.x, 172.16-31.x, 192.168.x) are accepted on any port, so the dev server works from another machine, and nothing has to be configured. In production only the origins listed in `APP_BASE_URL` / `CLIENT_URL` are accepted. An unlisted host authenticates nothing there, so LAN IPs must be listed.
+
+## AI / MCP integration (edit diagrams with Claude & Cursor)
 
 liz-whiteboard ships a companion **Model Context Protocol (MCP) server**: **[liz-whiteboard-mcp](https://github.com/LizardLiang/liz-whiteboard-mcp)**. It exposes 23 tools that let AI agents list projects and whiteboards, read the full schema and per-table DDL, create/update/delete tables, columns, and relationships (individually or in a single batch), and create/manage subject areas (colored grouping regions) — all authenticated through this app's OAuth 2.1 server. Point Claude Desktop, Claude Code, Cursor, or any MCP client at it to design databases conversationally.
 
