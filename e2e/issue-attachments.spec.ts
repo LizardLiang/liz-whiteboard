@@ -66,7 +66,7 @@ test.describe('Issue attachments', () => {
     const held = new Promise<void>((resolve) => {
       release = resolve
     })
-    await page.route('**/api/issue-attachments', async (route) => {
+    await page.route(/\/api\/issue-attachments(\?|$)/, async (route) => {
       if (route.request().method() === 'POST') await held
       await route.continue()
     })
