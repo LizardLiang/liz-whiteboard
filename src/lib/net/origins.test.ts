@@ -346,7 +346,7 @@ describe('assertDeploymentOrigins: plain http on a DNS name', () => {
     vi.restoreAllMocks()
   })
 
-  it('keeps the password of a user:pw@ entry out of the entry list and the refusal', () => {
+  it('keeps the password of a user:pw@ entry out of the entry list and out of the userinfo refusal', () => {
     const entry = 'http://admin:s3cret@board.example.test:3000/path'
     expect(insecureHostnameEntries(prod({ APP_BASE_URL: entry }))).toEqual([
       'APP_BASE_URL=http://board.example.test:3000',

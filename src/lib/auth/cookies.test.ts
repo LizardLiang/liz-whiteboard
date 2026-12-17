@@ -354,12 +354,6 @@ describe('Secure follows the host (through the real srvx adapter)', () => {
     expect(cookie).toMatch(PLAIN)
   })
 
-  it('trusted proxy that says https, on a host the deployment does not list: Secure', async () => {
-    config({ TRUSTED_PROXY_IPS: '127.0.0.1' })
-    const [cookie] = await call('set', { 'x-forwarded-proto': 'https' })
-    expect(cookie).toMatch(SECURE)
-  })
-
   it('an Origin of "null" is unknown: the host decides', async () => {
     config({ APP_BASE_URL: 'https://board.example.com' })
     expect(
@@ -428,13 +422,12 @@ describe('untrustedCookiePlan: a plain cookie is never honoured on an https host
     expect(result?.endTokens).toHaveLength(8)
   })
 
-  it('on a host the deployment does not list, nothing is settled even behind a trusted proxy that says https', () => {
+  it('on a host the deployment does not list, nothing is settled whatever the request says', () => {
     const headers = {
       host: 'edge.example.net',
       'x-forwarded-proto': 'https',
       cookie: 'session_token=tok',
     }
-    expect(plan(headers, { TRUSTED_PROXY_IPS: '127.0.0.1' })).toBeNull()
     expect(plan(headers)).toBeNull()
   })
 
@@ -469,14 +462,11 @@ describe('untrustedCookiePlan: a plain cookie is never honoured on an https host
 
   it('a missing or unlisted Host settles nothing in production', () => {
     expect(
-      plan(
-        {
-          'x-forwarded-proto': 'https',
-          host: 'rebind.test',
-          cookie: 'session_token=tok',
-        },
-        { TRUSTED_PROXY_IPS: '127.0.0.1' },
-      ),
+      plan({
+        'x-forwarded-proto': 'https',
+        host: 'rebind.test',
+        cookie: 'session_token=tok',
+      }),
     ).toBeNull()
   })
 

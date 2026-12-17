@@ -8,7 +8,7 @@
 // forwarding header (X-Forwarded-For, X-Forwarded-Proto) is believed only when
 // the TCP peer that sent the request is one of them. A client that reaches the
 // app directly is the peer itself, so a header it writes is ignored and every
-// such caller is keyed by "unknown". Counting hops instead would believe any
+// such caller is keyed by its own address. Counting hops instead would believe any
 // peer, and a LAN client that reaches a published app port would pick its own
 // rate-limit key.
 
