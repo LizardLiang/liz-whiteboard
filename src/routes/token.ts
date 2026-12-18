@@ -3,8 +3,9 @@
 //
 // AUTHORIZATION CODE GRANT:
 //   1. Parse application/x-www-form-urlencoded body.
-//   2. Look the code up WITHOUT consuming it; an unknown code stops here, before
-//      any client is resolved.
+//   2. Look the code up WITHOUT consuming it. A static or DCR client_id resolves
+//      from local data first (unknown: invalid_client); a CIMD client_id is
+//      fetched only after the code is found to belong to it.
 //   3. Verify client_id, redirect_uri and PKCE: SHA-256(code_verifier) === stored
 //      code_challenge.
 //   4. Count the request against the user and client the code belongs to.
@@ -23,6 +24,8 @@ import { createFileRoute } from '@tanstack/react-router'
 import { oauthError, oauthTooManyRequests } from '@/lib/oauth/http'
 import { createFixedWindowRateLimiter } from '@/lib/rate-limit'
 import { isCimdUrl } from '@/lib/oauth/cimd-origins'
+import { grantKeyFor } from '@/lib/oauth/grants'
+import { getRefreshKey } from '@/lib/oauth/refresh-key'
 
 // A request is validated before it is counted, and it is counted only against
 // something the caller proves it holds, so no caller can use up the allowance of
@@ -58,7 +61,9 @@ function userClientLimitResponse(
   userId: string,
   clientId: string,
 ): Response | null {
-  const key = `user:${userId}:${clientId}`
+  // One app is one grant key (a CIMD app is its origin), so a client_id with a new
+  // path per login does not start a new allowance.
+  const key = `user:${userId}:${grantKeyFor(clientId)}`
   if (_userClientLimiter.check(key)) return null
   return oauthTooManyRequests(
     'Too many tokens were issued to this app. Try again shortly.',
@@ -168,6 +173,9 @@ async function handleAuthCodeGrant(body: URLSearchParams): Promise<Response> {
 
   const limited = userClientLimitResponse(authCode.userId, clientId)
   if (limited) return limited
+
+  // A refresh key that cannot be loaded fails here, with the code still usable.
+  getRefreshKey()
 
   // Every check passed: spend the code. A concurrent request may have spent it
   // since the look-up above.

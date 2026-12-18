@@ -482,6 +482,36 @@ describe('a family ends 90 days after it began', () => {
   })
 })
 
+describe('the grace window does not slide', () => {
+  it('a token superseded at 0 s is reuse at 15 s even if the client rotated again at 9 s', async () => {
+    vi.useFakeTimers()
+    const a = (await issueTokens(testParams, config)).refreshToken
+    const b = await rotated(a)
+    vi.advanceTimersByTime(9000)
+    await rotated(b)
+    vi.advanceTimersByTime(6000)
+    expect(await rotate(a)).toBeNull()
+    expect(rowCount()).toBe(0)
+  })
+})
+
+describe('families of one CIMD app are capped together', () => {
+  it('counts every client_id under one origin as one app', async () => {
+    vi.useFakeTimers()
+    for (let i = 0; i < MAX_FAMILIES_PER_USER_CLIENT + 5; i++) {
+      await issueTokens(
+        {
+          ...testParams,
+          clientId: `https://app.example/login-${i}/client.json`,
+        },
+        config,
+      )
+      vi.advanceTimersByTime(10)
+    }
+    expect(rowCount()).toBe(MAX_FAMILIES_PER_USER_CLIENT)
+  })
+})
+
 describe('a family older than 90 days is refused whatever its refresh expiry says', () => {
   it('refuses a token whose family began more than 90 days ago', async () => {
     const result = await issueTokens(testParams, config)

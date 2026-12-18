@@ -50,6 +50,7 @@ import {
 } from 'node:crypto'
 import { SignJWT } from 'jose'
 import { getSigningKeyPair } from './keys'
+import { escapeLike, grantKeyFor } from './grants'
 import { getRefreshKey } from './refresh-key'
 import type { OAuthConfig } from './config'
 import { db, nowMs, transaction } from '@/db'
@@ -96,7 +97,7 @@ export const ROTATION_GRACE_MS = 10_000
 export const MAX_FAMILY_LIFETIME_MS = 90 * 24 * 60 * 60 * 1000
 
 /**
- * Most live families kept per (user, client). Issuing one more ends the oldest, so
+ * Most live families kept per (user, app: a CIMD app is its origin). Issuing one more ends the oldest, so
  * a code-exchange loop by an app the user approved cannot grow the table without
  * bound. Several devices share one client id (the static mcp-claude), hence 50.
  */
@@ -320,6 +321,9 @@ export async function issueTokens(
 
   const familyId = randomUUID()
   const now = nowMs()
+  // One app is one grant key: a CIMD app is its origin, whatever path each login's
+  // client_id carries (the same key /settings/connections revokes by).
+  const appKey = grantKeyFor(params.clientId)
   transaction(() => {
     db.prepare(
       `
@@ -342,9 +346,15 @@ export async function issueTokens(
     db.prepare(
       `DELETE FROM "OauthRefreshToken" WHERE familyId IN (
          SELECT familyId FROM "OauthRefreshToken"
-         WHERE userId = ? AND clientId = ? AND gen IS NOT NULL
+         WHERE userId = ? AND (clientId = ? OR clientId LIKE ? ESCAPE '\\')
+           AND gen IS NOT NULL
          ORDER BY familyCreatedAt DESC, rowid DESC LIMIT -1 OFFSET ?)`,
-    ).run(params.userId, params.clientId, MAX_FAMILIES_PER_USER_CLIENT)
+    ).run(
+      params.userId,
+      appKey,
+      `${escapeLike(appKey)}/%`,
+      MAX_FAMILIES_PER_USER_CLIENT,
+    )
   })
   sweepExpiredAtMostOncePerMinute()
 
@@ -410,7 +420,10 @@ export async function rotateRefreshToken(
   ).run(
     nextGen,
     withinBurst ? (row.graceGen ?? row.gen) : row.gen,
-    now,
+    // rotatedAt is when the burst began: a rotation inside the window keeps it,
+    // so no superseded token is answered later than ROTATION_GRACE_MS after the
+    // first rotation that superseded it.
+    withinBurst ? row.rotatedAt : now,
     expiryFor(row.familyCreatedAt ?? row.createdAt, now, config),
     row.tokenHash,
   )
@@ -476,8 +489,9 @@ async function rotateLegacy(
  * What rotateRefreshToken would do with this token, by one indexed lookup: the
  * family and user of a token that would rotate ('live'), be answered from the
  * grace window ('replay'), or revoke its family ('reuse'); null when it is
- * invalid. The /token limiter counts only a 'live' rotation, against the owner
- * this returns, which a caller can only name by holding a valid token.
+ * invalid. The /token limiters count against the owner this returns, which a
+ * caller can only name by holding a valid token ('live' counts per user and app
+ * too; 'replay' only per login).
  */
 export function peekRefreshToken(
   token: string,
