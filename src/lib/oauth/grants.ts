@@ -85,10 +85,13 @@ export function grantKeyFor(clientId: string): string {
   return new URL(clientId).origin
 }
 
-/** Escape LIKE metacharacters so an origin is matched literally. */
-export function escapeLike(value: string): string {
-  return value.replace(/[\\%_]/g, (c) => `\\${c}`)
-}
+/**
+ * The one match of a user's refresh-token rows to an app: equality on `appKey`,
+ * which issueTokens stores as grantKeyFor(clientId). Revoke, the login cap and the
+ * listing all select rows through this, so no one of them can read an id in a form
+ * the others do not. Bind (userId, appKey) in that order.
+ */
+export const APP_ROWS_WHERE = `userId = ? AND appKey = ?`
 
 /** Look up a user's existing grant for a client. Returns null if none exists. */
 export function getGrant(userId: string, clientId: string): OauthGrant | null {
@@ -143,24 +146,18 @@ export function listGrants(userId: string): Array<OauthGrant> {
  * refresh rather than surviving on its existing refresh token. Idempotent —
  * revoking a non-existent grant is a no-op success.
  *
- * ORIGIN SCOPE (mcp-oauth-open-cimd): grants are keyed by CIMD origin, but
- * refresh tokens are stored against the FULL client_id the token was issued
- * to (src/routes/token.ts). An exact-key delete would therefore leave every
- * refresh token alive after revoking a CIMD grant — the client would keep
- * minting access tokens until its 7-day refresh TTL ran out. So the delete
- * matches the key exactly OR any client_id under `<origin>/`. The trailing
- * slash matters: it stops `https://chatgpt.com` from also matching
- * `https://chatgpt.com.evil.example/...`.
+ * ORIGIN SCOPE (mcp-oauth-open-cimd): grants are keyed by CIMD origin, while a
+ * refresh token row keeps the full client_id it was issued to. Each row also
+ * carries its app key (the origin), so the delete is an equality on that key,
+ * through APP_ROWS_WHERE.
  */
 export function revokeGrant(userId: string, clientId: string): void {
   const key = grantKeyFor(clientId)
-  const originPrefix = `${escapeLike(key)}/%`
   transaction(() => {
-    db.prepare(
-      `DELETE FROM "OauthRefreshToken"
-        WHERE userId = ?
-          AND (clientId = ? OR clientId LIKE ? ESCAPE '\\')`,
-    ).run(userId, key, originPrefix)
+    db.prepare(`DELETE FROM "OauthRefreshToken" WHERE ${APP_ROWS_WHERE}`).run(
+      userId,
+      key,
+    )
     db.prepare(
       `DELETE FROM "OauthGrant" WHERE userId = ? AND clientId = ?`,
     ).run(userId, key)

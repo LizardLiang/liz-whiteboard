@@ -21,6 +21,7 @@
 //      rotate: a new access token and a new refresh token are returned.
 
 import { createFileRoute } from '@tanstack/react-router'
+import type { AccessTokenResult } from '@/lib/oauth/tokens'
 import { oauthError, oauthTooManyRequests } from '@/lib/oauth/http'
 import { createFixedWindowRateLimiter } from '@/lib/rate-limit'
 import { isCimdUrl } from '@/lib/oauth/cimd-origins'
@@ -54,6 +55,29 @@ const _userClientLimiter = createFixedWindowRateLimiter({
 export function _resetTokenRateLimitForTests(): void {
   _familyLimiter.reset()
   _userClientLimiter.reset()
+}
+
+function unknownClient(): Response {
+  return oauthError('invalid_client', 'Unknown client_id', 401)
+}
+
+function tokenResponse(result: AccessTokenResult): Response {
+  return new Response(
+    JSON.stringify({
+      access_token: result.accessToken,
+      token_type: result.tokenType,
+      expires_in: result.expiresIn,
+      refresh_token: result.refreshToken,
+      scope: result.scope,
+    }),
+    {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'no-store',
+      },
+    },
+  )
 }
 
 /** The 429 for a user whose app was issued tokens too often, or null when within the limit. */
@@ -131,7 +155,7 @@ async function handleAuthCodeGrant(body: URLSearchParams): Promise<Response> {
   // caller chose and resolving it fetches it, so it waits until a code issued to
   // that very client_id is held.
   if (!isCimdUrl(clientId) && !(await resolveClient(clientId))) {
-    return oauthError('invalid_client', 'Unknown client_id', 401)
+    return unknownClient()
   }
 
   const authCode = peekAuthCode(code)
@@ -150,7 +174,7 @@ async function handleAuthCodeGrant(body: URLSearchParams): Promise<Response> {
   // Same resolver as /authorize (CIMD → static → DCR DB), for a CIMD client now
   // that the code is known to belong to it.
   if (isCimdUrl(clientId) && !(await resolveClient(clientId))) {
-    return oauthError('invalid_client', 'Unknown client_id', 401)
+    return unknownClient()
   }
 
   // Verify redirect_uri matches the value bound to the code at /authorize
@@ -202,22 +226,7 @@ async function handleAuthCodeGrant(body: URLSearchParams): Promise<Response> {
     `[oauth/token] Issued access token for user=${authCode.userId} client=${clientId}`,
   )
 
-  return new Response(
-    JSON.stringify({
-      access_token: result.accessToken,
-      token_type: result.tokenType,
-      expires_in: result.expiresIn,
-      refresh_token: result.refreshToken,
-      scope: result.scope,
-    }),
-    {
-      status: 200,
-      headers: {
-        'Content-Type': 'application/json',
-        'Cache-Control': 'no-store',
-      },
-    },
-  )
+  return tokenResponse(result)
 }
 
 async function handleRefreshTokenGrant(
@@ -237,6 +246,10 @@ async function handleRefreshTokenGrant(
   )
   const config = getOAuthConfig()
 
+  // A refresh key that cannot be loaded fails here, before any row is read or
+  // written: a legacy token is spent by its first rotation.
+  getRefreshKey()
+
   const invalidGrant = () =>
     oauthError('invalid_grant', 'Refresh token is invalid or expired')
 
@@ -246,7 +259,7 @@ async function handleRefreshTokenGrant(
   const owner = peekRefreshToken(refreshToken, clientId)
   if (!owner) {
     if (!isCimdUrl(clientId) && !(await resolveClient(clientId))) {
-      return oauthError('invalid_client', 'Unknown client_id', 401)
+      return unknownClient()
     }
     return invalidGrant()
   }
@@ -263,7 +276,7 @@ async function handleRefreshTokenGrant(
   // authorization_code grant (see handleAuthCodeGrant above).
   const client = await resolveClient(clientId, { forRefresh: true })
   if (!client) {
-    return oauthError('invalid_client', 'Unknown client_id', 401)
+    return unknownClient()
   }
 
   // Every answer signs an access token, so each counts against its login. Only a
@@ -296,20 +309,5 @@ async function handleRefreshTokenGrant(
 
   console.log(`[oauth/token] Rotated refresh token for client=${clientId}`)
 
-  return new Response(
-    JSON.stringify({
-      access_token: result.accessToken,
-      token_type: result.tokenType,
-      expires_in: result.expiresIn,
-      refresh_token: result.refreshToken,
-      scope: result.scope,
-    }),
-    {
-      status: 200,
-      headers: {
-        'Content-Type': 'application/json',
-        'Cache-Control': 'no-store',
-      },
-    },
-  )
+  return tokenResponse(result)
 }

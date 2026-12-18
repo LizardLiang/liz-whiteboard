@@ -194,8 +194,12 @@ export const uploadHandlers = EditorView.domEventHandlers({
     if (!carriesFiles(event.dataTransfer)) return false
     // Claimed first: CodeMirror's own drop would paste the file bytes as text.
     event.preventDefault()
-    if (config.disabled) return true
     const files = filesFrom(event.dataTransfer)
+    if (config.disabled) {
+      if (files.length > 0)
+        config.notify('Wait until the issue is created, then attach the file.')
+      return true
+    }
     if (files.length === 0) return true
     if (config.upload === null) {
       config.notify('Files cannot be attached here.')
@@ -214,7 +218,10 @@ export const uploadHandlers = EditorView.domEventHandlers({
     // Text and HTML go straight back to CodeMirror untouched.
     if (files.length === 0 || config.upload === null) return false
     event.preventDefault()
-    if (config.disabled) return true
+    if (config.disabled) {
+      config.notify('Wait until the issue is created, then attach the file.')
+      return true
+    }
     runUpload(view, files, view.state.selection.main.head, {
       ...config,
       upload: config.upload,

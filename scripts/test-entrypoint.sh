@@ -363,6 +363,68 @@ run_ep root DATABASE_URL=file:/app/data/app.db
 verdict "R5-1: no volume, restart" boot "$RC" "$OUT"
 [ "$(owner /app/data/attachments)" = "bun" ] && pass "R5-1: no volume, attachments created for bun" || fail "R5-1: no volume attachments owner"
 
+# --- R24-S2: key files are copied by root, the host files stay as they were -----
+# The stub server reports what "bun" sees: the key paths it was given, whether it
+# can read each, and whether it can write into their directory.
+key_stub() {
+  cat >/stub/bun <<'STUB'
+#!/bin/sh
+echo "SERVER STARTED uid=$(id -u)"
+for v in OAUTH_SIGNING_KEY_FILE OAUTH_REFRESH_KEY_FILE; do
+  eval "p=\${$v:-}"
+  [ -n "$p" ] || continue
+  if content="$(cat "$p" 2>/dev/null)"; then echo "KEY $v path=$p content=$content"; else echo "KEY $v path=$p UNREADABLE"; fi
+  d="$(dirname "$p")"
+  if (touch "$d/probe") 2>/dev/null; then echo "DIR $v WRITABLE"; fi
+done
+STUB
+  chmod +x /stub/bun
+}
+host_keys() {
+  mkdir -p /host
+  printf 'SIGNING-SECRET' >/host/oauth-private.pem
+  printf 'REFRESH-SECRET-0123456789abcdef0123456789' >/host/oauth-refresh.key
+  chown 1001:1001 /host/oauth-private.pem /host/oauth-refresh.key
+  chmod 0600 /host/oauth-private.pem /host/oauth-refresh.key
+}
+reset
+rm -rf /run/liz-keys /host
+key_stub
+host_keys
+run_ep root DATABASE_URL=file:/app/data/app.db OAUTH_SIGNING_KEY_FILE=/host/oauth-private.pem OAUTH_REFRESH_KEY_FILE=/host/oauth-refresh.key
+verdict "R24-S2: root, key files owned by another uid, boots" boot "$RC" "$OUT"
+case "$OUT" in *"content=SIGNING-SECRET"*) pass "R24-S2: bun reads the signing key" ;; *) fail "R24-S2: signing key not readable by bun :: $OUT" ;; esac
+case "$OUT" in *"content=REFRESH-SECRET-0123456789abcdef0123456789"*) pass "R24-S2: bun reads the refresh key" ;; *) fail "R24-S2: refresh key not readable by bun :: $OUT" ;; esac
+case "$OUT" in *"path=/run/liz-keys/oauth-signing.pem"*"path=/run/liz-keys/oauth-refresh.key"*) pass "R24-S2: both variables point at the copies" ;; *) fail "R24-S2: variables not repointed :: $OUT" ;; esac
+case "$OUT" in *WRITABLE*) fail "R24-S2: bun can write into the key directory" ;; *) pass "R24-S2: bun cannot write into the key directory" ;; esac
+[ "$(stat -c '%u %a' /host/oauth-private.pem)" = "1001 600" ] && [ "$(stat -c '%u %a' /host/oauth-refresh.key)" = "1001 600" ] && pass "R24-S2: the host key files keep their owner and mode" || fail "R24-S2: host key files changed"
+[ "$(stat -c '%U %a' /run/liz-keys/oauth-signing.pem)" = "bun 400" ] && [ "$(stat -c '%U %a' /run/liz-keys/oauth-refresh.key)" = "bun 400" ] && pass "R24-S2: the copies are bun-owned 0400" || fail "R24-S2: copy owner or mode"
+[ "$(stat -c '%u %a' /run/liz-keys)" = "0 755" ] && pass "R24-S2: the key directory is root-owned" || fail "R24-S2: key directory owner/mode"
+# a restart finds the copies from the last start and replaces them
+printf 'ROTATED-SECRET' >/host/oauth-private.pem
+run_ep root DATABASE_URL=file:/app/data/app.db OAUTH_SIGNING_KEY_FILE=/host/oauth-private.pem
+case "$OUT" in *"content=ROTATED-SECRET"*) pass "R24-S2: a restart copies the current key" ;; *) fail "R24-S2: restart kept the old copy :: $OUT" ;; esac
+# a path that is not a regular file stops the boot with its name
+mkdir -p /host/dir-not-file
+run_ep root DATABASE_URL=file:/app/data/app.db OAUTH_REFRESH_KEY_FILE=/host/dir-not-file
+verdict "R24-S2: a key path that is a directory refuses" refuse "$RC" "$OUT"
+case "$OUT" in *"OAUTH_REFRESH_KEY_FILE=/host/dir-not-file is not a regular file"*) pass "R24-S2: the refusal names the variable and path" ;; *) fail "R24-S2: refusal message :: $OUT" ;; esac
+run_ep root DATABASE_URL=file:/app/data/app.db OAUTH_REFRESH_KEY_FILE=/host/missing.key
+verdict "R24-S2: a missing key file refuses" refuse "$RC" "$OUT"
+# a link to a regular file (a Kubernetes secret) is followed
+ln -s /host/oauth-refresh.key /host/link.key
+run_ep root DATABASE_URL=file:/app/data/app.db OAUTH_REFRESH_KEY_FILE=/host/link.key
+verdict "R24-S2: a link to a key file boots" boot "$RC" "$OUT"
+case "$OUT" in *"content=REFRESH-SECRET"*) pass "R24-S2: the link's content was copied" ;; *) fail "R24-S2: link content :: $OUT" ;; esac
+# no key variable: nothing is made
+rm -rf /run/liz-keys
+run_ep root DATABASE_URL=file:/app/data/app.db
+[ ! -e /run/liz-keys ] && pass "R24-S2: no key file set, no key directory" || fail "R24-S2: key directory made without a key file"
+# started as bun (--user): the variables are left alone
+run_ep bun DATABASE_URL=file:/app/data/app.db OAUTH_REFRESH_KEY_FILE=/host/oauth-refresh.key
+case "$OUT" in *"path=/host/oauth-refresh.key"*) pass "R24-S2: --user leaves the path as given" ;; *) fail "R24-S2: --user path :: $OUT" ;; esac
+rm -rf /host /run/liz-keys
+
 # root never runs a binary found through the caller's PATH
 reset
 mkdir -p /plant

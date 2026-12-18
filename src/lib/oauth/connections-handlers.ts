@@ -31,7 +31,7 @@ export async function listConnectedAppsHandler(
   { user }: AuthContext,
   _data: undefined,
 ): Promise<{ apps: Array<ConnectedApp> }> {
-  const { listGrants, grantKeyFor } = await import('./grants')
+  const { listGrants } = await import('./grants')
   const { listRefreshClients } = await import('./tokens')
   const { getOAuthConfig, findClient } = await import('./config')
 
@@ -52,12 +52,13 @@ export async function listConnectedAppsHandler(
   const config = getOAuthConfig()
   const listed = new Set(apps.map((app) => app.clientId))
   for (const login of listRefreshClients(user.id)) {
-    const key = grantKeyFor(login.clientId)
+    // login.clientId is the app key the rows are stored and revoked under.
+    const key = login.clientId
     if (listed.has(key)) continue
     listed.add(key)
     apps.push({
       clientId: key,
-      clientName: findClient(login.clientId, config)?.name ?? key,
+      clientName: findClient(key, config)?.name ?? key,
       scopes: login.scope.split(' ').filter(Boolean),
       grantedAt: login.since,
     })

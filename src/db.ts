@@ -223,12 +223,47 @@ addColumnIfMissing(db, 'OauthGrant', 'clientName', 'TEXT')
 addColumnIfMissing(db, 'OauthRefreshToken', 'rotatedAt', 'INTEGER')
 
 // Hermes round 23 (R23-S1): one row per login family, with a generation counter
-// (gen), the oldest generation answered inside the grace window (graceGen) and the
-// family's start (familyCreatedAt). NULL on a row written before this change, which
-// stays a single legacy token until it expires (see src/lib/oauth/tokens.ts).
+// (gen), the generations answered inside the grace window with the time each was
+// superseded (superseded) and the family's start (familyCreatedAt). NULL on a row
+// written before this change, which stays a single legacy token until it expires
+// (see src/lib/oauth/tokens.ts).
 addColumnIfMissing(db, 'OauthRefreshToken', 'gen', 'INTEGER')
-addColumnIfMissing(db, 'OauthRefreshToken', 'graceGen', 'INTEGER')
+addColumnIfMissing(db, 'OauthRefreshToken', 'superseded', 'TEXT')
 addColumnIfMissing(db, 'OauthRefreshToken', 'familyCreatedAt', 'INTEGER')
+// Hermes round 24 (R24-S1): every row carries its app key, matched by equality.
+addColumnIfMissing(db, 'OauthRefreshToken', 'appKey', 'TEXT')
+
+/**
+ * The app key of a row stored before the column existed: the origin of a client_id
+ * that is an http(s) URL, whatever its form (a row written before CIMD ids had to be
+ * canonical can hold https://h:443/x or https://h?x, which no later check
+ * accepts but whose rows must still be revoked and counted), else the id itself.
+ */
+function appKeyOfStoredClientId(clientId: string): string {
+  try {
+    const url = new URL(clientId)
+    if (url.protocol === 'https:' || url.protocol === 'http:') return url.origin
+  } catch {
+    // not a URL: a static or DCR id, keyed verbatim
+  }
+  return clientId
+}
+
+/** Fill appKey on every refresh-token row that has none. Idempotent; exported for tests. */
+export function backfillRefreshTokenAppKeys(database: SqliteDatabase): void {
+  const ids = database
+    .prepare(
+      `SELECT DISTINCT clientId FROM "OauthRefreshToken" WHERE appKey IS NULL`,
+    )
+    .all() as Array<{ clientId: string }>
+  const setAppKey = database.prepare(
+    `UPDATE "OauthRefreshToken" SET appKey = ? WHERE appKey IS NULL AND clientId = ?`,
+  )
+  for (const { clientId } of ids) {
+    setAppKey.run(appKeyOfStoredClientId(clientId), clientId)
+  }
+}
+backfillRefreshTokenAppKeys(db)
 
 // Additive column migration (Hermes round 21, R21-S3): OauthClient gained
 // `lastSeenAt`, set at /authorize so eviction leaves a client mid-consent alone.

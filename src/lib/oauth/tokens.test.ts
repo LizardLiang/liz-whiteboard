@@ -577,3 +577,117 @@ describe('listRefreshClients', () => {
     expect(listed[0].scope).toBe('whiteboard')
   })
 })
+
+describe('every generation gets its own grace window (R24-1)', () => {
+  it('B superseded at t0+4 s is answered at t0+11 s, though A (superseded at t0) is reuse', async () => {
+    vi.useFakeTimers()
+    const a = (await issueTokens(testParams, config)).refreshToken
+    const b = await rotated(a)
+    vi.advanceTimersByTime(4000)
+    const c = await rotated(b)
+    vi.advanceTimersByTime(7000)
+    expect((await rotate(b))!.refreshToken).toBe(c)
+    expect(await rotate(a)).toBeNull()
+    expect(rowCount()).toBe(0)
+  })
+
+  it('B is reuse once 10 s have passed since it was superseded', async () => {
+    vi.useFakeTimers()
+    const a = (await issueTokens(testParams, config)).refreshToken
+    const b = await rotated(a)
+    vi.advanceTimersByTime(4000)
+    await rotated(b)
+    vi.advanceTimersByTime(ROTATION_GRACE_MS + 1000)
+    expect(await rotate(b)).toBeNull()
+  })
+
+  it('remembers few generations however often the family rotates', async () => {
+    let token = (await issueTokens(testParams, config)).refreshToken
+    for (let i = 0; i < 40; i++) token = await rotated(token)
+    const row = db
+      .prepare(`SELECT superseded FROM "OauthRefreshToken"`)
+      .get() as {
+      superseded: string
+    }
+    expect(
+      (JSON.parse(row.superseded) as Array<unknown>).length,
+    ).toBeLessThanOrEqual(16)
+  })
+})
+
+describe('the whole token is compared (R24-S7)', () => {
+  it('refuses a token whose mac is padded, in standard base64, or has stray characters', async () => {
+    const result = await issueTokens(testParams, config)
+    const [v, family, gen, mac] = result.refreshToken.split('.')
+    const standard = Buffer.from(mac, 'base64url').toString('base64')
+    for (const variant of [
+      `${mac}=`,
+      standard,
+      `${mac.slice(0, 5)}!!${mac.slice(5)}`,
+    ]) {
+      expect(await rotate(`${v}.${family}.${gen}.${variant}`)).toBeNull()
+    }
+    expect(await rotate(result.refreshToken)).not.toBeNull()
+  })
+})
+
+describe('an app is matched by its stored key, not by its raw client_id (R24-S1)', () => {
+  const RAW_FORMS = [
+    'https://evil.example:443/c.json',
+    'https://evil.example?c',
+    'https://evil.example\\c.json',
+    'https://evil.example/c.json',
+  ]
+
+  it('revokeGrant ends every login of the app and the cap counts them as one app', async () => {
+    const { revokeGrant } = await import('./grants')
+    for (const raw of RAW_FORMS) {
+      await issueTokens({ ...testParams, clientId: raw }, config)
+    }
+    // Rows stored before ids had to be canonical carry no appKey: the boot backfill gives them one.
+    db.prepare(`UPDATE "OauthRefreshToken" SET appKey = NULL`).run()
+    const { backfillRefreshTokenAppKeys } = await import('@/db')
+    backfillRefreshTokenAppKeys(db)
+    const keys = db
+      .prepare(`SELECT DISTINCT appKey FROM "OauthRefreshToken"`)
+      .all()
+    expect(keys).toEqual([{ appKey: 'https://evil.example' }])
+    expect(listRefreshClients('user-1').map((l) => l.clientId)).toEqual([
+      'https://evil.example',
+    ])
+    revokeGrant('user-1', 'https://evil.example')
+    expect(rowCount()).toBe(0)
+  })
+
+  it('a backfilled row counts toward the cap', async () => {
+    vi.useFakeTimers()
+    const { backfillRefreshTokenAppKeys } = await import('@/db')
+    for (let i = 0; i < MAX_FAMILIES_PER_USER_CLIENT; i++) {
+      await issueTokens(
+        { ...testParams, clientId: 'https://evil.example:443/c.json' },
+        config,
+      )
+      vi.advanceTimersByTime(10)
+    }
+    db.prepare(`UPDATE "OauthRefreshToken" SET appKey = NULL`).run()
+    backfillRefreshTokenAppKeys(db)
+    for (let i = 0; i < 5; i++) {
+      await issueTokens(
+        { ...testParams, clientId: 'https://evil.example/c.json' },
+        config,
+      )
+      vi.advanceTimersByTime(10)
+    }
+    expect(rowCount()).toBe(MAX_FAMILIES_PER_USER_CLIENT)
+  })
+
+  it('keeps static and DCR ids as their own key', async () => {
+    const { backfillRefreshTokenAppKeys } = await import('@/db')
+    await issueTokens(testParams, config)
+    db.prepare(`UPDATE "OauthRefreshToken" SET appKey = NULL`).run()
+    backfillRefreshTokenAppKeys(db)
+    expect(db.prepare(`SELECT appKey FROM "OauthRefreshToken"`).get()).toEqual({
+      appKey: 'mcp-claude',
+    })
+  })
+})

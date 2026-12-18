@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import {
   _resetGrantStoreForTests,
   getGrant,
+  grantKeyFor,
   listGrants,
   revokeGrant,
   scopeCovers,
@@ -101,8 +102,8 @@ describe('revokeGrant', () => {
     db.prepare(
       `
       INSERT INTO "OauthRefreshToken"
-        (tokenHash, familyId, userId, clientId, scope, resource, rotated, expiresAt, createdAt)
-      VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+        (tokenHash, familyId, userId, clientId, scope, resource, rotated, expiresAt, createdAt, appKey)
+      VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
     `,
     ).run(
       'test-token-hash',
@@ -113,14 +114,15 @@ describe('revokeGrant', () => {
       'http://localhost:8080/mcp',
       nowMs() + 1000 * 60 * 60,
       nowMs(),
+      'client-abc',
     )
 
     // A refresh token for a DIFFERENT client must survive the revoke.
     db.prepare(
       `
       INSERT INTO "OauthRefreshToken"
-        (tokenHash, familyId, userId, clientId, scope, resource, rotated, expiresAt, createdAt)
-      VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+        (tokenHash, familyId, userId, clientId, scope, resource, rotated, expiresAt, createdAt, appKey)
+      VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
     `,
     ).run(
       'other-token-hash',
@@ -131,6 +133,7 @@ describe('revokeGrant', () => {
       'http://localhost:8080/mcp',
       nowMs() + 1000 * 60 * 60,
       nowMs(),
+      'client-other',
     )
 
     revokeGrant(userId, 'client-abc')
@@ -170,8 +173,8 @@ describe('origin-scoped CIMD grants (mcp-oauth-open-cimd)', () => {
     db.prepare(
       `
       INSERT INTO "OauthRefreshToken"
-        (tokenHash, familyId, userId, clientId, scope, resource, rotated, expiresAt, createdAt)
-      VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+        (tokenHash, familyId, userId, clientId, scope, resource, rotated, expiresAt, createdAt, appKey)
+      VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
     `,
     ).run(
       hash,
@@ -182,6 +185,7 @@ describe('origin-scoped CIMD grants (mcp-oauth-open-cimd)', () => {
       'https://example.test/mcp',
       nowMs() + 60_000,
       nowMs(),
+      grantKeyFor(clientId),
     )
   }
 

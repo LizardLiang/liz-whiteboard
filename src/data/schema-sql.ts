@@ -188,24 +188,27 @@ CREATE TABLE IF NOT EXISTS "OauthRefreshToken" (
     "scope"      TEXT    NOT NULL,
     "resource"   TEXT    NOT NULL,
     "rotated"    INTEGER NOT NULL DEFAULT 0,
-    -- Set the moment the rotated flag flips to 1. Nullable: live (rotated=0)
-    -- rows never have this set. Drives the idempotent-replay grace window in
-    -- rotateRefreshToken() (oauth-refresh-rotation-race) - see src/lib/oauth/tokens.ts.
+    -- Set the moment a legacy row (one token stored by its hash) is rotated.
+    -- Nullable: chain rows and live legacy rows never have it. Drives the
+    -- idempotent-replay grace window for a legacy token - see src/lib/oauth/tokens.ts.
     "rotatedAt"  INTEGER,
     "expiresAt"  INTEGER NOT NULL,
     "createdAt"  INTEGER NOT NULL DEFAULT (unixepoch('now') * 1000),
     -- One row per login family: tokenHash is "family:<familyId>", "gen" the current
-    -- generation of its refresh token, "graceGen" the oldest superseded generation
-    -- still answered inside the grace window, "familyCreatedAt" when the family
-    -- began (the 90-day limit counts from it). All three are NULL on a legacy row,
-    -- which is one token stored by its hash. See src/lib/oauth/tokens.ts.
+    -- generation of its refresh token, "superseded" a JSON list of [generation,
+    -- supersededAt] for the generations still answered inside the grace window,
+    -- "familyCreatedAt" when the family began (the 90-day limit counts from it). All
+    -- three are NULL on a legacy row, which is one token stored by its hash.
+    -- "appKey" is grantKeyFor(clientId) on every row; revoke, the per-app cap and
+    -- the Settings listing match by equality on it. See src/lib/oauth/tokens.ts.
     "gen"             INTEGER,
-    "graceGen"        INTEGER,
-    "familyCreatedAt" INTEGER
+    "superseded"      TEXT,
+    "familyCreatedAt" INTEGER,
+    "appKey"          TEXT
 );
 
 CREATE INDEX IF NOT EXISTS "OauthRefreshToken_familyId_idx" ON "OauthRefreshToken"("familyId");
-CREATE INDEX IF NOT EXISTS "OauthRefreshToken_userId_idx"    ON "OauthRefreshToken"("userId");
+CREATE INDEX IF NOT EXISTS "OauthRefreshToken_userId_idx"   ON "OauthRefreshToken"("userId");
 CREATE INDEX IF NOT EXISTS "OauthRefreshToken_expiresAt_idx" ON "OauthRefreshToken"("expiresAt");
 DROP INDEX IF EXISTS "OauthRefreshToken_clientId_idx";
 

@@ -7,6 +7,7 @@
 // Scenarios (spec-delta .claude/feature/2026-12-15-issue-tracking-board/spec-delta/issue-tracker.md):
 //   - "Paste into a new issue", "Uploaded file has no execute permission",
 //     "Active content is refused"
+import { execFileSync } from 'node:child_process'
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 
@@ -28,6 +29,18 @@ async function createBoard(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Create', exact: true }).click()
   await expect(page).toHaveURL(/\/issues\//)
   await expect(page.getByRole('heading', { name })).toBeVisible()
+}
+
+/** How many issues carry this exact title, read from the e2e database by Bun (bun:sqlite). */
+function issueCountTitled(title: string): number {
+  const out = execFileSync('bun', ['run', 'e2e/count-issues.ts'], {
+    env: { ...process.env, ISSUE_TITLE: title },
+    encoding: 'utf8',
+  })
+  if (!/^\d+$/.test(out.trim())) {
+    throw new Error(`count-issues printed ${JSON.stringify(out)}`)
+  }
+  return Number(out.trim())
 }
 
 /** Dispatches a paste of one file onto the notes editor, as a screenshot paste does. */
@@ -147,6 +160,38 @@ test.describe('Issue attachments', () => {
     await page.waitForTimeout(1500)
     await expect(
       page.getByTestId('issue-row').filter({ hasText: 'Closed mid-upload' }),
+    ).toHaveCount(0)
+  })
+
+  test('Leaving the page with Back while its upload is held creates no issue (R24-2)', async ({
+    page,
+  }) => {
+    await createBoard(page)
+    await page.getByRole('button', { name: /^New issue/ }).click()
+    await page.getByLabel('Title').fill('Back mid-upload')
+    const uploads = await holdUploads(page)
+    await pasteFile(page, {
+      name: 'back.png',
+      type: 'image/png',
+      base64: PNG_B64,
+    })
+    await expect(page.getByRole('dialog').locator('.cm-content')).toContainText(
+      'uploading',
+    )
+    await page.keyboard.press('Control+Enter')
+    await page.waitForTimeout(300)
+    await page.goBack()
+    await expect(page).not.toHaveURL(/\/issues\//)
+    await expect(page.getByRole('dialog')).toBeHidden()
+
+    uploads.release(0)
+    await page.waitForTimeout(1500)
+    // Read the database, not the page: a cached board would hide a created issue.
+    expect(issueCountTitled('Back mid-upload')).toBe(0)
+    await page.goForward()
+    await expect(page).toHaveURL(/\/issues\//)
+    await expect(
+      page.getByTestId('issue-row').filter({ hasText: 'Back mid-upload' }),
     ).toHaveCount(0)
   })
 

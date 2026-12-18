@@ -14,6 +14,7 @@ import { _resetCodesForTests, issueAuthCode } from '@/lib/oauth/codes'
 import { _resetRefreshKeyForTests } from '@/lib/oauth/refresh-key'
 import {
   ROTATION_GRACE_MS,
+  _insertLegacyRefreshTokenForTests,
   _resetTokenStoresForTests,
   issueTokens,
 } from '@/lib/oauth/tokens'
@@ -22,9 +23,9 @@ import { db } from '@/db'
 
 const cimdFetches = vi.hoisted(() => ({ calls: [] as Array<string> }))
 vi.mock('@/lib/oauth/cimd', () => ({
-  resolveCimdClient: async (clientId: string) => {
+  resolveCimdClient: (clientId: string) => {
     cimdFetches.calls.push(clientId)
-    return null
+    return Promise.resolve(null)
   },
 }))
 
@@ -279,4 +280,52 @@ describe('POST /token: rows', () => {
     }
     expect(rows()).toBe(1)
   })
+})
+
+describe('POST /token: a refresh key that cannot be loaded spends nothing (R24-S5)', () => {
+  it('leaves a legacy token usable when the key is bad, and it refreshes once the key is fixed', async () => {
+    const clientId = newClient()
+    const legacy = _insertLegacyRefreshTokenForTests(
+      {
+        userId: 'user-1',
+        clientId,
+        scope: 'whiteboard',
+        resource: 'http://localhost/mcp',
+      },
+      getOAuthConfig(),
+    )
+    vi.stubEnv('OAUTH_REFRESH_KEY', 'short')
+    _resetRefreshKeyForTests()
+    await expect(post({ request: refresh(legacy, clientId) })).rejects.toThrow(
+      /at least 32/,
+    )
+    const stillLegacy = db
+      .prepare(`SELECT rotated FROM "OauthRefreshToken"`)
+      .all() as Array<{ rotated: number }>
+    expect(stillLegacy).toEqual([{ rotated: 0 }])
+
+    vi.stubEnv('OAUTH_REFRESH_KEY', 'k'.repeat(48))
+    _resetRefreshKeyForTests()
+    const res = await post({ request: refresh(legacy, clientId) })
+    expect(res.status).toBe(200)
+  })
+})
+
+describe('POST /token: a stored non-canonical CIMD client_id is refused (R24-S1)', () => {
+  it.each([
+    'https://evil.example:443/c.json',
+    'https://evil.example?c',
+    'https://evil.example\\c.json',
+  ])(
+    'answers 401 invalid_client for a refresh under %s, and fetches nothing',
+    async (raw) => {
+      const token = await newToken(raw)
+      const res = await post({ request: refresh(token, raw) })
+      expect(res.status).toBe(401)
+      expect(((await res.json()) as { error: string }).error).toBe(
+        'invalid_client',
+      )
+      expect(cimdFetches.calls).toEqual([])
+    },
+  )
 })

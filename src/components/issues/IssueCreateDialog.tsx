@@ -3,7 +3,7 @@
 // labels, milestone, start and due dates, and an optional parent. Ctrl+Enter
 // submits from any field, the editor included.
 
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { MarkdownEditor } from './editor/MarkdownEditor'
 import { LabelChip } from './issue-visuals'
 import type { UploadFile } from './editor/uploads'
@@ -75,6 +75,8 @@ export function IssueCreateDialog({
   const [startDate, setStartDate] = useState('')
   const [dueDate, setDueDate] = useState('')
   const [busy, setBusy] = useState(false)
+  // True while onCreate runs; Cancel does nothing then, so it is disabled.
+  const [creating, setCreating] = useState(false)
   // The notes as last typed or settled by the editor. The state above is a render
   // behind: an upload settles from a promise callback, so a submit that follows
   // it at once would still see the placeholder.
@@ -100,6 +102,14 @@ export function IssueCreateDialog({
   // still waiting for a pasted file then ends without creating the issue, whose
   // editor is gone and would hold the upload placeholder in place of the file.
   const closedRef = useRef(false)
+  // The dialog also ends when its parent unmounts it (browser Back, a route change):
+  // a submit still waiting for a file must not create the issue then either.
+  useEffect(() => {
+    closedRef.current = false
+    return () => {
+      closedRef.current = true
+    }
+  }, [])
   // True while onCreate runs: that issue will exist, so the dialog stays until it
   // answers.
   const creatingRef = useRef(false)
@@ -123,6 +133,7 @@ export function IssueCreateDialog({
       if (closedRef.current) return
       const finalNotes = notesRef.current
       creatingRef.current = true
+      setCreating(true)
       const created = await onCreate({
         title: title.trim(),
         notes: finalNotes.length > 0 ? finalNotes : undefined,
@@ -134,10 +145,10 @@ export function IssueCreateDialog({
         dueDate: dueDate === '' ? undefined : dueDate,
         parentId: parent?.id,
       })
-      creatingRef.current = false
       if (created) onClose()
     } finally {
       creatingRef.current = false
+      setCreating(false)
       setBusy(false)
     }
   }
@@ -296,7 +307,7 @@ export function IssueCreateDialog({
           )}
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={close}>
+          <Button variant="outline" disabled={creating} onClick={close}>
             Cancel
           </Button>
           <Button disabled={!canSubmit} onClick={() => void submit()}>

@@ -18,6 +18,7 @@ import { initializeSocketIO } from './src/routes/api/collaboration'
 import { ensureDefaultCsp } from './src/lib/csp'
 import { decodeRequestPath } from './src/lib/request-path'
 import { assertDeploymentOriginsOrExit } from './src/lib/net/origins'
+import { assertOAuthKeysOrExit } from './src/lib/oauth/boot-check'
 import type { ServerResponse } from 'node:http'
 
 const port = Number(process.env.PORT) || 3000
@@ -118,6 +119,9 @@ const server = createServer(async (req, res) => {
 // NODE_ENV at load time: every rule reads it when a request arrives.
 process.env.NODE_ENV = 'production'
 assertDeploymentOriginsOrExit('server')
+// A configured refresh or signing key that cannot be loaded stops the boot, so it is
+// never found by the first /token request.
+await assertOAuthKeysOrExit()
 
 // Attach Socket.IO to the HTTP server (sets up namespaces, auth, etc.). A throw
 // here is a failed boot: nothing below is installed yet, so the process dies

@@ -178,6 +178,37 @@ mounted_noexec() {
     }' /proc/mounts 2>/dev/null
 }
 
+# Where the root phase puts its copies of the key files: a directory root makes
+# anew on every start, which "bun" can enter but not write to.
+KEY_DIR=/run/liz-keys
+
+# stage_key_file VAR NAME: when the variable VAR names a key file, copy it as NAME
+# into KEY_DIR (mode 0400, owned by "bun", made under umask 077 so it is never
+# readable by anyone else, even for a moment) and point VAR at the copy. The host
+# file keeps its owner and mode. A path that is not a regular file, or that root
+# cannot read, stops the boot with its name instead of failing at the first
+# /token request.
+stage_key_file() {
+  eval "_src=\${$1:-}"
+  [ -n "$_src" ] || return 0
+  [ -f "$_src" ] ||
+    die "$1=$_src is not a regular file (a missing key file mounted into a container becomes a directory; create the key file on the host first)"
+  if [ ! -d "$KEY_DIR" ]; then
+    # Anything left at the path, a link included, is removed before the directory
+    # is made: /run belongs to root, so nothing "bun" controls can be there.
+    rm -rf "$KEY_DIR"
+    (umask 022 && mkdir "$KEY_DIR") || die "cannot create $KEY_DIR for the key files"
+  fi
+  _dst="$KEY_DIR/$2"
+  rm -f "$_dst"
+  (umask 077 && cat "$_src" >"$_dst") ||
+    die "$1=$_src cannot be read by root, so the app could not read it either"
+  chown "$RUN_USER:$RUN_USER" "$_dst" || die "cannot hand $_dst to $RUN_USER"
+  chmod 0400 "$_dst"
+  eval "$1=\$_dst"
+  export "$1"
+}
+
 APP_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 # Resolve the directories exactly as the app does (src/db.ts resolveDbPath and
 # src/lib/issue-attachments/storage.ts attachmentsDir): DATABASE_URL defaults to
@@ -280,6 +311,11 @@ if [ "$(id -u)" = "0" ]; then
         warn "could not change the owner of some files under $ATT_DIR"
     fi
   fi
+  # The OAuth key files are copied while still root, so a key that only root (or
+  # the operator) can read, whatever its owner on the host, is readable by "bun"
+  # without the host file being handed to any uid.
+  stage_key_file OAUTH_SIGNING_KEY_FILE oauth-signing.pem
+  stage_key_file OAUTH_REFRESH_KEY_FILE oauth-refresh.key
   SETPRIV="$(command -v setpriv)" || die "setpriv is not installed"
   PATH="$ORIG_PATH"
   export PATH

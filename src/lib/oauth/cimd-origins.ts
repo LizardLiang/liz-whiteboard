@@ -146,6 +146,15 @@ export function getCimdTestOrigins(): Array<string> {
  *
  * Same blast radius as the address exemption above: only origins someone
  * explicitly named, and never in production.
+ *
+ * CANONICAL FORM ONLY. The client_id is stored and matched as the app wrote it,
+ * while its origin is what revoke, the login cap and Settings key on. An id the URL
+ * parser rewrites (`https://h:443/x`, `https://h?x`, `https://h\x`, a tab inside,
+ * a unicode host) has an origin that is not a prefix of the id, so rows stored
+ * under it would escape every one of those. The CIMD draft asks for a path, no
+ * userinfo, no dot segments and no fragment, and says a query should not be used; this
+ * accepts an id only when it equals its own serialization, has a path, and has no
+ * userinfo, query or fragment (an IDN host is accepted in its xn-- form only).
  */
 export function isCimdUrl(value: string): boolean {
   let url: URL
@@ -154,6 +163,9 @@ export function isCimdUrl(value: string): boolean {
   } catch {
     return false
   }
+  if (url.href !== value || !value.startsWith(`${url.origin}/`)) return false
+  if (url.username || url.password) return false
+  if (value.includes('?') || value.includes('#')) return false
   if (url.protocol === 'https:') return true
   if (url.protocol !== 'http:') return false
   return getCimdTestOrigins().includes(url.origin)

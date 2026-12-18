@@ -26,6 +26,8 @@
 //   Reuse detection lasts as long as the row does, however many times the family
 //   has rotated. A family also ends MAX_FAMILY_LIFETIME_MS after it was created,
 //   whatever its refresh expiry, so no stolen family lives for ever.
+//   The row also keeps appKey (grantKeyFor(clientId)); revoke, the per-app cap and
+//   the Settings listing select rows by equality on it (APP_ROWS_WHERE).
 //
 // LEGACY TOKENS: before this format a refresh token was a random string stored by
 //   its hash, one row per token (gen IS NULL). Such a row is still accepted until
@@ -39,7 +41,8 @@
 //   moments after a winner rotated it. A token of a generation superseded within
 //   ROTATION_GRACE_MS is answered with the family's current refresh token (the
 //   same one the winner got) and a new access token, in any process, from the
-//   row alone.
+//   row alone. The row remembers the time each generation was superseded, so every
+//   generation has its own full window and none is answered later than that.
 
 import {
   createHash,
@@ -50,7 +53,7 @@ import {
 } from 'node:crypto'
 import { SignJWT } from 'jose'
 import { getSigningKeyPair } from './keys'
-import { escapeLike, grantKeyFor } from './grants'
+import { APP_ROWS_WHERE, grantKeyFor } from './grants'
 import { getRefreshKey } from './refresh-key'
 import type { OAuthConfig } from './config'
 import { db, nowMs, transaction } from '@/db'
@@ -77,13 +80,18 @@ interface RefreshTokenRow {
   createdAt: number
   /** Current generation of a family's chain row; null on a legacy row. */
   gen: number | null
-  /** Oldest generation still answered inside the grace window. */
-  graceGen: number | null
+  /**
+   * JSON `[[generation, supersededAt], ...]`: the generations this row moved past
+   * within the last ROTATION_GRACE_MS, each with the time it was superseded.
+   */
+  superseded: string | null
   /** When the family began; the 90-day limit counts from here. */
   familyCreatedAt: number | null
+  /** The app this login belongs to, grantKeyFor(clientId); rows are matched by equality on it. */
+  appKey: string | null
 }
 
-const ROW_COLUMNS = `tokenHash, familyId, userId, clientId, scope, resource, rotated, rotatedAt, expiresAt, createdAt, gen, graceGen, familyCreatedAt`
+const ROW_COLUMNS = `tokenHash, familyId, userId, clientId, scope, resource, rotated, rotatedAt, expiresAt, createdAt, gen, superseded, familyCreatedAt, appKey`
 
 /**
  * How long after a rotation a replay of the superseded token is treated as a
@@ -97,11 +105,14 @@ export const ROTATION_GRACE_MS = 10_000
 export const MAX_FAMILY_LIFETIME_MS = 90 * 24 * 60 * 60 * 1000
 
 /**
- * Most live families kept per (user, app: a CIMD app is its origin). Issuing one more ends the oldest, so
- * a code-exchange loop by an app the user approved cannot grow the table without
- * bound. Several devices share one client id (the static mcp-claude), hence 50.
+ * Most live logins kept per user and app (a CIMD app is its origin). A 51st login
+ * ends the oldest, so an approved app cannot grow the table without bound.
+ * Several devices share one client id (the static mcp-claude), hence 50.
  */
 export const MAX_FAMILIES_PER_USER_CLIENT = 50
+
+/** Most superseded generations a row remembers; /token's family limit keeps it far below this. */
+const MAX_SUPERSEDED = 16
 
 const EXPIRED_SWEEP_MIN_INTERVAL_MS = 60_000
 
@@ -140,15 +151,38 @@ function parseRefreshToken(
   if (!token.startsWith(TOKEN_PREFIX)) return null
   const parts = token.slice(TOKEN_PREFIX.length).split('.')
   if (parts.length !== 3) return null
-  const [familyId, genText, mac] = parts
+  const [familyId, genText] = parts
   if (!UUID_RE.test(familyId) || !GEN_RE.test(genText)) return null
   const gen = Number(genText)
-  const given = Buffer.from(mac, 'base64url')
-  const expected = macFor(familyId, gen)
+  // The whole token is compared with the one canonical token for this family and
+  // generation, so padding, `+/` and stray characters in the mac do not decode to it.
+  const expected = Buffer.from(refreshTokenFor(familyId, gen))
+  const given = Buffer.from(token)
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
     return null
   }
   return { familyId, gen }
+}
+
+/** The generations a row moved past inside the grace window, with their times. */
+function supersededOf(
+  row: RefreshTokenRow,
+  now: number,
+): Array<[number, number]> {
+  if (!row.superseded) return []
+  try {
+    const parsed = JSON.parse(row.superseded) as unknown
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter(
+      (e): e is [number, number] =>
+        Array.isArray(e) &&
+        Number.isInteger(e[0]) &&
+        typeof e[1] === 'number' &&
+        now - e[1] <= ROTATION_GRACE_MS,
+    )
+  } catch {
+    return []
+  }
 }
 
 function expiryFor(
@@ -266,11 +300,9 @@ function presentedToken(
         ? { kind: 'live', row }
         : { kind: 'invalid' }
     }
-    const inGrace =
-      row.rotatedAt !== null &&
-      now - row.rotatedAt <= ROTATION_GRACE_MS &&
-      row.graceGen !== null &&
-      parsed.gen >= row.graceGen
+    const inGrace = supersededOf(row, now).some(
+      ([gen, at]) => gen === parsed.gen && now >= at,
+    )
     return inGrace && row.clientId === clientId
       ? { kind: 'replay', row, currentGen: row.gen }
       : { kind: 'reuse', row }
@@ -328,8 +360,8 @@ export async function issueTokens(
     db.prepare(
       `
       INSERT INTO "OauthRefreshToken"
-        (tokenHash, familyId, userId, clientId, scope, resource, rotated, expiresAt, createdAt, gen, graceGen, familyCreatedAt)
-      VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 0, 0, ?)
+        (tokenHash, familyId, userId, clientId, scope, resource, rotated, expiresAt, createdAt, gen, superseded, familyCreatedAt, appKey)
+      VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 0, '[]', ?, ?)
     `,
     ).run(
       chainKey(familyId),
@@ -341,20 +373,15 @@ export async function issueTokens(
       expiryFor(now, now, config),
       now,
       now,
+      appKey,
     )
     // The oldest families beyond the cap end here, so one app cannot pile up rows.
     db.prepare(
       `DELETE FROM "OauthRefreshToken" WHERE familyId IN (
          SELECT familyId FROM "OauthRefreshToken"
-         WHERE userId = ? AND (clientId = ? OR clientId LIKE ? ESCAPE '\\')
-           AND gen IS NOT NULL
+         WHERE ${APP_ROWS_WHERE} AND gen IS NOT NULL
          ORDER BY familyCreatedAt DESC, rowid DESC LIMIT -1 OFFSET ?)`,
-    ).run(
-      params.userId,
-      appKey,
-      `${escapeLike(appKey)}/%`,
-      MAX_FAMILIES_PER_USER_CLIENT,
-    )
+    ).run(params.userId, appKey, MAX_FAMILIES_PER_USER_CLIENT)
   })
   sweepExpiredAtMostOncePerMinute()
 
@@ -411,19 +438,18 @@ export async function rotateRefreshToken(
   if (row.gen === null) return rotateLegacy(row, now, config)
 
   const nextGen = row.gen + 1
-  const withinBurst =
-    row.rotatedAt !== null && now - row.rotatedAt <= ROTATION_GRACE_MS
+  // Each generation is answered for ROTATION_GRACE_MS from the moment it was
+  // superseded, whatever rotated after it; entries older than that are dropped.
+  const superseded = [...supersededOf(row, now), [row.gen, now]].slice(
+    -MAX_SUPERSEDED,
+  )
   db.prepare(
     `UPDATE "OauthRefreshToken"
-        SET gen = ?, graceGen = ?, rotatedAt = ?, expiresAt = ?
+        SET gen = ?, superseded = ?, expiresAt = ?
       WHERE tokenHash = ?`,
   ).run(
     nextGen,
-    withinBurst ? (row.graceGen ?? row.gen) : row.gen,
-    // rotatedAt is when the burst began: a rotation inside the window keeps it,
-    // so no superseded token is answered later than ROTATION_GRACE_MS after the
-    // first rotation that superseded it.
-    withinBurst ? row.rotatedAt : now,
+    JSON.stringify(superseded),
     expiryFor(row.familyCreatedAt ?? row.createdAt, now, config),
     row.tokenHash,
   )
@@ -466,8 +492,8 @@ async function rotateLegacy(
     db.prepare(
       `
       INSERT INTO "OauthRefreshToken"
-        (tokenHash, familyId, userId, clientId, scope, resource, rotated, rotatedAt, expiresAt, createdAt, gen, graceGen, familyCreatedAt)
-      VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 1, 1, ?)
+        (tokenHash, familyId, userId, clientId, scope, resource, rotated, expiresAt, createdAt, gen, superseded, familyCreatedAt, appKey)
+      VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 1, '[]', ?, ?)
     `,
     ).run(
       chainKey(row.familyId),
@@ -476,10 +502,10 @@ async function rotateLegacy(
       row.clientId,
       row.scope,
       row.resource,
-      now,
       expiryFor(familyCreatedAt, now, config),
       now,
       familyCreatedAt,
+      row.appKey ?? grantKeyFor(row.clientId),
     )
   })
   return resultFor(row, refreshTokenFor(row.familyId, 1), config)
@@ -542,10 +568,10 @@ export function listRefreshClients(
 ): Array<{ clientId: string; scope: string; since: number }> {
   return db
     .prepare(
-      `SELECT clientId, MAX(scope) AS scope, MIN(COALESCE(familyCreatedAt, createdAt)) AS since
+      `SELECT appKey AS clientId, MAX(scope) AS scope, MIN(COALESCE(familyCreatedAt, createdAt)) AS since
          FROM "OauthRefreshToken"
-        WHERE userId = ? AND expiresAt >= ?
-        GROUP BY clientId
+        WHERE userId = ? AND expiresAt >= ? AND appKey IS NOT NULL
+        GROUP BY appKey
         ORDER BY since DESC`,
     )
     .all(userId, nowMs()) as unknown as Array<{
@@ -569,8 +595,8 @@ export function _insertLegacyRefreshTokenForTests(
   db.prepare(
     `
     INSERT INTO "OauthRefreshToken"
-      (tokenHash, familyId, userId, clientId, scope, resource, rotated, expiresAt, createdAt)
-    VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+      (tokenHash, familyId, userId, clientId, scope, resource, rotated, expiresAt, createdAt, appKey)
+    VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
   `,
   ).run(
     hashToken(raw),
@@ -581,6 +607,7 @@ export function _insertLegacyRefreshTokenForTests(
     params.resource,
     now + config.refreshTokenTtl * 1000,
     now,
+    grantKeyFor(params.clientId),
   )
   return raw
 }

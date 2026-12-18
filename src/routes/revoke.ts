@@ -10,6 +10,8 @@
 //     This prevents oracle attacks (leaking whether a token is valid).
 //   - Unknown or already-expired tokens: silently return 200 {}.
 //   - Valid token belonging to the given client: DELETE entire grant family.
+//   - Any client may revoke its own token (static, DCR or CIMD); client_id is not
+//     looked up, only matched against the token.
 
 import { createFileRoute } from '@tanstack/react-router'
 
@@ -44,22 +46,19 @@ export const Route = createFileRoute('/revoke')({
           )
         }
 
-        // Validate client_id is in the allowlist.
-        const { getOAuthConfig, findClient } = await import(
-          '@/lib/oauth/config'
-        )
-        const config = getOAuthConfig()
-
-        if (!clientId || !findClient(clientId, config)) {
+        if (!clientId) {
           return new Response(
             JSON.stringify({
-              error: 'invalid_client',
-              error_description: 'Unknown client_id',
+              error: 'invalid_request',
+              error_description: 'client_id is required',
             }),
-            { status: 401, headers: { 'Content-Type': 'application/json' } },
+            { status: 400, headers: { 'Content-Type': 'application/json' } },
           )
         }
 
+        // No client lookup: a static, DCR or CIMD client all revoke by presenting a
+        // token only they hold, and a CIMD document is never fetched here. The token
+        // itself is checked (mac) and bound to client_id by revokeRefreshToken.
         // Attempt revocation — revokeRefreshToken returns false if not found or
         // client_id mismatch, but per RFC 7009 §2.2 we always return 200.
         const { revokeRefreshToken } = await import('@/lib/oauth/tokens')
