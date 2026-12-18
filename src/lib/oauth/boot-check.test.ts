@@ -79,6 +79,23 @@ describe('oauthKeyProblem', () => {
     },
   )
 
+  // R27-P1: a key shorter than 2048 bits loads, but jose refuses to sign with it,
+  // so the boot check must name it.
+  it.each([1024, 1536, 2047])('refuses a %i-bit signing key', async (bits) => {
+    const { generateKeyPairSync } = await import('node:crypto')
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: bits })
+    const dir = mkdtempSync(join(tmpdir(), 'lzr27-'))
+    const file = join(dir, 'short.pem')
+    writeFileSync(
+      file,
+      privateKey.export({ type: 'pkcs8', format: 'pem' }) as string,
+    )
+    vi.stubEnv('OAUTH_SIGNING_KEY_FILE', file)
+    expect(await oauthKeyProblem()).toMatch(
+      new RegExp('^signing key: .*' + bits + '-bit RSA key: use at least 2048'),
+    )
+  })
+
   it('accepts a signing key file that holds a PEM', async () => {
     const { generateKeyPairSync } = await import('node:crypto')
     const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })

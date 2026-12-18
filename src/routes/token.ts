@@ -196,13 +196,13 @@ async function handleAuthCodeGrant(body: URLSearchParams): Promise<Response> {
     )
   }
 
-  const limited = userClientLimitResponse(authCode.userId, clientId)
-  if (limited) return limited
-
   // A refresh key or signing key that cannot be loaded fails here, with the code
-  // still usable.
+  // still usable and before the limiter counts the request.
   getRefreshKey()
   await getSigningKeyPair()
+
+  const limited = userClientLimitResponse(authCode.userId, clientId)
+  if (limited) return limited
 
   // Every check passed: spend the code. A concurrent request may have spent it
   // since the look-up above.

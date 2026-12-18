@@ -29,6 +29,17 @@ export interface SigningKeyPair {
 
 let _keyPair: SigningKeyPair | null = null
 
+/** The shortest RSA modulus the signing key may have (RS256 needs 2048). */
+const MIN_RSA_BITS = 2048
+
+/** Bits in the RSA modulus <n> of a JWK (base64url, big endian); 0 when it has none. */
+function rsaModulusBits(n: string | undefined): number {
+  const bytes = n ? Buffer.from(n, 'base64url') : Buffer.alloc(0)
+  const first = bytes.findIndex((b) => b !== 0)
+  if (first < 0) return 0
+  return (bytes.length - first - 1) * 8 + (32 - Math.clz32(bytes[first]))
+}
+
 /**
  * Load or generate the RS256 signing keypair.
  * Called once at startup; subsequent calls return the cached pair.
@@ -63,6 +74,14 @@ export async function getSigningKeyPair(): Promise<SigningKeyPair> {
 
     // Derive public key from private key via JWK round-trip
     const privateJwk = await exportJWK(privateKey)
+    // jose checks the modulus length only when it signs, so a short key would load,
+    // pass the boot check, and fail later in the middle of a grant. Refuse it here.
+    const bits = rsaModulusBits(privateJwk.n)
+    if (bits < MIN_RSA_BITS) {
+      throw new Error(
+        `[oauth/keys] the signing key is a ${bits}-bit RSA key: use at least ${MIN_RSA_BITS} bits (openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:${MIN_RSA_BITS})`,
+      )
+    }
     // Strip private components to get public-only JWK
     const { d, p, q, dp, dq, qi, ...publicJwkFields } = privateJwk
     // Suppress "declared but its value is never read" for extracted private fields

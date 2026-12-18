@@ -5,7 +5,7 @@
 // never counted, one app cannot spend another app's allowance, a refused request
 // leaves its code usable, and no client is fetched for a caller holding nothing.
 
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -359,6 +359,62 @@ describe('POST /token: a signing key that cannot be loaded spends nothing (R26-5
     const res = await post({ request: refresh(token, clientId) })
     expect(res.status).toBe(200)
     expect(generation()).toBe(1)
+  })
+
+  // R27-P1: jose checks the modulus length only when it signs, so a key under 2048
+  // bits used to load, pass this check, and fail in the middle of the grant.
+  function useShortSigningKey(bits: number) {
+    const dir = mkdtempSync(join(tmpdir(), 'lz-sign-'))
+    dirs.push(dir)
+    const file = join(dir, 'short.pem')
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: bits })
+    writeFileSync(
+      file,
+      privateKey.export({ type: 'pkcs8', format: 'pem' }) as string,
+    )
+    vi.stubEnv('OAUTH_SIGNING_KEY_FILE', file)
+    _resetKeyPairForTests()
+  }
+
+  it('a refresh under a 1024-bit signing key leaves the token unspent (R27-P1)', async () => {
+    const clientId = newClient()
+    const token = await newToken(clientId)
+    useShortSigningKey(1024)
+    await expect(post({ request: refresh(token, clientId) })).rejects.toThrow(
+      /1024-bit RSA key: use at least 2048/,
+    )
+    expect(generation()).toBe(0)
+    fixSigningKey()
+    const res = await post({ request: refresh(token, clientId) })
+    expect(res.status).toBe(200)
+    expect(generation()).toBe(1)
+  })
+
+  it('a code exchange under a 1024-bit signing key leaves the code usable (R27-P1)', async () => {
+    const clientId = newClient()
+    const code = codeFor(clientId, 'user-1')
+    useShortSigningKey(1024)
+    await expect(post({ request: exchange(code, clientId) })).rejects.toThrow(
+      /1024-bit/,
+    )
+    expect(rows()).toBe(0)
+    fixSigningKey()
+    const res = await post({ request: exchange(code, clientId) })
+    expect(res.status).toBe(200)
+  })
+
+  it('requests refused for a signing key are not counted by the limiter (R27-P2)', async () => {
+    const clientId = newClient()
+    const code = codeFor(clientId, 'user-1')
+    breakSigningKey()
+    for (let i = 0; i < 125; i++) {
+      await expect(post({ request: exchange(code, clientId) })).rejects.toThrow(
+        /empty/,
+      )
+    }
+    fixSigningKey()
+    const res = await post({ request: exchange(code, clientId) })
+    expect(res.status).toBe(200)
   })
 
   it('a code exchange that cannot be signed leaves the code usable', async () => {
