@@ -119,6 +119,8 @@ export function IssueCreateDialog({
     onClose()
   }
 
+  // Every field is disabled while busy, so the values this render holds are the
+  // ones the user last saw and the ones created.
   const submit = async () => {
     if (!canSubmit) return
     setBusy(true)
@@ -186,6 +188,7 @@ export function IssueCreateDialog({
               value={title}
               maxLength={500}
               onChange={(e) => setTitle(e.target.value)}
+              disabled={busy}
               placeholder="What needs doing?"
             />
           </div>
@@ -208,7 +211,11 @@ export function IssueCreateDialog({
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <Label>State</Label>
-              <Select value={stateId} onValueChange={setStateId}>
+              <Select
+                value={stateId}
+                onValueChange={setStateId}
+                disabled={busy}
+              >
                 <SelectTrigger className="w-full" aria-label="State">
                   <SelectValue />
                 </SelectTrigger>
@@ -226,6 +233,7 @@ export function IssueCreateDialog({
               <Select
                 value={String(priority)}
                 onValueChange={(v) => setPriority(Number(v))}
+                disabled={busy}
               >
                 <SelectTrigger className="w-full" aria-label="Priority">
                   <SelectValue />
@@ -251,6 +259,7 @@ export function IssueCreateDialog({
                       key={label.id}
                       type="button"
                       aria-pressed={on}
+                      disabled={busy}
                       onClick={() => toggleLabel(label.id)}
                       className={cn(
                         'rounded-full outline-offset-2 transition-opacity focus-visible:outline-2',
@@ -272,6 +281,7 @@ export function IssueCreateDialog({
                 list="issue-milestone-options"
                 value={milestone}
                 maxLength={120}
+                disabled={busy}
                 onChange={(e) => setMilestone(e.target.value)}
               />
               <datalist id="issue-milestone-options">
@@ -286,6 +296,7 @@ export function IssueCreateDialog({
                 id="issue-start"
                 type="date"
                 value={startDate}
+                disabled={busy}
                 onChange={(e) => setStartDate(e.target.value)}
               />
             </div>
@@ -296,6 +307,7 @@ export function IssueCreateDialog({
                 type="date"
                 value={dueDate}
                 aria-invalid={!datesInOrder}
+                disabled={busy}
                 onChange={(e) => setDueDate(e.target.value)}
               />
             </div>

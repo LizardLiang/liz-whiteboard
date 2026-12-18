@@ -178,9 +178,16 @@ mounted_noexec() {
     }' /proc/mounts 2>/dev/null
 }
 
-# Where the root phase puts its copies of the key files: a directory root makes
-# anew on every start, which "bun" can enter but not write to.
+# Where the root phase puts its copies of the key files: a directory root owns
+# (created if missing; compose mounts a tmpfs there), which "bun" can enter but not
+# write to. Each copy is removed and rewritten on every start.
 KEY_DIR=/run/liz-keys
+
+# 0 when KEY_DIR is a tmpfs mount, so the copies stay in memory: they would
+# otherwise sit on the container's disk, in a docker export or commit.
+key_dir_is_tmpfs() {
+  awk -v d="$KEY_DIR" '$2 == d && $3 == "tmpfs" { found = 1 } END { exit !found }' /proc/mounts 2>/dev/null
+}
 
 # stage_key_file VAR NAME: when the variable VAR names a key file, copy it as NAME
 # into KEY_DIR (mode 0400, owned by "bun", made under umask 077 so it is never
@@ -198,6 +205,11 @@ stage_key_file() {
     # is made: /run belongs to root, so nothing "bun" controls can be there.
     rm -rf "$KEY_DIR"
     (umask 022 && mkdir "$KEY_DIR") || die "cannot create $KEY_DIR for the key files"
+  fi
+  if [ -z "${_KEY_DIR_CHECKED:-}" ]; then
+    _KEY_DIR_CHECKED=1
+    key_dir_is_tmpfs ||
+      warn "$KEY_DIR is not a tmpfs: the key copies are written to the container's disk and travel with docker export and docker commit. Start the container with --tmpfs $KEY_DIR:mode=0755,uid=0,gid=0,size=64k (the compose file of liz-whiteboard-mcp does)."
   fi
   _dst="$KEY_DIR/$2"
   rm -f "$_dst"

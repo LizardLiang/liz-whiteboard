@@ -112,10 +112,11 @@ export const MAX_FAMILY_LIFETIME_MS = 90 * 24 * 60 * 60 * 1000
 export const MAX_FAMILIES_PER_USER_CLIENT = 50
 
 /**
- * Most superseded generations a row remembers. /token allows 30 rotations of one
- * family per minute, so at most 30 fall inside the 10 s window; 32 keeps every one.
+ * Most superseded generations a row remembers. The family limiter's window is
+ * fixed, so a burst of 59 rotations can land inside one 10 s grace window; 64 keeps
+ * every one of them.
  */
-const MAX_SUPERSEDED = 32
+const MAX_SUPERSEDED = 64
 
 const EXPIRED_SWEEP_MIN_INTERVAL_MS = 60_000
 
@@ -167,7 +168,12 @@ function parseRefreshToken(
   return { familyId, gen }
 }
 
-/** The generations a row moved past inside the grace window, with their times. */
+/**
+ * The generations a row moved past inside the grace window, with their times.
+ * The window is measured either way from 
+ow: a clock stepped back (NTP) must not
+ * turn a straggler of the last seconds into theft, and a time far ahead is dropped.
+ */
 function supersededOf(
   row: RefreshTokenRow,
   now: number,
@@ -181,7 +187,7 @@ function supersededOf(
         Array.isArray(e) &&
         Number.isInteger(e[0]) &&
         typeof e[1] === 'number' &&
-        now - e[1] <= ROTATION_GRACE_MS,
+        Math.abs(now - e[1]) <= ROTATION_GRACE_MS,
     )
   } catch {
     return []
@@ -303,9 +309,7 @@ function presentedToken(
         ? { kind: 'live', row }
         : { kind: 'invalid' }
     }
-    const inGrace = supersededOf(row, now).some(
-      ([gen, at]) => gen === parsed.gen && now >= at,
-    )
+    const inGrace = supersededOf(row, now).some(([gen]) => gen === parsed.gen)
     return inGrace && row.clientId === clientId
       ? { kind: 'replay', row, currentGen: row.gen }
       : { kind: 'reuse', row }
@@ -320,7 +324,8 @@ function presentedToken(
   if (row.rotated === 1) {
     const chain = selectRow(chainKey(row.familyId))
     const inGrace =
-      row.rotatedAt !== null && now - row.rotatedAt <= ROTATION_GRACE_MS
+      row.rotatedAt !== null &&
+      Math.abs(now - row.rotatedAt) <= ROTATION_GRACE_MS
     if (chain && chain.gen !== null && inGrace && row.clientId === clientId) {
       return { kind: 'replay', row: chain, currentGen: chain.gen }
     }
@@ -562,9 +567,10 @@ export function revokeRefreshToken(token: string, clientId: string): boolean {
 }
 
 /**
- * The clients a user holds refresh tokens for: one entry per app (the app key: a CIMD app is its origin), with the
- * scope and the time of the oldest family. /settings/connections lists the ones
- * that have no consent grant (first-party clients), so the user can end them.
+ * The clients a user holds refresh tokens for: one entry per app (the app key;
+ * a CIMD app is its origin), with the scope and the time of the oldest family.
+ * /settings/connections lists the ones that have no consent grant (first-party
+ * clients), so the user can end them.
  */
 export function listRefreshClients(
   userId: string,

@@ -603,7 +603,7 @@ describe('every generation gets its own grace window (R24-1)', () => {
 
   it('remembers few generations however often the family rotates', async () => {
     let token = (await issueTokens(testParams, config)).refreshToken
-    for (let i = 0; i < 40; i++) token = await rotated(token)
+    for (let i = 0; i < 80; i++) token = await rotated(token)
     const row = db
       .prepare(`SELECT superseded FROM "OauthRefreshToken"`)
       .get() as {
@@ -611,7 +611,50 @@ describe('every generation gets its own grace window (R24-1)', () => {
     }
     expect(
       (JSON.parse(row.superseded) as Array<unknown>).length,
-    ).toBeLessThanOrEqual(32)
+    ).toBeLessThanOrEqual(64)
+  })
+
+  it('answers the oldest of a 59-rotation burst inside one grace window (R25-2)', async () => {
+    vi.useFakeTimers()
+    const first = (await issueTokens(testParams, config)).refreshToken
+    let token = first
+    let live = first
+    for (let i = 0; i < 59; i++) {
+      token = await rotated(token)
+      live = token
+      vi.advanceTimersByTime(100)
+    }
+    expect((await rotate(first))!.refreshToken).toBe(live)
+  })
+})
+
+describe('a clock stepped back is not theft (R25-1)', () => {
+  it('a straggler 2 s after a rotation still gets the live token when the clock moved back 2 s', async () => {
+    vi.useFakeTimers()
+    const a = (await issueTokens(testParams, config)).refreshToken
+    vi.advanceTimersByTime(1000)
+    const b = await rotated(a)
+    vi.setSystemTime(Date.now() - 2000)
+    expect((await rotate(a))!.refreshToken).toBe(b)
+    expect(rowCount()).toBe(1)
+  })
+
+  it('a token superseded in a different clock reading far from now is reuse', async () => {
+    vi.useFakeTimers()
+    const a = (await issueTokens(testParams, config)).refreshToken
+    await rotated(a)
+    vi.setSystemTime(Date.now() - ROTATION_GRACE_MS * 3)
+    expect(await rotate(a)).toBeNull()
+    expect(rowCount()).toBe(0)
+  })
+
+  it('the grace holds from the other side too: a rotation 10 s ago, the clock back 3 s', async () => {
+    vi.useFakeTimers()
+    const a = (await issueTokens(testParams, config)).refreshToken
+    vi.advanceTimersByTime(ROTATION_GRACE_MS)
+    await rotated(a)
+    vi.setSystemTime(Date.now() - 3000)
+    expect(await rotate(a)).not.toBeNull()
   })
 })
 
@@ -689,5 +732,41 @@ describe('an app is matched by its stored key, not by its raw client_id (R24-S1)
     expect(db.prepare(`SELECT appKey FROM "OauthRefreshToken"`).get()).toEqual({
       appKey: 'mcp-claude',
     })
+  })
+})
+
+describe('a rotation that straddles an upgrade keeps its grace (R25 ruling)', () => {
+  it('a row from a build with no superseded list answers the previous generation for the rest of the window', async () => {
+    vi.useFakeTimers()
+    const a = (await issueTokens(testParams, config)).refreshToken
+    const b = await rotated(a)
+    // The shape an older build left: moved on, rotatedAt set, no list.
+    db.prepare(
+      `UPDATE "OauthRefreshToken" SET superseded = NULL, rotatedAt = ?`,
+    ).run(Date.now())
+    const { carryOverRotationGrace } = await import('@/db')
+    carryOverRotationGrace(db)
+    carryOverRotationGrace(db)
+    vi.advanceTimersByTime(3000)
+    expect((await rotate(a))!.refreshToken).toBe(b)
+    expect(rowCount()).toBe(1)
+  })
+
+  it('leaves a row with a list, and a row never rotated, alone', async () => {
+    const a = (await issueTokens(testParams, config)).refreshToken
+    const { carryOverRotationGrace } = await import('@/db')
+    const read = () =>
+      db.prepare(`SELECT gen, superseded FROM "OauthRefreshToken"`).get()
+    const fresh = read()
+    carryOverRotationGrace(db)
+    expect(read()).toEqual(fresh)
+    await rotated(a)
+    const before = db
+      .prepare(`SELECT superseded FROM "OauthRefreshToken"`)
+      .get()
+    carryOverRotationGrace(db)
+    expect(
+      db.prepare(`SELECT superseded FROM "OauthRefreshToken"`).get(),
+    ).toEqual(before)
   })
 })

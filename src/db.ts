@@ -213,12 +213,13 @@ addColumnIfMissing(db, 'OauthGrant', 'clientName', 'TEXT')
 // Additive column migration (oauth-refresh-rotation-race, 2026-08-20):
 // OauthRefreshToken gained `rotatedAt` so a legacy (random-string) token's
 // replay inside the grace window is not treated as theft (see
-// src/lib/oauth/tokens.ts; chain rows use `superseded` instead). CREATE TABLE IF NOT EXISTS above is a
-// no-op on an existing database, so a deployed DB needs the explicit ADD
-// COLUMN. Idempotent: guarded on table_info, and a nullable column needs no
-// backfill (existing rotated=1 rows simply have rotatedAt=NULL, which is
-// treated as "outside the grace window" by the fix — safe, matches
-// pre-fix behavior for anything rotated before this migration ran).
+// src/lib/oauth/tokens.ts; chain rows use `superseded` instead).
+// CREATE TABLE IF NOT EXISTS above is a no-op on an existing database, so a
+// deployed DB needs the explicit ADD COLUMN. Idempotent: guarded on
+// table_info, and a nullable column needs no backfill (existing rotated=1
+// rows simply have rotatedAt=NULL, which is treated as "outside the grace
+// window" by the fix — safe, matches pre-fix behavior for anything rotated
+// before this migration ran).
 addColumnIfMissing(db, 'OauthRefreshToken', 'rotatedAt', 'INTEGER')
 
 // Hermes round 23 (R23-S1): one row per login family, with a generation counter
@@ -264,6 +265,22 @@ export function backfillRefreshTokenAppKeys(database: SqliteDatabase): void {
   }
 }
 backfillRefreshTokenAppKeys(db)
+
+/**
+ * A chain row written by a build that kept no list of superseded generations, and
+ * rotated moments before this one started, gets its previous generation answered for
+ * the rest of the grace window (the straggler of a rotation that straddled the
+ * restart is not taken for theft). Idempotent: only a row with no list is touched,
+ * and an entry older than the window is ignored when it is read. Exported for tests.
+ */
+export function carryOverRotationGrace(database: SqliteDatabase): void {
+  database.exec(
+    `UPDATE "OauthRefreshToken"
+        SET superseded = json_array(json_array(gen - 1, rotatedAt))
+      WHERE gen > 0 AND superseded IS NULL AND rotatedAt IS NOT NULL`,
+  )
+}
+carryOverRotationGrace(db)
 
 // Additive column migration (Hermes round 21, R21-S3): OauthClient gained
 // `lastSeenAt`, set at /authorize so eviction leaves a client mid-consent alone.

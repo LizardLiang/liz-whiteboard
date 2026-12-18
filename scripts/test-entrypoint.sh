@@ -397,6 +397,7 @@ case "$OUT" in *"content=SIGNING-SECRET"*) pass "R24-S2: bun reads the signing k
 case "$OUT" in *"content=REFRESH-SECRET-0123456789abcdef0123456789"*) pass "R24-S2: bun reads the refresh key" ;; *) fail "R24-S2: refresh key not readable by bun :: $OUT" ;; esac
 case "$OUT" in *"path=/run/liz-keys/oauth-signing.pem"*"path=/run/liz-keys/oauth-refresh.key"*) pass "R24-S2: both variables point at the copies" ;; *) fail "R24-S2: variables not repointed :: $OUT" ;; esac
 case "$OUT" in *WRITABLE*) fail "R24-S2: bun can write into the key directory" ;; *) pass "R24-S2: bun cannot write into the key directory" ;; esac
+case "$OUT" in *"WARN: /run/liz-keys is not a tmpfs"*) pass "R25-S2: a key directory that is not a tmpfs is warned about, and the boot goes on" ;; *) fail "R25-S2: no tmpfs warning :: $OUT" ;; esac
 [ "$(stat -c '%u %a' /host/oauth-private.pem)" = "1001 600" ] && [ "$(stat -c '%u %a' /host/oauth-refresh.key)" = "1001 600" ] && pass "R24-S2: the host key files keep their owner and mode" || fail "R24-S2: host key files changed"
 [ "$(stat -c '%U %a' /run/liz-keys/oauth-signing.pem)" = "bun 400" ] && [ "$(stat -c '%U %a' /run/liz-keys/oauth-refresh.key)" = "bun 400" ] && pass "R24-S2: the copies are bun-owned 0400" || fail "R24-S2: copy owner or mode"
 [ "$(stat -c '%u %a' /run/liz-keys)" = "0 755" ] && pass "R24-S2: the key directory is root-owned" || fail "R24-S2: key directory owner/mode"
@@ -404,7 +405,20 @@ case "$OUT" in *WRITABLE*) fail "R24-S2: bun can write into the key directory" ;
 printf 'ROTATED-SECRET' >/host/oauth-private.pem
 run_ep root DATABASE_URL=file:/app/data/app.db OAUTH_SIGNING_KEY_FILE=/host/oauth-private.pem
 case "$OUT" in *"content=ROTATED-SECRET"*) pass "R24-S2: a restart copies the current key" ;; *) fail "R24-S2: restart kept the old copy :: $OUT" ;; esac
-# a path that is not a regular file stops the boot with its name
+# a tmpfs at the key directory (compose's `tmpfs:`): no warning, the copies go in memory
+rm -rf /run/liz-keys; mkdir -p /run/liz-keys
+if mount -t tmpfs -o mode=0755,uid=0,gid=0,size=64k tmpfs /run/liz-keys 2>/dev/null; then
+  run_ep root DATABASE_URL=file:/app/data/app.db OAUTH_SIGNING_KEY_FILE=/host/oauth-private.pem OAUTH_REFRESH_KEY_FILE=/host/oauth-refresh.key
+  verdict "R25-S2: a tmpfs key directory boots" boot "$RC" "$OUT"
+  case "$OUT" in *"is not a tmpfs"*) fail "R25-S2: warned although the key directory is a tmpfs :: $OUT" ;; *) pass "R25-S2: no warning when the key directory is a tmpfs" ;; esac
+  case "$OUT" in *"content=ROTATED-SECRET"*) pass "R25-S2: bun reads the copy on the tmpfs" ;; *) fail "R25-S2: copy on the tmpfs not readable :: $OUT" ;; esac
+  [ "$(stat -c '%u %a' /run/liz-keys)" = "0 755" ] && pass "R25-S2: the tmpfs keeps owner root and mode 0755" || fail "R25-S2: tmpfs owner/mode changed"
+  umount /run/liz-keys
+else
+  echo "SKIP  R25-S2: this container cannot mount a tmpfs (run with --privileged)"
+fi
+rm -rf /run/liz-keys
+run_ep root DATABASE_URL=file:/app/data/app.db OAUTH_SIGNING_KEY_FILE=/host/oauth-private.pem OAUTH_REFRESH_KEY_FILE=/host/oauth-refresh.key# a path that is not a regular file stops the boot with its name
 mkdir -p /host/dir-not-file
 run_ep root DATABASE_URL=file:/app/data/app.db OAUTH_REFRESH_KEY_FILE=/host/dir-not-file
 verdict "R24-S2: a key path that is a directory refuses" refuse "$RC" "$OUT"

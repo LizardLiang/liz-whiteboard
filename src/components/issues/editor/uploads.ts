@@ -18,6 +18,10 @@ export interface UploadedFile {
 
 export type UploadFile = (file: File) => Promise<UploadedFile>
 
+/** Shown when a file is dropped or pasted while the editor is disabled. */
+const WAIT_FOR_CREATE_MESSAGE =
+  'Wait until the issue is created, then attach the file.'
+
 export const PLACEHOLDER_PREFIX = '![uploading '
 
 interface UploadMark {
@@ -201,7 +205,7 @@ export const uploadHandlers = EditorView.domEventHandlers({
       return true
     }
     if (config.disabled) {
-      config.notify('Wait until the issue is created, then attach the file.')
+      config.notify(WAIT_FOR_CREATE_MESSAGE)
       return true
     }
     runUpload(view, files, dropPosition(view, event), {
@@ -218,7 +222,7 @@ export const uploadHandlers = EditorView.domEventHandlers({
     if (files.length === 0 || config.upload === null) return false
     event.preventDefault()
     if (config.disabled) {
-      config.notify('Wait until the issue is created, then attach the file.')
+      config.notify(WAIT_FOR_CREATE_MESSAGE)
       return true
     }
     runUpload(view, files, view.state.selection.main.head, {

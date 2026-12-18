@@ -195,6 +195,45 @@ test.describe('Issue attachments', () => {
     ).toHaveCount(0)
   })
 
+  test('Fields cannot be edited while Create waits for an upload, so what is saved is what was shown (R25-P1)', async ({
+    page,
+  }) => {
+    await createBoard(page)
+    const title = `Locked mid-upload ${Date.now()}`
+    await page.getByRole('button', { name: /^New issue/ }).click()
+    await page.getByLabel('Title').fill(title)
+    await page.getByLabel('Milestone').fill('M-before')
+    const uploads = await holdUploads(page)
+    await pasteFile(page, {
+      name: 'locked.png',
+      type: 'image/png',
+      base64: PNG_B64,
+    })
+    await expect(page.getByRole('dialog').locator('.cm-content')).toContainText(
+      'uploading',
+    )
+    await page.keyboard.press('Control+Enter')
+
+    // Every input is disabled while Create waits: a change made now would be
+    // shown but not saved.
+    const dialog = page.getByRole('dialog')
+    await expect(page.getByLabel('Title')).toBeDisabled()
+    await expect(page.getByLabel('Milestone')).toBeDisabled()
+    await expect(page.getByLabel('Start date')).toBeDisabled()
+    await expect(page.getByLabel('Due date')).toBeDisabled()
+    await expect(dialog.getByRole('combobox', { name: 'State' })).toBeDisabled()
+    await expect(
+      dialog.getByRole('combobox', { name: 'Priority' }),
+    ).toBeDisabled()
+
+    uploads.release(0)
+    await expect(dialog).toBeHidden()
+    await expect(
+      page.getByTestId('issue-row').filter({ hasText: title }),
+    ).toHaveCount(1)
+    expect(issueCountTitled(title)).toBe(1)
+  })
+
   test('A file pasted after Create was pressed never leaves a placeholder in the issue (R23-2)', async ({
     page,
   }) => {

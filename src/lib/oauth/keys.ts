@@ -17,14 +17,8 @@
 //     OAUTH_SIGNING_KEY_PRIVATE="$(cat oauth-private.pem)"
 //     OAUTH_SIGNING_KEY_KID="as-key-1"
 
-import {
-  
-  exportJWK,
-  generateKeyPair,
-  importJWK,
-  importPKCS8
-} from 'jose'
-import type {JWK} from 'jose';
+import { exportJWK, generateKeyPair, importJWK, importPKCS8 } from 'jose'
+import type { JWK } from 'jose'
 
 export interface SigningKeyPair {
   kid: string
@@ -50,15 +44,22 @@ export async function getSigningKeyPair(): Promise<SigningKeyPair> {
   if (!privatePem && process.env.OAUTH_SIGNING_KEY_FILE) {
     const { readFileSync } = await import('node:fs')
     privatePem = readFileSync(process.env.OAUTH_SIGNING_KEY_FILE, 'utf8')
+    // A file that is named but holds nothing is a mistake (a failed write, a
+    // truncated secret), never a request for an ephemeral key.
+    if (!privatePem.trim()) {
+      throw new Error(
+        `[oauth/keys] OAUTH_SIGNING_KEY_FILE (${process.env.OAUTH_SIGNING_KEY_FILE}) is empty: put the PEM private key in it (openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048)`,
+      )
+    }
   }
 
   if (privatePem) {
     // Load from environment (PKCS#8 PEM).
     // extractable: true is required so the public components can be exported
     // to a JWK for the /.well-known/jwks.json endpoint.
-    const privateKey = (await importPKCS8(privatePem, 'RS256', {
+    const privateKey = await importPKCS8(privatePem, 'RS256', {
       extractable: true,
-    }))
+    })
 
     // Derive public key from private key via JWK round-trip
     const privateJwk = await exportJWK(privateKey)

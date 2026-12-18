@@ -50,4 +50,45 @@ describe('oauthKeyProblem', () => {
     vi.stubEnv('OAUTH_SIGNING_KEY_FILE', file)
     expect(await oauthKeyProblem()).toMatch(/^signing key: /)
   })
+
+  // R25-3: a key file that is named but holds nothing must stop the boot, not
+  // fall back to a random key that dies at every restart.
+  it.each(['', '\n', '  \r\n\t '])(
+    'refuses a signing key file with empty content (%j)',
+    async (content) => {
+      const dir = mkdtempSync(join(tmpdir(), 'lzr25-'))
+      const file = join(dir, 'empty.pem')
+      writeFileSync(file, content)
+      vi.stubEnv('OAUTH_SIGNING_KEY_FILE', file)
+      expect(await oauthKeyProblem()).toMatch(
+        /^signing key: .*OAUTH_SIGNING_KEY_FILE .*is empty/,
+      )
+    },
+  )
+
+  it.each(['', '\n', '   \n'])(
+    'refuses a refresh key file with empty content (%j)',
+    async (content) => {
+      const dir = mkdtempSync(join(tmpdir(), 'lzr25-'))
+      const file = join(dir, 'empty.key')
+      writeFileSync(file, content)
+      vi.stubEnv('OAUTH_REFRESH_KEY_FILE', file)
+      expect(await oauthKeyProblem()).toMatch(
+        /^refresh key: .*OAUTH_REFRESH_KEY_FILE.*at least 32/,
+      )
+    },
+  )
+
+  it('accepts a signing key file that holds a PEM', async () => {
+    const { generateKeyPairSync } = await import('node:crypto')
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+    const dir = mkdtempSync(join(tmpdir(), 'lzr25-'))
+    const file = join(dir, 'ok.pem')
+    writeFileSync(
+      file,
+      privateKey.export({ type: 'pkcs8', format: 'pem' }) as string,
+    )
+    vi.stubEnv('OAUTH_SIGNING_KEY_FILE', file)
+    expect(await oauthKeyProblem()).toBeNull()
+  })
 })
