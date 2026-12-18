@@ -648,7 +648,7 @@ describe('a clock stepped back is not theft (R25-1)', () => {
     expect(rowCount()).toBe(0)
   })
 
-  it('a rotation stamped 3 s ahead of a clock stepped back 3 s is inside the grace, though it was made 10 s before', async () => {
+  it('a rotation stamped 3 s ahead of a clock stepped back 3 s is still inside the grace (the token was issued 10 s earlier)', async () => {
     vi.useFakeTimers()
     const a = (await issueTokens(testParams, config)).refreshToken
     vi.advanceTimersByTime(ROTATION_GRACE_MS)
