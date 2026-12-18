@@ -611,7 +611,7 @@ describe('every generation gets its own grace window (R24-1)', () => {
     }
     expect(
       (JSON.parse(row.superseded) as Array<unknown>).length,
-    ).toBeLessThanOrEqual(16)
+    ).toBeLessThanOrEqual(32)
   })
 })
 

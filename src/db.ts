@@ -211,10 +211,9 @@ export function addColumnIfMissing(
 addColumnIfMissing(db, 'OauthGrant', 'clientName', 'TEXT')
 
 // Additive column migration (oauth-refresh-rotation-race, 2026-08-20):
-// OauthRefreshToken gained `rotatedAt` so rotateRefreshToken() can tell how
-// long ago a token was rotated and decide whether a replay of it falls
-// inside the idempotent-replay grace window (see src/lib/oauth/tokens.ts)
-// instead of being treated as theft. CREATE TABLE IF NOT EXISTS above is a
+// OauthRefreshToken gained `rotatedAt` so a legacy (random-string) token's
+// replay inside the grace window is not treated as theft (see
+// src/lib/oauth/tokens.ts; chain rows use `superseded` instead). CREATE TABLE IF NOT EXISTS above is a
 // no-op on an existing database, so a deployed DB needs the explicit ADD
 // COLUMN. Idempotent: guarded on table_info, and a nullable column needs no
 // backfill (existing rotated=1 rows simply have rotatedAt=NULL, which is
@@ -238,6 +237,7 @@ addColumnIfMissing(db, 'OauthRefreshToken', 'appKey', 'TEXT')
  * that is an http(s) URL, whatever its form (a row written before CIMD ids had to be
  * canonical can hold https://h:443/x or https://h?x, which no later check
  * accepts but whose rows must still be revoked and counted), else the id itself.
+ * An http id exists only under CIMD_TEST_ORIGINS (dev and tests); production holds none.
  */
 function appKeyOfStoredClientId(clientId: string): string {
   try {

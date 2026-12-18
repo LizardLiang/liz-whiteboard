@@ -111,8 +111,11 @@ export const MAX_FAMILY_LIFETIME_MS = 90 * 24 * 60 * 60 * 1000
  */
 export const MAX_FAMILIES_PER_USER_CLIENT = 50
 
-/** Most superseded generations a row remembers; /token's family limit keeps it far below this. */
-const MAX_SUPERSEDED = 16
+/**
+ * Most superseded generations a row remembers. /token allows 30 rotations of one
+ * family per minute, so at most 30 fall inside the 10 s window; 32 keeps every one.
+ */
+const MAX_SUPERSEDED = 32
 
 const EXPIRED_SWEEP_MIN_INTERVAL_MS = 60_000
 
@@ -559,7 +562,7 @@ export function revokeRefreshToken(token: string, clientId: string): boolean {
 }
 
 /**
- * The clients a user holds refresh tokens for: one entry per client id, with the
+ * The clients a user holds refresh tokens for: one entry per app (the app key: a CIMD app is its origin), with the
  * scope and the time of the oldest family. /settings/connections lists the ones
  * that have no consent grant (first-party clients), so the user can end them.
  */
