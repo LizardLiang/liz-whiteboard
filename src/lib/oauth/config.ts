@@ -89,14 +89,37 @@ function loadClients(): Array<OAuthClient> {
   const raw = process.env.OAUTH_ALLOWED_CLIENTS
   if (!raw) return [DEFAULT_MCP_CLIENT]
   try {
-    const parsed = JSON.parse(raw) as Array<OAuthClient>
-    return parsed
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) throw new Error('not an array')
+    const valid = parsed.filter(isClientEntry)
+    if (valid.length !== parsed.length) {
+      console.warn(
+        `[oauth] OAUTH_ALLOWED_CLIENTS: ${parsed.length - valid.length} of ${parsed.length} entries ignored (each needs a non-empty string clientId and an array of string redirectUris)`,
+      )
+    }
+    return valid.map((entry) => ({
+      ...entry,
+      name: typeof entry.name === 'string' ? entry.name : entry.clientId,
+      firstParty: entry.firstParty === true,
+    }))
   } catch {
     console.warn(
-      '[oauth] OAUTH_ALLOWED_CLIENTS is not valid JSON; using default client list',
+      '[oauth] OAUTH_ALLOWED_CLIENTS is not a JSON array; using default client list',
     )
     return [DEFAULT_MCP_CLIENT]
   }
+}
+
+/** An allowlist entry the rest of the OAuth code can rely on: it has an id and redirect URIs. */
+function isClientEntry(value: unknown): value is OAuthClient {
+  if (typeof value !== 'object' || value === null) return false
+  const entry = value as Record<string, unknown>
+  return (
+    typeof entry.clientId === 'string' &&
+    entry.clientId !== '' &&
+    Array.isArray(entry.redirectUris) &&
+    entry.redirectUris.every((uri) => typeof uri === 'string')
+  )
 }
 
 /**

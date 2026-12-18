@@ -53,6 +53,33 @@ async function pasteFile(
     }, file)
 }
 
+/**
+ * Holds every attachment upload (POST) until the test releases it: `release(i)`
+ * lets the i-th upload, counted from 0 in the order it was sent, through.
+ */
+async function holdUploads(page: Page): Promise<{
+  release: (index: number) => void
+}> {
+  const gates = new Map<number, () => void>()
+  const released = new Set<number>()
+  let sent = 0
+  await page.route(/\/api\/issue-attachments(\?|$)/, async (route) => {
+    if (route.request().method() === 'POST') {
+      const index = sent++
+      if (!released.has(index)) {
+        await new Promise<void>((resolve) => gates.set(index, resolve))
+      }
+    }
+    await route.continue()
+  })
+  return {
+    release: (index) => {
+      released.add(index)
+      gates.get(index)?.()
+    },
+  }
+}
+
 test.describe('Issue attachments', () => {
   test('Create while a paste is still uploading waits for it: the issue keeps the attachment (R22-9)', async ({
     page,
@@ -95,6 +122,70 @@ test.describe('Issue attachments', () => {
     ).toBeVisible()
     await expect(page.locator('.cm-content')).not.toContainText('uploading')
   })
+
+  test('Closing the dialog while its upload is held creates no issue (R23-1)', async ({
+    page,
+  }) => {
+    await createBoard(page)
+    await page.getByRole('button', { name: /^New issue/ }).click()
+    await page.getByLabel('Title').fill('Closed mid-upload')
+    const uploads = await holdUploads(page)
+    await pasteFile(page, {
+      name: 'closed.png',
+      type: 'image/png',
+      base64: PNG_B64,
+    })
+    await expect(page.getByRole('dialog').locator('.cm-content')).toContainText(
+      'uploading',
+    )
+    await page.keyboard.press('Control+Enter')
+    await page.waitForTimeout(300)
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('dialog')).toBeHidden()
+
+    uploads.release(0)
+    await page.waitForTimeout(1500)
+    await expect(
+      page.getByTestId('issue-row').filter({ hasText: 'Closed mid-upload' }),
+    ).toHaveCount(0)
+  })
+
+  test('A file pasted after Create was pressed never leaves a placeholder in the issue (R23-2)', async ({
+    page,
+  }) => {
+    await createBoard(page)
+    await page.getByRole('button', { name: /^New issue/ }).click()
+    await page.getByLabel('Title').fill('Second paste')
+    const uploads = await holdUploads(page)
+    await pasteFile(page, {
+      name: 'first.png',
+      type: 'image/png',
+      base64: PNG_B64,
+    })
+    await expect(page.getByRole('dialog').locator('.cm-content')).toContainText(
+      'uploading',
+    )
+    await page.keyboard.press('Control+Enter')
+    await page.waitForTimeout(300)
+    await pasteFile(page, {
+      name: 'second.png',
+      type: 'image/png',
+      base64: PNG_B64,
+    })
+    uploads.release(0)
+    await expect(page.getByRole('dialog')).toBeHidden()
+    await page
+      .getByTestId('issue-row')
+      .filter({ hasText: 'Second paste' })
+      .click()
+    await expect(
+      page.getByTestId('issue-attachments').getByText('first.png'),
+    ).toBeVisible()
+    await expect(page.locator('.cm-content')).not.toContainText('uploading')
+    await expect(page.locator('.cm-content')).not.toContainText('second.png')
+    uploads.release(1)
+  })
+
   test('Paste into a new issue: staged, shown inline, attached when the issue is created', async ({
     page,
   }) => {

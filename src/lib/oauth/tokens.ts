@@ -10,27 +10,47 @@
 //   iat, nbf = now
 //   kid (in JWK header) = signing key ID
 //
-// REFRESH TOKEN: opaque random string persisted in OauthRefreshToken (SQLite).
-//   Rotation uses a "mark rotated" approach rather than deletion:
-//     rotated=0  → live token
-//     rotated=1  → already rotated (stale)
-//   Replaying a stale token OUTSIDE the grace window (or with no replay-cache
-//   hit) signals theft → entire grant family is revoked.
+// REFRESH TOKEN: v1.<familyId>.<generation>.<mac>, one OauthRefreshToken row
+// per login (a "family", keyed by chainKey(familyId)).
+//   mac = HMAC-SHA256(refresh key, familyId + "." + generation), see refresh-key.ts.
+//   The row holds the family's current generation. Rotating a token moves the
+//   row to the next generation; no row is kept for a used token, and the token
+//   of any generation is recomputed from the family id, so nothing is stored per
+//   token.
+//     generation == current   -> rotate: the row moves to generation + 1
+//     generation <  current   -> the token was used before: inside the grace
+//                                window (below) it is answered with the current
+//                                token, outside it the family is revoked (reuse
+//                                of a stolen token)
+//     generation >  current, or a wrong mac, or no row -> invalid
+//   Reuse detection lasts as long as the row does, however many times the family
+//   has rotated. A family also ends MAX_FAMILY_LIFETIME_MS after it was created,
+//   whatever its refresh expiry, so no stolen family lives for ever.
 //
-//   IDEMPOTENT-REPLAY GRACE WINDOW (oauth-refresh-rotation-race):
-//   Legitimate clients can replay an already-rotated token by benign
-//   accident — e.g. the Codex CLI's cross-process file lock does not cover
-//   its OS-keyring backend (openai/codex#33540), so a losing concurrent
-//   process can re-send a stale credential moments after a winner already
-//   rotated it. Within ROTATION_GRACE_MS of the rotation, if the in-memory
-//   replayCache still holds the successor token minted for that rotation,
-//   we re-serve the SAME token pair instead of revoking the family. Outside
-//   the window, or on a cache miss (process restart, TTL elapsed, etc.),
-//   behavior is unchanged: REUSE DETECTED, family revoked.
+// LEGACY TOKENS: before this format a refresh token was a random string stored by
+//   its hash, one row per token (gen IS NULL). Such a row is still accepted until
+//   its own expiry. Its first rotation marks the row rotated (kept until it
+//   expires, so replaying it is still detected) and starts the family's chain row.
+//
+// IDEMPOTENT-REPLAY GRACE WINDOW (oauth-refresh-rotation-race):
+//   Legitimate clients can replay an already-rotated token by benign accident, e.g.
+//   the Codex CLI's cross-process file lock does not cover its OS-keyring backend
+//   (openai/codex#33540): a losing concurrent process re-sends a stale credential
+//   moments after a winner rotated it. A token of a generation superseded within
+//   ROTATION_GRACE_MS is answered with the family's current refresh token (the
+//   same one the winner got) and a new access token, in any process, from the
+//   row alone.
 
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  randomUUID,
+  timingSafeEqual,
+} from 'node:crypto'
 import { SignJWT } from 'jose'
 import { getSigningKeyPair } from './keys'
+import { getRefreshKey } from './refresh-key'
 import type { OAuthConfig } from './config'
 import { db, nowMs, transaction } from '@/db'
 
@@ -53,79 +73,40 @@ interface RefreshTokenRow {
   rotated: number
   rotatedAt: number | null
   expiresAt: number
+  createdAt: number
+  /** Current generation of a family's chain row; null on a legacy row. */
+  gen: number | null
+  /** Oldest generation still answered inside the grace window. */
+  graceGen: number | null
+  /** When the family began; the 90-day limit counts from here. */
+  familyCreatedAt: number | null
 }
 
-// ---------------------------------------------------------------------------
-// Idempotent-replay grace window (oauth-refresh-rotation-race)
-// ---------------------------------------------------------------------------
+const ROW_COLUMNS = `tokenHash, familyId, userId, clientId, scope, resource, rotated, rotatedAt, expiresAt, createdAt, gen, graceGen, familyCreatedAt`
 
 /**
- * How long after a rotation a replay of the just-rotated (now-stale) token
- * is treated as a benign concurrency race rather than theft. Deliberately
- * short — long enough to absorb a losing concurrent request from the same
- * legitimate client, far too short to help an attacker who captured the
- * token separately.
+ * How long after a rotation a replay of the superseded token is treated as a
+ * benign concurrency race rather than theft. Long enough to absorb a losing
+ * concurrent request from the same legitimate client, far too short to help an
+ * attacker who captured the token separately.
  */
 export const ROTATION_GRACE_MS = 10_000
 
+/** A login family ends this long after it began, however often it refreshes. */
+export const MAX_FAMILY_LIFETIME_MS = 90 * 24 * 60 * 60 * 1000
+
 /**
- * Max hops the replay-cache chain walk (see the `row.rotated === 1` branch
- * of rotateRefreshToken) will follow when a stale token's successor was
- * itself rotated forward inside the same grace window (A→B, B→C, ...).
- * Bounds the walk so a corrupted or cyclic cache entry cannot loop; a
- * legitimate chain should never need more than one or two hops.
+ * Most live families kept per (user, client). Issuing one more ends the oldest, so
+ * a code-exchange loop by an app the user approved cannot grow the table without
+ * bound. Several devices share one client id (the static mcp-claude), hence 50.
  */
-export const MAX_REPLAY_CHAIN_DEPTH = 5
+export const MAX_FAMILIES_PER_USER_CLIENT = 50
 
-interface ReplayCacheEntry {
-  /** Raw (unhashed) successor refresh token — re-served verbatim on replay.
-   *  Only kept here: the DB stores just the hash, so this cache is the only
-   *  place the raw successor token can be recovered from after rotation. */
-  successorRawToken: string
-  successorHash: string
-  expiresAt: number
-}
+const EXPIRED_SWEEP_MIN_INTERVAL_MS = 60_000
 
-// In-memory only: old (now-stale) token's hash -> its successor. Populated
-// on every successful rotation, consulted only when a stale token is
-// replayed. Bounded by evictExpiredReplayEntries(), called on every
-// rotateRefreshToken() invocation, so it cannot grow without limit even if
-// entries are never replayed (mirrors the opportunistic expired-row sweeps
-// already done elsewhere in this file — no background timer).
-//
-// SINGLE-PROCESS ASSUMPTION: this cache lives in the process's own memory,
-// so it is only ever consulted by the process that performed the rotation.
-// A cache miss (process restart, TTL elapsed, entry never populated) is
-// treated as benign — it just falls through to reuse detection. Today that
-// is safe because prod runs as a single `exec bun server.prod.ts` process
-// (no cluster, no fork). If the app is ever horizontally scaled (multiple
-// instances behind a load balancer), a rotation handled by instance X would
-// be invisible to instance Y, so a benign replay routed to a different
-// instance would silently fall through to REUSE DETECTED and revoke the
-// family — reintroducing the exact bug this grace window fixes, with no
-// runtime signal that it happened. A shared cache (e.g. Redis) would be
-// required before scaling horizontally.
-const replayCache = new Map<string, ReplayCacheEntry>()
-
-function evictExpiredReplayEntries(): void {
-  const now = nowMs()
-  for (const [hash, entry] of replayCache) {
-    if (entry.expiresAt <= now) replayCache.delete(hash)
-  }
-}
-
-/** Clears the replay cache (for testing only — simulates a cache miss,
- * e.g. a process restart, without waiting out the grace window). */
-export function _resetReplayCacheForTests(): void {
-  replayCache.clear()
-}
-
-/** Deletes a single replay-cache entry keyed by the given raw token's hash
- * (for testing only — simulates a mid-chain cache miss, e.g. one entry
- * evicted or never populated, without clearing the whole cache). */
-export function _resetReplayCacheEntryForTests(tokenHash: string): void {
-  replayCache.delete(tokenHash)
-}
+const TOKEN_PREFIX = 'v1.'
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const GEN_RE = /^(0|[1-9][0-9]{0,8})$/
 
 // ---------------------------------------------------------------------------
 // Private helpers
@@ -133,6 +114,78 @@ export function _resetReplayCacheEntryForTests(tokenHash: string): void {
 
 function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex')
+}
+
+/** The primary key of a family's chain row. A legacy key is a 64-char hex hash. */
+function chainKey(familyId: string): string {
+  return `family:${familyId}`
+}
+
+function macFor(familyId: string, gen: number): Buffer {
+  return createHmac('sha256', getRefreshKey())
+    .update(`${familyId}.${gen}`)
+    .digest()
+}
+
+/** The refresh token of one generation of a family. */
+function refreshTokenFor(familyId: string, gen: number): string {
+  return `${TOKEN_PREFIX}${familyId}.${gen}.${macFor(familyId, gen).toString('base64url')}`
+}
+
+/** The family and generation a token names, or null unless its mac checks out. */
+function parseRefreshToken(
+  token: string,
+): { familyId: string; gen: number } | null {
+  if (!token.startsWith(TOKEN_PREFIX)) return null
+  const parts = token.slice(TOKEN_PREFIX.length).split('.')
+  if (parts.length !== 3) return null
+  const [familyId, genText, mac] = parts
+  if (!UUID_RE.test(familyId) || !GEN_RE.test(genText)) return null
+  const gen = Number(genText)
+  const given = Buffer.from(mac, 'base64url')
+  const expected = macFor(familyId, gen)
+  if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
+    return null
+  }
+  return { familyId, gen }
+}
+
+function expiryFor(
+  familyCreatedAt: number,
+  now: number,
+  config: OAuthConfig,
+): number {
+  return Math.min(
+    now + config.refreshTokenTtl * 1000,
+    familyCreatedAt + MAX_FAMILY_LIFETIME_MS,
+  )
+}
+
+function selectRow(key: string): RefreshTokenRow | undefined {
+  return db
+    .prepare(
+      `SELECT ${ROW_COLUMNS} FROM "OauthRefreshToken" WHERE tokenHash = ?`,
+    )
+    .get(key) as RefreshTokenRow | undefined
+}
+
+function deleteFamily(familyId: string): void {
+  db.prepare(`DELETE FROM "OauthRefreshToken" WHERE familyId = ?`).run(familyId)
+}
+
+let lastExpiredSweepAt = 0
+
+/** Delete expired rows, at most once a minute (expired rows are never read for reuse). */
+function sweepExpiredAtMostOncePerMinute(): void {
+  const now = nowMs()
+  if (
+    now - lastExpiredSweepAt < EXPIRED_SWEEP_MIN_INTERVAL_MS &&
+    now >= lastExpiredSweepAt
+  ) {
+    return
+  }
+  db.prepare(`DELETE FROM "OauthRefreshToken" WHERE expiresAt < ?`).run(now)
+  lastExpiredSweepAt = now
 }
 
 /** Sign a fresh RS256 access token bound to the given grant attributes. */
@@ -157,16 +210,99 @@ async function signAccessToken(
     .sign(privateKey)
 }
 
+async function resultFor(
+  row: Pick<RefreshTokenRow, 'userId' | 'scope' | 'resource'>,
+  refreshToken: string,
+  config: OAuthConfig,
+): Promise<AccessTokenResult> {
+  return {
+    accessToken: await signAccessToken(row, config),
+    tokenType: 'Bearer',
+    expiresIn: config.accessTokenTtl,
+    refreshToken,
+    scope: row.scope,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// What a presented refresh token is
+// ---------------------------------------------------------------------------
+
+type Presented =
+  /** Nothing to rotate or revoke: unknown, forged, expired, or issued to another client. */
+  | { kind: 'invalid' }
+  /** The current token of a live family. */
+  | { kind: 'live'; row: RefreshTokenRow }
+  /** A token superseded inside the grace window: answered with the current one. */
+  | { kind: 'replay'; row: RefreshTokenRow; currentGen: number }
+  /** A token used before and outside the grace window: theft. */
+  | { kind: 'reuse'; row: RefreshTokenRow }
+
+/**
+ * The one place that decides what a refresh token is. rotateRefreshToken acts on
+ * the answer and peekRefreshToken reports it, so what /token counts is exactly
+ * what is rotated.
+ */
+function presentedToken(
+  token: string,
+  clientId: string,
+  now: number,
+): Presented {
+  const parsed = parseRefreshToken(token)
+  if (parsed) {
+    const row = selectRow(chainKey(parsed.familyId))
+    if (!row || row.gen === null) return { kind: 'invalid' }
+    if (row.expiresAt < now) return { kind: 'invalid' }
+    if (
+      row.familyCreatedAt !== null &&
+      row.familyCreatedAt + MAX_FAMILY_LIFETIME_MS < now
+    ) {
+      return { kind: 'invalid' }
+    }
+    if (parsed.gen > row.gen) return { kind: 'invalid' }
+    if (parsed.gen === row.gen) {
+      return row.clientId === clientId
+        ? { kind: 'live', row }
+        : { kind: 'invalid' }
+    }
+    const inGrace =
+      row.rotatedAt !== null &&
+      now - row.rotatedAt <= ROTATION_GRACE_MS &&
+      row.graceGen !== null &&
+      parsed.gen >= row.graceGen
+    return inGrace && row.clientId === clientId
+      ? { kind: 'replay', row, currentGen: row.gen }
+      : { kind: 'reuse', row }
+  }
+  if (token.startsWith(TOKEN_PREFIX) || token.includes('.')) {
+    return { kind: 'invalid' }
+  }
+
+  // Legacy token: a random string stored by its hash.
+  const row = selectRow(hashToken(token))
+  if (!row || row.gen !== null) return { kind: 'invalid' }
+  if (row.rotated === 1) {
+    const chain = selectRow(chainKey(row.familyId))
+    const inGrace =
+      row.rotatedAt !== null && now - row.rotatedAt <= ROTATION_GRACE_MS
+    if (chain && chain.gen !== null && inGrace && row.clientId === clientId) {
+      return { kind: 'replay', row: chain, currentGen: chain.gen }
+    }
+    return { kind: 'reuse', row }
+  }
+  if (row.expiresAt < now || row.clientId !== clientId) {
+    return { kind: 'invalid' }
+  }
+  return { kind: 'live', row }
+}
+
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
 /**
- * Issue an RS256 access token + refresh token for the given user/grant.
- * Persists the refresh token to OauthRefreshToken.
- *
- * @param familyId - If provided, the new token shares the same grant family
- *   (used by rotateRefreshToken to continue lineage). Omit for fresh grants.
+ * Issue an RS256 access token + refresh token for the given user/grant, and start
+ * a new login family for it (the chain row).
  */
 export async function issueTokens(
   params: {
@@ -176,57 +312,61 @@ export async function issueTokens(
     resource: string
   },
   config: OAuthConfig,
-  familyId?: string,
 ): Promise<AccessTokenResult> {
   const accessToken = await signAccessToken(
     { userId: params.userId, scope: params.scope, resource: params.resource },
     config,
   )
 
-  // Issue refresh token — opaque, stored by hash.
-  const rawToken = randomBytes(32).toString('base64url')
-  const tokenHash = hashToken(rawToken)
-  const effectiveFamilyId = familyId ?? randomUUID()
-  const expiresAt = nowMs() + config.refreshTokenTtl * 1000
-  const createdAt = nowMs()
-
-  db.prepare(
-    `
-    INSERT INTO "OauthRefreshToken"
-      (tokenHash, familyId, userId, clientId, scope, resource, rotated, expiresAt, createdAt)
-    VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
-  `,
-  ).run(
-    tokenHash,
-    effectiveFamilyId,
-    params.userId,
-    params.clientId,
-    params.scope,
-    params.resource,
-    expiresAt,
-    createdAt,
-  )
-
-  // Opportunistic sweep of expired rows (runs at write time, no background timer).
-  db.prepare(`DELETE FROM "OauthRefreshToken" WHERE expiresAt < ?`).run(nowMs())
+  const familyId = randomUUID()
+  const now = nowMs()
+  transaction(() => {
+    db.prepare(
+      `
+      INSERT INTO "OauthRefreshToken"
+        (tokenHash, familyId, userId, clientId, scope, resource, rotated, expiresAt, createdAt, gen, graceGen, familyCreatedAt)
+      VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 0, 0, ?)
+    `,
+    ).run(
+      chainKey(familyId),
+      familyId,
+      params.userId,
+      params.clientId,
+      params.scope,
+      params.resource,
+      expiryFor(now, now, config),
+      now,
+      now,
+    )
+    // The oldest families beyond the cap end here, so one app cannot pile up rows.
+    db.prepare(
+      `DELETE FROM "OauthRefreshToken" WHERE familyId IN (
+         SELECT familyId FROM "OauthRefreshToken"
+         WHERE userId = ? AND clientId = ? AND gen IS NOT NULL
+         ORDER BY familyCreatedAt DESC, rowid DESC LIMIT -1 OFFSET ?)`,
+    ).run(params.userId, params.clientId, MAX_FAMILIES_PER_USER_CLIENT)
+  })
+  sweepExpiredAtMostOncePerMinute()
 
   return {
     accessToken,
     tokenType: 'Bearer',
     expiresIn: config.accessTokenTtl,
-    refreshToken: rawToken,
+    refreshToken: refreshTokenFor(familyId, 0),
     scope: params.scope,
   }
 }
 
 /**
  * Consume a refresh token (rotation):
- *   - Marks the old token as rotated (rotated=1) — NOT deleted.
- *   - Issues new access + refresh token with the same familyId.
- *   - If a stale (already-rotated) token is presented → REUSE DETECTED →
- *     entire grant family is revoked and null is returned.
+ *   - the current token of a family moves the family to its next generation and
+ *     is answered with the new token and a new access token;
+ *   - a token of a superseded generation inside the grace window is answered with
+ *     the family's current token;
+ *   - a token of a superseded generation outside it is reuse: the whole family is
+ *     revoked and null is returned.
  *
- * @param refreshToken  Raw opaque token string (as returned to the client).
+ * @param refreshToken  The token string as returned to the client.
  * @param clientId      client_id from the token request (RFC 6749 §10.4 binding).
  * @param config        OAuth config.
  * @returns New AccessTokenResult, or null if the token is invalid/expired/stolen.
@@ -236,242 +376,203 @@ export async function rotateRefreshToken(
   clientId: string,
   config: OAuthConfig,
 ): Promise<AccessTokenResult | null> {
-  const tokenHash = hashToken(refreshToken)
+  const now = nowMs()
+  sweepExpiredAtMostOncePerMinute()
+  const presented = presentedToken(refreshToken, clientId, now)
 
-  // Opportunistic sweep — bounds replayCache regardless of whether this call
-  // hits the replay path (mirrors the DB's own opportunistic expired-row
-  // sweeps elsewhere in this file; no background timer).
-  evictExpiredReplayEntries()
-
-  const row = db
-    .prepare(
-      `
-    SELECT tokenHash, familyId, userId, clientId, scope, resource, rotated, rotatedAt, expiresAt
-    FROM "OauthRefreshToken"
-    WHERE tokenHash = ?
-  `,
-    )
-    .get(tokenHash) as RefreshTokenRow | undefined
-
-  if (!row) {
-    // Token unknown — truly invalid (never issued or already swept after expiry).
-    return null
+  if (presented.kind === 'invalid') {
+    return expiredRowCleanup(refreshToken, now)
   }
 
-  if (row.rotated === 1) {
-    // Stale token replayed. Before treating this as theft, check whether it
-    // falls inside the idempotent-replay grace window: a legitimate client
-    // can benignly replay a token WE just rotated (e.g. Codex CLI's
-    // cross-process lock race — openai/codex#33540). If so, re-serve the
-    // same pair the winner of that race already got.
-    const withinGrace =
-      row.rotatedAt !== null && nowMs() - row.rotatedAt <= ROTATION_GRACE_MS
-    const cached = withinGrace ? replayCache.get(tokenHash) : undefined
-
-    // client_id binding (RFC 6749 §10.4) applies identically here as it does
-    // to the live-token path below — the idempotent-replay grace window must
-    // not become a way to bypass it. `client_id` at /token is unauthenticated
-    // (public-client model, no secret/PKCE on refresh), so this check is the
-    // ONLY thing standing between a stolen/mismatched refresh token and a
-    // valid pair. Checked against the ORIGINAL stale row's clientId, which is
-    // identical to every descendant's clientId (rotation never changes it).
-    if (cached && row.clientId === clientId) {
-      // Follow the rotation chain forward to the current LIVE descendant.
-      // The cached successor may itself have been rotated forward inside the
-      // same grace window (A→B, then B→C) — re-serving a dead (rotated=1)
-      // token as if it were live would strand the straggler on next use, so
-      // walk replayCache until we land on a rotated=0 row, or give up.
-      let currentHash = cached.successorHash
-      let currentRawToken = cached.successorRawToken
-      let liveRow:
-        | Pick<RefreshTokenRow, 'userId' | 'scope' | 'resource'>
-        | undefined
-      const seenHashes = new Set<string>()
-
-      for (let depth = 0; depth < MAX_REPLAY_CHAIN_DEPTH; depth++) {
-        if (seenHashes.has(currentHash)) break // cycle guard
-        seenHashes.add(currentHash)
-
-        const successorRow = db
-          .prepare(
-            `SELECT userId, scope, resource, rotated FROM "OauthRefreshToken" WHERE tokenHash = ?`,
-          )
-          .get(currentHash) as
-          | Pick<RefreshTokenRow, 'userId' | 'scope' | 'resource' | 'rotated'>
-          | undefined
-
-        if (!successorRow) break // row vanished — fall through
-
-        if (successorRow.rotated === 0) {
-          liveRow = successorRow
-          break
-        }
-
-        // Successor was itself rotated forward — follow the chain.
-        const nextEntry = replayCache.get(currentHash)
-        if (!nextEntry) break // cache miss mid-chain — fall through
-        currentHash = nextEntry.successorHash
-        currentRawToken = nextEntry.successorRawToken
-      }
-
-      if (liveRow) {
-        const accessToken = await signAccessToken(
-          {
-            userId: liveRow.userId,
-            scope: liveRow.scope,
-            resource: liveRow.resource,
-          },
-          config,
-        )
-        return {
-          accessToken,
-          tokenType: 'Bearer',
-          expiresIn: config.accessTokenTtl,
-          refreshToken: currentRawToken,
-          scope: liveRow.scope,
-        }
-      }
-      // Chain walk exhausted depth, hit a cache miss, or the row vanished —
-      // fall through to reuse-detection below; nothing live left to re-serve.
-    }
-
-    // REUSE DETECTED: stale token was replayed outside the grace window (or
-    // with no replay-cache hit) → compromise signal. Revoke the entire grant
-    // family so neither the attacker nor the legitimate client can use any
-    // token in this lineage.
+  if (presented.kind === 'reuse') {
     console.warn(
-      `[oauth] REUSE DETECTED family=${row.familyId} userId=${row.userId} clientId=${clientId}`,
+      `[oauth] REUSE DETECTED family=${presented.row.familyId} userId=${presented.row.userId} clientId=${clientId}`,
     )
-    db.prepare(`DELETE FROM "OauthRefreshToken" WHERE familyId = ?`).run(
-      row.familyId,
-    )
+    deleteFamily(presented.row.familyId)
     return null
   }
 
-  if (row.expiresAt < nowMs()) {
-    // Expired active token — clean it up.
+  if (presented.kind === 'replay') {
+    const { row, currentGen } = presented
+    return resultFor(row, refreshTokenFor(row.familyId, currentGen), config)
+  }
+
+  const row = presented.row
+  if (row.gen === null) return rotateLegacy(row, now, config)
+
+  const nextGen = row.gen + 1
+  const withinBurst =
+    row.rotatedAt !== null && now - row.rotatedAt <= ROTATION_GRACE_MS
+  db.prepare(
+    `UPDATE "OauthRefreshToken"
+        SET gen = ?, graceGen = ?, rotatedAt = ?, expiresAt = ?
+      WHERE tokenHash = ?`,
+  ).run(
+    nextGen,
+    withinBurst ? (row.graceGen ?? row.gen) : row.gen,
+    now,
+    expiryFor(row.familyCreatedAt ?? row.createdAt, now, config),
+    row.tokenHash,
+  )
+  return resultFor(row, refreshTokenFor(row.familyId, nextGen), config)
+}
+
+/** An expired token's row is deleted when the token is presented. */
+function expiredRowCleanup(token: string, now: number): null {
+  const parsed = parseRefreshToken(token)
+  if (parsed) {
+    const row = selectRow(chainKey(parsed.familyId))
+    if (row && row.expiresAt < now) deleteFamily(parsed.familyId)
+    return null
+  }
+  if (token.includes('.')) return null
+  const row = selectRow(hashToken(token))
+  if (row && row.gen === null && row.rotated === 0 && row.expiresAt < now) {
     db.prepare(`DELETE FROM "OauthRefreshToken" WHERE tokenHash = ?`).run(
-      tokenHash,
+      row.tokenHash,
     )
-    return null
   }
+  return null
+}
 
-  if (row.clientId !== clientId) {
-    // client_id mismatch — prevents cross-client token theft (RFC 6749 §10.4).
-    return null
-  }
-
-  // Pre-generate the new refresh token (all values needed for DB insert).
-  const newRawToken = randomBytes(32).toString('base64url')
-  const newHash = hashToken(newRawToken)
-  const newExpiresAt = nowMs() + config.refreshTokenTtl * 1000
-  const rotationTime = nowMs()
-
-  // Atomically mark old token as rotated AND insert new token.
-  // JWT signing happens after the transaction (it's async; the DB ops are sync).
+/**
+ * The first rotation of a legacy token: the row is marked rotated (and kept until
+ * it expires, so a replay of the token is still seen) and the family continues as
+ * a chain row, whose first generation is 1.
+ */
+async function rotateLegacy(
+  row: RefreshTokenRow,
+  now: number,
+  config: OAuthConfig,
+): Promise<AccessTokenResult> {
+  const familyCreatedAt = row.createdAt
   transaction(() => {
     db.prepare(
       `UPDATE "OauthRefreshToken" SET rotated = 1, rotatedAt = ? WHERE tokenHash = ?`,
-    ).run(rotationTime, tokenHash)
+    ).run(now, row.tokenHash)
     db.prepare(
       `
       INSERT INTO "OauthRefreshToken"
-        (tokenHash, familyId, userId, clientId, scope, resource, rotated, expiresAt, createdAt)
-      VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+        (tokenHash, familyId, userId, clientId, scope, resource, rotated, rotatedAt, expiresAt, createdAt, gen, graceGen, familyCreatedAt)
+      VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 1, 1, ?)
     `,
     ).run(
-      newHash,
+      chainKey(row.familyId),
       row.familyId,
       row.userId,
       row.clientId,
       row.scope,
       row.resource,
-      newExpiresAt,
-      rotationTime,
+      now,
+      expiryFor(familyCreatedAt, now, config),
+      now,
+      familyCreatedAt,
     )
-    // Sweep opportunistically: expired rows, and rotated rows past the grace
-    // window, so a loop of rotations does not leave a row per request. A stale
-    // token replayed after its row is gone is refused as unknown; the family is
-    // revoked only for a replay of a rotated row that still exists.
-    db.prepare(
-      `DELETE FROM "OauthRefreshToken" WHERE expiresAt < ? OR (rotated = 1 AND rotatedAt < ?)`,
-    ).run(nowMs(), nowMs() - ROTATION_GRACE_MS)
   })
+  return resultFor(row, refreshTokenFor(row.familyId, 1), config)
+}
 
-  // Remember the successor so a benign replay of the just-rotated (now
-  // stale) token within the grace window can be re-served the same pair
-  // instead of revoking the family (see the `row.rotated === 1` branch
-  // above).
-  replayCache.set(tokenHash, {
-    successorRawToken: newRawToken,
-    successorHash: newHash,
-    expiresAt: rotationTime + ROTATION_GRACE_MS,
-  })
-
-  const accessToken = await signAccessToken(
-    { userId: row.userId, scope: row.scope, resource: row.resource },
-    config,
-  )
-
+/**
+ * What rotateRefreshToken would do with this token, by one indexed lookup: the
+ * family and user of a token that would rotate ('live'), be answered from the
+ * grace window ('replay'), or revoke its family ('reuse'); null when it is
+ * invalid. The /token limiter counts only a 'live' rotation, against the owner
+ * this returns, which a caller can only name by holding a valid token.
+ */
+export function peekRefreshToken(
+  token: string,
+  clientId: string,
+): {
+  kind: 'live' | 'replay' | 'reuse'
+  familyId: string
+  userId: string
+} | null {
+  const presented = presentedToken(token, clientId, nowMs())
+  if (presented.kind === 'invalid') return null
   return {
-    accessToken,
-    tokenType: 'Bearer',
-    expiresIn: config.accessTokenTtl,
-    refreshToken: newRawToken,
-    scope: row.scope,
+    kind: presented.kind,
+    familyId: presented.row.familyId,
+    userId: presented.row.userId,
   }
 }
 
 /**
- * The family and user of a refresh token that rotateRefreshToken would rotate
- * now (live, unrotated, unexpired and issued to <clientId>), or null. One
- * indexed lookup. The /token limiter counts rotations against what this returns,
- * which a caller can only name by holding a valid token.
- */
-export function peekRotatableRefreshToken(
-  token: string,
-  clientId: string,
-): { familyId: string; userId: string } | null {
-  const row = db
-    .prepare(
-      `SELECT familyId, userId FROM "OauthRefreshToken"
-       WHERE tokenHash = ? AND clientId = ? AND rotated = 0 AND expiresAt >= ?`,
-    )
-    .get(hashToken(token), clientId, nowMs()) as
-    | { familyId: string; userId: string }
-    | undefined
-  return row ?? null
-}
-
-/**
- * Revoke all tokens in a refresh token's family (RFC 7009).
- * No-op if the token is unknown. Validates client_id binding.
- * Returns true if a family was found and revoked; false otherwise.
+ * Revoke all tokens in a refresh token's family (RFC 7009), whichever generation
+ * of the chain is presented. No-op if the token is unknown or its mac is wrong.
+ * Validates client_id binding. Returns true if a family was found and revoked.
  * Callers MUST return HTTP 200 regardless (RFC 7009 §2.2 — no oracle).
  */
 export function revokeRefreshToken(token: string, clientId: string): boolean {
-  const tokenHash = hashToken(token)
-  const row = db
-    .prepare(
-      `
-    SELECT familyId, clientId FROM "OauthRefreshToken" WHERE tokenHash = ?
-  `,
-    )
-    .get(tokenHash) as
-    | Pick<RefreshTokenRow, 'familyId' | 'clientId'>
-    | undefined
-
+  const parsed = parseRefreshToken(token)
+  const key = parsed
+    ? chainKey(parsed.familyId)
+    : token.includes('.')
+      ? null
+      : hashToken(token)
+  if (key === null) return false
+  const row = selectRow(key)
   if (!row) return false
   if (row.clientId !== clientId) return false
 
-  db.prepare(`DELETE FROM "OauthRefreshToken" WHERE familyId = ?`).run(
-    row.familyId,
-  )
+  deleteFamily(row.familyId)
   return true
+}
+
+/**
+ * The clients a user holds refresh tokens for: one entry per client id, with the
+ * scope and the time of the oldest family. /settings/connections lists the ones
+ * that have no consent grant (first-party clients), so the user can end them.
+ */
+export function listRefreshClients(
+  userId: string,
+): Array<{ clientId: string; scope: string; since: number }> {
+  return db
+    .prepare(
+      `SELECT clientId, MAX(scope) AS scope, MIN(COALESCE(familyCreatedAt, createdAt)) AS since
+         FROM "OauthRefreshToken"
+        WHERE userId = ? AND expiresAt >= ?
+        GROUP BY clientId
+        ORDER BY since DESC`,
+    )
+    .all(userId, nowMs()) as unknown as Array<{
+    clientId: string
+    scope: string
+    since: number
+  }>
+}
+
+/**
+ * Store a legacy-format refresh token (a random string kept by its hash), as the
+ * server issued before the chain format. For tests only.
+ */
+export function _insertLegacyRefreshTokenForTests(
+  params: { userId: string; clientId: string; scope: string; resource: string },
+  config: OAuthConfig,
+  familyId: string = randomUUID(),
+): string {
+  const raw = randomBytes(32).toString('base64url')
+  const now = nowMs()
+  db.prepare(
+    `
+    INSERT INTO "OauthRefreshToken"
+      (tokenHash, familyId, userId, clientId, scope, resource, rotated, expiresAt, createdAt)
+    VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+  `,
+  ).run(
+    hashToken(raw),
+    familyId,
+    params.userId,
+    params.clientId,
+    params.scope,
+    params.resource,
+    now + config.refreshTokenTtl * 1000,
+    now,
+  )
+  return raw
 }
 
 /** Reset refresh token store (for testing only). */
 export function _resetTokenStoresForTests(): void {
   db.prepare(`DELETE FROM "OauthRefreshToken"`).run()
-  replayCache.clear()
+  lastExpiredSweepAt = 0
 }

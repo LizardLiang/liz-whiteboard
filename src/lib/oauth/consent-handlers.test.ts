@@ -96,7 +96,11 @@ describe('approveConsentHandler (R21-S3)', () => {
     vi.stubEnv(
       'OAUTH_ALLOWED_CLIENTS',
       JSON.stringify([
-        { clientId: 'static-app', name: 'Static app', redirectUris: [REDIRECT] },
+        {
+          clientId: 'static-app',
+          name: 'Static app',
+          redirectUris: [REDIRECT],
+        },
       ]),
     )
     const { id: userId } = makeUser()

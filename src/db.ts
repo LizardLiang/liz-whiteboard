@@ -222,6 +222,14 @@ addColumnIfMissing(db, 'OauthGrant', 'clientName', 'TEXT')
 // pre-fix behavior for anything rotated before this migration ran).
 addColumnIfMissing(db, 'OauthRefreshToken', 'rotatedAt', 'INTEGER')
 
+// Hermes round 23 (R23-S1): one row per login family, with a generation counter
+// (gen), the oldest generation answered inside the grace window (graceGen) and the
+// family's start (familyCreatedAt). NULL on a row written before this change, which
+// stays a single legacy token until it expires (see src/lib/oauth/tokens.ts).
+addColumnIfMissing(db, 'OauthRefreshToken', 'gen', 'INTEGER')
+addColumnIfMissing(db, 'OauthRefreshToken', 'graceGen', 'INTEGER')
+addColumnIfMissing(db, 'OauthRefreshToken', 'familyCreatedAt', 'INTEGER')
+
 // Additive column migration (Hermes round 21, R21-S3): OauthClient gained
 // `lastSeenAt`, set at /authorize so eviction leaves a client mid-consent alone.
 // Nullable, no backfill: a NULL row is aged by createdAt alone.

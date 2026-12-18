@@ -1,20 +1,23 @@
 // @vitest-environment node
 // src/lib/oauth/tokens.test.ts
-// Unit tests for issueTokens, rotateRefreshToken, revokeRefreshToken.
+// Unit tests for issueTokens, rotateRefreshToken, revokeRefreshToken,
+// peekRefreshToken.
 //
 // Uses a real SQLite in-memory database (DATABASE_URL=:memory: from vitest.config.ts)
 // and real RS256 keys (same as production) — same pattern as collab-verify.test.ts.
 
-import { createHash } from 'node:crypto'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { _resetKeyPairForTests } from './keys'
+import { _resetRefreshKeyForTests, getRefreshKey } from './refresh-key'
 import {
-  MAX_REPLAY_CHAIN_DEPTH,
+  MAX_FAMILIES_PER_USER_CLIENT,
+  MAX_FAMILY_LIFETIME_MS,
   ROTATION_GRACE_MS,
-  _resetReplayCacheEntryForTests,
-  _resetReplayCacheForTests,
+  _insertLegacyRefreshTokenForTests,
   _resetTokenStoresForTests,
   issueTokens,
+  listRefreshClients,
+  peekRefreshToken,
   revokeRefreshToken,
   rotateRefreshToken,
 } from './tokens'
@@ -27,6 +30,7 @@ const TEST_RESOURCE = 'http://localhost:3011/mcp'
 
 vi.stubEnv('OAUTH_ISSUER', TEST_ISSUER)
 vi.stubEnv('MCP_RESOURCE_URI', TEST_RESOURCE)
+vi.stubEnv('OAUTH_REFRESH_KEY', 'k'.repeat(48))
 
 const config: OAuthConfig = {
   issuer: TEST_ISSUER,
@@ -42,6 +46,8 @@ const config: OAuthConfig = {
   clients: [],
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000
+
 const testParams = {
   userId: 'user-1',
   clientId: 'mcp-claude',
@@ -49,9 +55,31 @@ const testParams = {
   resource: TEST_RESOURCE,
 }
 
+const rowCount = () =>
+  (
+    db.prepare(`SELECT COUNT(*) as n FROM "OauthRefreshToken"`).get() as {
+      n: number
+    }
+  ).n
+
+const rotate = (token: string, clientId = 'mcp-claude') =>
+  rotateRefreshToken(token, clientId, config)
+
+/** Rotate `token`, expect success, return the new refresh token. */
+async function rotated(token: string): Promise<string> {
+  const result = await rotate(token)
+  expect(result).not.toBeNull()
+  return result!.refreshToken
+}
+
 beforeEach(() => {
   _resetKeyPairForTests()
+  _resetRefreshKeyForTests()
   _resetTokenStoresForTests()
+})
+
+afterEach(() => {
+  vi.useRealTimers()
 })
 
 // ---------------------------------------------------------------------------
@@ -63,115 +91,116 @@ describe('TC-RT-01: issueTokens returns expected shape', () => {
     expect(result.tokenType).toBe('Bearer')
     expect(result.expiresIn).toBe(60)
     expect(result.scope).toBe('whiteboard')
-    expect(typeof result.accessToken).toBe('string')
     expect(result.accessToken.split('.').length).toBe(3) // JWT format
-    expect(typeof result.refreshToken).toBe('string')
-    expect(result.refreshToken.length).toBeGreaterThan(10)
+    expect(result.refreshToken).toMatch(/^v1\.[0-9a-f-]{36}\.0\.[\w-]{43}$/)
   })
 
-  it('persists refresh token row in OauthRefreshToken', async () => {
+  it('stores one row per login, holding no copy of the token', async () => {
     const result = await issueTokens(testParams, config)
-    const count = db
-      .prepare(`SELECT COUNT(*) as n FROM "OauthRefreshToken"`)
-      .get() as { n: number }
-    expect(count.n).toBe(1)
-    // The raw token is never stored — only the hash
+    expect(rowCount()).toBe(1)
     const row = db.prepare(`SELECT * FROM "OauthRefreshToken"`).get() as Record<
       string,
       unknown
     >
     expect(row.rotated).toBe(0)
+    expect(row.gen).toBe(0)
     expect(row.userId).toBe('user-1')
     expect(row.clientId).toBe('mcp-claude')
     expect(row.scope).toBe('whiteboard')
-    expect(row.tokenHash).not.toBe(result.refreshToken) // hash, not raw
+    expect(JSON.stringify(row)).not.toContain(result.refreshToken)
+    expect(JSON.stringify(row)).not.toContain(result.refreshToken.split('.')[3])
   })
 })
 
 // ---------------------------------------------------------------------------
-// TC-RT-02: Rotate token — new tokens returned, old hash invalid
+// TC-RT-02: Rotation moves the family to its next generation
 // ---------------------------------------------------------------------------
 describe('TC-RT-02: rotate refresh token', () => {
-  it('returns new tokens and marks old token as rotated', async () => {
+  it('returns new tokens and keeps one row for the family', async () => {
     const first = await issueTokens(testParams, config)
-    const second = await rotateRefreshToken(
-      first.refreshToken,
-      'mcp-claude',
-      config,
-    )
+    const second = await rotate(first.refreshToken)
 
     expect(second).not.toBeNull()
     expect(second!.tokenType).toBe('Bearer')
     expect(second!.refreshToken).not.toBe(first.refreshToken)
+    expect(second!.refreshToken).toMatch(/\.1\./)
     expect(second!.scope).toBe('whiteboard')
-
-    // Old token row should be marked rotated=1, new row rotated=0
-    const rows = db
-      .prepare(
-        `SELECT tokenHash, rotated, familyId FROM "OauthRefreshToken" ORDER BY createdAt ASC`,
-      )
-      .all() as Array<{ tokenHash: string; rotated: number; familyId: string }>
-    expect(rows.length).toBe(2)
-    expect(rows[0].rotated).toBe(1) // old token marked stale
-    expect(rows[1].rotated).toBe(0) // new token is live
-    // Both in same family
-    expect(rows[0].familyId).toBe(rows[1].familyId)
+    expect(rowCount()).toBe(1)
+    expect(
+      (
+        db.prepare(`SELECT gen FROM "OauthRefreshToken"`).get() as {
+          gen: number
+        }
+      ).gen,
+    ).toBe(1)
   })
 
   it('second rotation with new token succeeds', async () => {
     const first = await issueTokens(testParams, config)
-    const second = await rotateRefreshToken(
-      first.refreshToken,
-      'mcp-claude',
-      config,
-    )
-    const third = await rotateRefreshToken(
-      second!.refreshToken,
-      'mcp-claude',
-      config,
-    )
-    expect(third).not.toBeNull()
-    expect(third!.refreshToken).not.toBe(second!.refreshToken)
+    const second = await rotated(first.refreshToken)
+    const third = await rotated(second)
+    expect(third).not.toBe(second)
+    expect(rowCount()).toBe(1)
   })
 })
 
 // ---------------------------------------------------------------------------
-// TC-RT-03: Reuse detection — stale token revokes entire family
-//
-// Since oauth-refresh-rotation-race, a replay WITHIN ROTATION_GRACE_MS of the
-// rotation (with the replay cache still holding the successor) is treated as
-// a benign concurrency race, not theft — see TC-RR-01 below. So this test
-// now advances a fake clock PAST the grace window before replaying, to keep
-// exercising genuine reuse detection (the property that must survive the fix
-// unchanged, per the fix's own requirements).
+// TC-RT-03: Reuse detection — a used token revokes the whole family, for as long
+// as the family lives (R23-S1: the sweep must not remove its evidence)
 // ---------------------------------------------------------------------------
 describe('TC-RT-03: reuse detection revokes family', () => {
-  it('returns null and deletes all family rows when stale token is replayed', async () => {
+  it('returns null and deletes the family when a used token is replayed outside the grace window', async () => {
     vi.useFakeTimers()
-    try {
-      const first = await issueTokens(testParams, config)
-      // Rotate once (first → second)
-      await rotateRefreshToken(first.refreshToken, 'mcp-claude', config)
+    const first = await issueTokens(testParams, config)
+    await rotate(first.refreshToken)
+    vi.advanceTimersByTime(ROTATION_GRACE_MS + 1000)
 
-      // Move past the idempotent-replay grace window.
+    expect(await rotate(first.refreshToken)).toBeNull()
+    expect(rowCount()).toBe(0)
+  })
+
+  it('R23-S1: a thief who rotates first, after other rotations and sweeps, cannot keep the family', async () => {
+    vi.useFakeTimers()
+    const victim = await issueTokens(testParams, config)
+    const t1 = victim.refreshToken
+
+    // The attacker steals T1 and rotates it first.
+    const t2 = await rotated(t1)
+    vi.advanceTimersByTime(ROTATION_GRACE_MS * 3)
+    // Another user's login rotates and another login is issued: the sweeps run.
+    const other = await issueTokens({ ...testParams, userId: 'user-2' }, config)
+    await rotated(other.refreshToken)
+    // The attacker rotates again, more than 10 s after the first rotation.
+    const t3 = await rotated(t2)
+    vi.advanceTimersByTime(ROTATION_GRACE_MS * 3)
+
+    // The victim presents T1: reuse, the family dies and the attacker's token with it.
+    expect(await rotate(t1)).toBeNull()
+    expect(await rotate(t3)).toBeNull()
+    expect(rowCount()).toBe(1) // only user-2's login remains
+  })
+
+  it('still detects reuse of the first token after 100 rotations', async () => {
+    vi.useFakeTimers()
+    const first = await issueTokens(testParams, config)
+    let token = first.refreshToken
+    for (let i = 0; i < 100; i++) {
+      token = await rotated(token)
       vi.advanceTimersByTime(ROTATION_GRACE_MS + 1000)
-
-      // Now replay the stale first token → REUSE DETECTED
-      const result = await rotateRefreshToken(
-        first.refreshToken,
-        'mcp-claude',
-        config,
-      )
-      expect(result).toBeNull()
-
-      // Entire family should be deleted
-      const count = db
-        .prepare(`SELECT COUNT(*) as n FROM "OauthRefreshToken"`)
-        .get() as { n: number }
-      expect(count.n).toBe(0)
-    } finally {
-      vi.useRealTimers()
     }
+    expect(await rotate(first.refreshToken)).toBeNull()
+    expect(await rotate(token)).toBeNull()
+  })
+
+  it('treats a token of a generation older than the grace burst as reuse even right after a rotation', async () => {
+    vi.useFakeTimers()
+    const a = (await issueTokens(testParams, config)).refreshToken
+    const b = await rotated(a)
+    vi.advanceTimersByTime(ROTATION_GRACE_MS * 6)
+    await rotated(b)
+    vi.advanceTimersByTime(1000)
+    expect(await rotate(a)).toBeNull()
+    expect(rowCount()).toBe(0)
   })
 })
 
@@ -180,376 +209,341 @@ describe('TC-RT-03: reuse detection revokes family', () => {
 // ---------------------------------------------------------------------------
 describe('TC-RT-04: expired refresh token returns null', () => {
   it('returns null when the stored token is already expired', async () => {
-    const expiredConfig: OAuthConfig = { ...config, refreshTokenTtl: -1 } // already expired
+    const expiredConfig: OAuthConfig = { ...config, refreshTokenTtl: -1 }
     const result = await issueTokens(testParams, expiredConfig)
+    expect(await rotate(result.refreshToken)).toBeNull()
+  })
 
-    // Token should be in DB with expiresAt in the past
-    const rotation = await rotateRefreshToken(
-      result.refreshToken,
-      'mcp-claude',
-      config,
-    )
-    expect(rotation).toBeNull()
+  it('deletes an expired family when its token is presented', async () => {
+    vi.useFakeTimers()
+    const result = await issueTokens(testParams, config)
+    vi.advanceTimersByTime(config.refreshTokenTtl * 1000 + 1000)
+    expect(await rotate(result.refreshToken)).toBeNull()
+    expect(rowCount()).toBe(0)
   })
 })
 
 // ---------------------------------------------------------------------------
-// TC-RT-05: client_id mismatch returns null
+// TC-RT-05/06: client_id mismatch, unknown, forged tokens
 // ---------------------------------------------------------------------------
 describe('TC-RT-05: client_id mismatch returns null', () => {
-  it('returns null when client_id does not match the stored clientId', async () => {
+  it('returns null and keeps the family when the client_id does not match', async () => {
     const result = await issueTokens(testParams, config)
-    const rotation = await rotateRefreshToken(
-      result.refreshToken,
-      'evil-client',
-      config,
-    )
-    expect(rotation).toBeNull()
+    expect(await rotate(result.refreshToken, 'evil-client')).toBeNull()
+    expect(rowCount()).toBe(1)
+    expect(await rotate(result.refreshToken)).not.toBeNull()
   })
 })
 
-// ---------------------------------------------------------------------------
-// TC-RT-06: Unknown token returns null
-// ---------------------------------------------------------------------------
-describe('TC-RT-06: unknown token returns null', () => {
+describe('TC-RT-06: unknown or forged tokens return null', () => {
   it('returns null for a token that was never issued', async () => {
-    const result = await rotateRefreshToken(
-      'not-a-real-token',
-      'mcp-claude',
-      config,
-    )
-    expect(result).toBeNull()
+    expect(await rotate('not-a-real-token')).toBeNull()
+  })
+
+  it('returns null for a token with a wrong mac, a higher generation, or another family id', async () => {
+    const result = await issueTokens(testParams, config)
+    const [v, family, gen, mac] = result.refreshToken.split('.')
+    const flipped = mac.slice(0, -1) + (mac.endsWith('A') ? 'B' : 'A')
+    expect(await rotate(`${v}.${family}.${gen}.${flipped}`)).toBeNull()
+    expect(await rotate(`${v}.${family}.1.${mac}`)).toBeNull()
+    expect(
+      await rotate(`${v}.00000000-0000-4000-8000-000000000000.${gen}.${mac}`),
+    ).toBeNull()
+    expect(await rotate(`${v}.${family}.${gen}`)).toBeNull()
+    expect(await rotate(`${v}.${family}.${gen}.${mac}.x`)).toBeNull()
+    // The real token still works: none of the above touched the family.
+    expect(await rotate(result.refreshToken)).not.toBeNull()
+  })
+
+  it('does not accept a token signed with another key', async () => {
+    const result = await issueTokens(testParams, config)
+    vi.stubEnv('OAUTH_REFRESH_KEY', 'z'.repeat(48))
+    _resetRefreshKeyForTests()
+    expect(await rotate(result.refreshToken)).toBeNull()
+    vi.stubEnv('OAUTH_REFRESH_KEY', 'k'.repeat(48))
+  })
+})
+
+describe('refresh key', () => {
+  it('refuses a key shorter than 32 characters', () => {
+    vi.stubEnv('OAUTH_REFRESH_KEY', 'short')
+    _resetRefreshKeyForTests()
+    expect(() => getRefreshKey()).toThrow(/at least 32/)
+    vi.stubEnv('OAUTH_REFRESH_KEY', 'k'.repeat(48))
   })
 })
 
 // ---------------------------------------------------------------------------
-// TC-RT-07: familyId passed to issueTokens is preserved through rotation
+// TC-RT-07: the family id is kept through rotation
 // ---------------------------------------------------------------------------
 describe('TC-RT-07: familyId propagation', () => {
-  it('rotated token inherits the original familyId', async () => {
+  it('rotated token names the original family', async () => {
     const first = await issueTokens(testParams, config)
-    const firstRow = db
-      .prepare(`SELECT familyId FROM "OauthRefreshToken" WHERE rotated = 0`)
-      .get() as { familyId: string }
-    const originalFamily = firstRow.familyId
-
-    await rotateRefreshToken(first.refreshToken, 'mcp-claude', config)
-
-    const newRow = db
-      .prepare(`SELECT familyId FROM "OauthRefreshToken" WHERE rotated = 0`)
-      .get() as { familyId: string }
-    expect(newRow.familyId).toBe(originalFamily)
+    const second = await rotated(first.refreshToken)
+    expect(second.split('.')[1]).toBe(first.refreshToken.split('.')[1])
   })
 })
 
 // ---------------------------------------------------------------------------
-// TC-RT-08: revokeRefreshToken revokes entire family
+// TC-RT-08: revokeRefreshToken revokes the entire family
 // ---------------------------------------------------------------------------
 describe('TC-RT-08: revokeRefreshToken family revocation', () => {
-  it('deletes all tokens in the same family', async () => {
+  it('deletes the family, and any generation of the chain revokes it', async () => {
+    vi.useFakeTimers()
     const first = await issueTokens(testParams, config)
-    const second = await rotateRefreshToken(
-      first.refreshToken,
-      'mcp-claude',
-      config,
-    )
-
-    // Issue a fresh grant (different family)
+    const second = await rotated(first.refreshToken)
+    vi.advanceTimersByTime(ROTATION_GRACE_MS + 1000)
     const other = await issueTokens({ ...testParams, userId: 'user-2' }, config)
 
-    // Revoke using the current live token (second)
-    const revoked = revokeRefreshToken(second!.refreshToken, 'mcp-claude')
-    expect(revoked).toBe(true)
-
-    // Only first family rows should be gone; other family stays
-    const remaining = db
-      .prepare(`SELECT COUNT(*) as n FROM "OauthRefreshToken"`)
-      .get() as { n: number }
-    expect(remaining.n).toBe(1) // only the 'other' family's row
-
-    // The other token is still rotatable
-    const otherResult = await rotateRefreshToken(
-      other.refreshToken,
-      'mcp-claude',
-      config,
-    )
-    expect(otherResult).not.toBeNull()
+    // The oldest token of the chain revokes the family, and so would the newest.
+    expect(revokeRefreshToken(first.refreshToken, 'mcp-claude')).toBe(true)
+    expect(rowCount()).toBe(1)
+    expect(await rotate(second)).toBeNull()
+    expect(await rotate(other.refreshToken)).not.toBeNull()
   })
 
-  it('returns false for unknown token', () => {
-    const result = revokeRefreshToken('ghost-token', 'mcp-claude')
-    expect(result).toBe(false)
+  it('returns false for an unknown token or a wrong mac', async () => {
+    expect(revokeRefreshToken('ghost-token', 'mcp-claude')).toBe(false)
+    const first = await issueTokens(testParams, config)
+    const [v, family, gen, mac] = first.refreshToken.split('.')
+    expect(
+      revokeRefreshToken(
+        `${v}.${family}.${gen}.${'A'.repeat(43)}`,
+        'mcp-claude',
+      ),
+    ).toBe(false)
+    expect(revokeRefreshToken(`${v}.${family}.${gen}`, 'mcp-claude')).toBe(
+      false,
+    )
+    expect(mac).toBeTruthy()
+    expect(rowCount()).toBe(1)
   })
 
   it('returns false for client_id mismatch (no revocation)', async () => {
     const first = await issueTokens(testParams, config)
-    const result = revokeRefreshToken(first.refreshToken, 'wrong-client')
-    expect(result).toBe(false)
-    // Row should still exist
-    const count = db
-      .prepare(`SELECT COUNT(*) as n FROM "OauthRefreshToken"`)
-      .get() as { n: number }
-    expect(count.n).toBe(1)
+    expect(revokeRefreshToken(first.refreshToken, 'wrong-client')).toBe(false)
+    expect(rowCount()).toBe(1)
   })
 })
 
 // ---------------------------------------------------------------------------
-// TC-RR-01..05: oauth-refresh-rotation-race — idempotent-replay grace window
-//
-// Root cause: rotateRefreshToken() treated ANY replay of an already-rotated
-// token as theft. Legitimate clients (e.g. the Codex CLI, whose cross-process
-// lock doesn't cover its OS-keyring backend — openai/codex#33540) can
-// benignly replay a token a moment after a winning concurrent request already
-// rotated it. These tests cover the fix: idempotent replay inside the grace
-// window, and unchanged reuse-detection everywhere else.
+// TC-RR: oauth-refresh-rotation-race — idempotent-replay grace window
 // ---------------------------------------------------------------------------
-
 describe('TC-RR-01: concurrent replay within the grace window', () => {
-  it('returns the same token pair to both callers and leaves the family intact', async () => {
+  it('returns the same refresh token to both callers and leaves the family intact', async () => {
     const first = await issueTokens(testParams, config)
-
-    // rotateRefreshToken's DB reads/writes are all synchronous; its only
-    // `await` is the JWT-signing call at the end. So calling it twice with
-    // the SAME token via Promise.all deterministically reproduces the real
-    // race: the first invocation runs its full SELECT+UPDATE+INSERT to
-    // completion (marking the token rotated) before the second invocation's
-    // SELECT ever runs — so the second call sees rotated=1, exactly like the
-    // losing process in the Codex CLI race.
     const [a, b] = await Promise.all([
-      rotateRefreshToken(first.refreshToken, 'mcp-claude', config),
-      rotateRefreshToken(first.refreshToken, 'mcp-claude', config),
+      rotate(first.refreshToken),
+      rotate(first.refreshToken),
     ])
-
     expect(a).not.toBeNull()
     expect(b).not.toBeNull()
-    // Both callers get the identical successor pair — the loser is re-served
-    // the winner's tokens rather than being told the family was revoked.
     expect(a!.refreshToken).toBe(b!.refreshToken)
     expect(a!.accessToken).toBeTruthy()
     expect(b!.accessToken).toBeTruthy()
-    expect(a!.scope).toBe('whiteboard')
-    expect(b!.scope).toBe('whiteboard')
+    expect(rowCount()).toBe(1)
+    // The pair both callers hold is the family's current token.
+    expect(await rotate(a!.refreshToken)).not.toBeNull()
+  })
 
-    // Family intact: exactly 2 rows (old rotated=1, new rotated=0) — NOT
-    // deleted the way REUSE DETECTED would delete them.
-    const rows = db
-      .prepare(`SELECT rotated FROM "OauthRefreshToken"`)
-      .all() as Array<{ rotated: number }>
-    expect(rows.length).toBe(2)
-    expect(rows.filter((r) => r.rotated === 1).length).toBe(1)
-    expect(rows.filter((r) => r.rotated === 0).length).toBe(1)
+  it('answers five concurrent refreshes with one token', async () => {
+    const first = await issueTokens(testParams, config)
+    const all = await Promise.all(
+      [1, 2, 3, 4, 5].map(() => rotate(first.refreshToken)),
+    )
+    expect(new Set(all.map((r) => r!.refreshToken)).size).toBe(1)
   })
 })
 
 describe('TC-RR-02: replay after the grace window expires still revokes the family', () => {
-  it('returns null and deletes all family rows', async () => {
+  it('returns null and deletes the family', async () => {
     vi.useFakeTimers()
-    try {
-      const first = await issueTokens(testParams, config)
-      const second = await rotateRefreshToken(
-        first.refreshToken,
-        'mcp-claude',
-        config,
-      )
-      expect(second).not.toBeNull()
-
-      // Advance past the grace window — a replay now is no longer eligible
-      // for idempotent re-serve, even though the replay cache entry (TTL
-      // also tied to ROTATION_GRACE_MS) would independently have expired too.
-      vi.advanceTimersByTime(ROTATION_GRACE_MS + 1000)
-
-      const replay = await rotateRefreshToken(
-        first.refreshToken,
-        'mcp-claude',
-        config,
-      )
-      expect(replay).toBeNull()
-
-      const count = db
-        .prepare(`SELECT COUNT(*) as n FROM "OauthRefreshToken"`)
-        .get() as { n: number }
-      expect(count.n).toBe(0)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-})
-
-describe('TC-RR-03: replay within the window but with a cache miss still revokes the family', () => {
-  it('returns null and deletes all family rows when the replay cache was cleared', async () => {
     const first = await issueTokens(testParams, config)
-    await rotateRefreshToken(first.refreshToken, 'mcp-claude', config)
-
-    // Simulate a cache miss (e.g. a process restart) that happens to occur
-    // while still well inside the wall-clock grace window (rotatedAt is
-    // real, unaffected by this). The rotatedAt-based grace check alone must
-    // NOT be sufficient to re-serve — the in-memory cache entry is required.
-    _resetReplayCacheForTests()
-
-    const replay = await rotateRefreshToken(
-      first.refreshToken,
-      'mcp-claude',
-      config,
-    )
-    expect(replay).toBeNull()
-
-    const count = db
-      .prepare(`SELECT COUNT(*) as n FROM "OauthRefreshToken"`)
-      .get() as { n: number }
-    expect(count.n).toBe(0)
+    expect(await rotate(first.refreshToken)).not.toBeNull()
+    vi.advanceTimersByTime(ROTATION_GRACE_MS + 1000)
+    expect(await rotate(first.refreshToken)).toBeNull()
+    expect(rowCount()).toBe(0)
   })
 })
 
-describe('TC-RR-04: client_id mismatch is enforced on the idempotent-replay (cached-hit) path', () => {
-  it('rotate A→B, then replay stale A with a different client_id inside the grace window: returns null and revokes the family', async () => {
+describe('TC-RR-03: the grace answer needs no memory of the process', () => {
+  it('a replay in the window is answered from the stored row alone', async () => {
     const first = await issueTokens(testParams, config)
-    const second = await rotateRefreshToken(
-      first.refreshToken,
-      'mcp-claude',
-      config,
-    )
-    expect(second).not.toBeNull()
-
-    // Still inside the grace window, replay stale A — but with a client_id
-    // that does NOT match the row's clientId ('mcp-claude'). Without the
-    // fix, the cached-hit branch returns B's pair before this check ever
-    // runs (BLOCKER 2). With the fix, it must fall through to reuse
-    // detection identically to the non-cached mismatch path (TC-RT-05).
-    const replay = await rotateRefreshToken(
-      first.refreshToken,
-      'evil-client',
-      config,
-    )
-    expect(replay).toBeNull()
-
-    // Whole family revoked — including B, which was still live.
-    const count = db
-      .prepare(`SELECT COUNT(*) as n FROM "OauthRefreshToken"`)
-      .get() as { n: number }
-    expect(count.n).toBe(0)
+    const winner = await rotate(first.refreshToken)
+    _resetRefreshKeyForTests() // a restart: the key is read again, nothing else is kept
+    const again = await rotate(first.refreshToken)
+    expect(again!.refreshToken).toBe(winner!.refreshToken)
   })
 })
 
-describe('TC-RR-05: expired-active-token cleanup path is unchanged by the rotation-race fix', () => {
-  it('returns null and deletes the row when a live (never-rotated) token is already expired', async () => {
-    const expiredConfig: OAuthConfig = { ...config, refreshTokenTtl: -1 }
-    const result = await issueTokens(testParams, expiredConfig)
+describe('TC-RR-04: client_id mismatch is enforced on the grace path', () => {
+  it('rotate A→B, then replay stale A with another client_id inside the window: returns null and revokes the family', async () => {
+    const first = await issueTokens(testParams, config)
+    expect(await rotate(first.refreshToken)).not.toBeNull()
+    expect(await rotate(first.refreshToken, 'evil-client')).toBeNull()
+    expect(rowCount()).toBe(0)
+  })
+})
 
-    const rotation = await rotateRefreshToken(
-      result.refreshToken,
-      'mcp-claude',
-      config,
-    )
-    expect(rotation).toBeNull()
+describe('TC-RR-06: a straggler holding an older token of the same burst gets the live token', () => {
+  it('A→B, B→C, replay stale A within grace: receives C, a token that rotates', async () => {
+    const a = (await issueTokens(testParams, config)).refreshToken
+    const b = await rotated(a)
+    const c = await rotated(b)
+    const straggler = await rotate(a)
+    expect(straggler!.refreshToken).toBe(c)
+    expect(await rotate(straggler!.refreshToken)).not.toBeNull()
+  })
 
-    const count = db
-      .prepare(`SELECT COUNT(*) as n FROM "OauthRefreshToken"`)
-      .get() as { n: number }
-    expect(count.n).toBe(0)
+  it('a chain of more rotations than any replay walk is still served the current token', async () => {
+    const a = (await issueTokens(testParams, config)).refreshToken
+    let current = a
+    for (let i = 0; i < 12; i++) current = await rotated(current)
+    expect((await rotate(a))!.refreshToken).toBe(current)
   })
 })
 
 // ---------------------------------------------------------------------------
-// TC-RR-06..08: replay-cache chain walk (BLOCKER 1 — stale successor
-// re-served as a live pair)
-//
-// Root cause: the cached-hit branch re-served whatever row the replay cache
-// pointed at without checking `rotated`. If that successor was itself
-// rotated forward inside the same grace window (A→B, then B→C), a straggler
-// replaying stale A got B's pair back — already rotated=1, dead on next use.
-// The fix walks replayCache forward from the cached successor until it
-// finds the current LIVE (rotated=0) descendant, bounded by
-// MAX_REPLAY_CHAIN_DEPTH.
+// Legacy tokens (stored by hash, one row per token): accepted until they expire,
+// converted by their first rotation, reuse still detected.
 // ---------------------------------------------------------------------------
-
-describe('TC-RR-06: chain walk serves the current LIVE descendant, not a stale intermediate', () => {
-  it('A→B, B→C, replay stale A within grace: straggler receives a genuinely live refresh token', async () => {
-    const a = await issueTokens(testParams, config)
-    const b = await rotateRefreshToken(a.refreshToken, 'mcp-claude', config)
-    expect(b).not.toBeNull()
-    const c = await rotateRefreshToken(b!.refreshToken, 'mcp-claude', config)
-    expect(c).not.toBeNull()
-
-    // Replay stale A, still inside the grace window for both rotations.
-    const straggler = await rotateRefreshToken(
-      a.refreshToken,
-      'mcp-claude',
-      config,
-    )
-    expect(straggler).not.toBeNull()
-
-    // Without the chain walk, the straggler would receive B's refresh token
-    // (dead, rotated=1). With the fix, it must receive C's — the row backing
-    // whatever refresh token comes back must be rotated=0.
-    const returnedHash = createHash('sha256')
-      .update(straggler!.refreshToken)
-      .digest('hex')
-    const returnedRow = db
-      .prepare(`SELECT rotated FROM "OauthRefreshToken" WHERE tokenHash = ?`)
-      .get(returnedHash) as { rotated: number } | undefined
-    expect(returnedRow).toBeDefined()
-    expect(returnedRow!.rotated).toBe(0)
-    expect(straggler!.refreshToken).toBe(c!.refreshToken)
-  })
-})
-
-describe('TC-RR-07: chain walk falls through to reuse detection on a mid-chain cache miss', () => {
-  it('A→B, B→C, but the cache entry for B is gone: replaying stale A revokes the family', async () => {
-    const a = await issueTokens(testParams, config)
-    const b = await rotateRefreshToken(a.refreshToken, 'mcp-claude', config)
-    expect(b).not.toBeNull()
-    const bHash = createHash('sha256').update(b!.refreshToken).digest('hex')
-
-    const c = await rotateRefreshToken(b!.refreshToken, 'mcp-claude', config)
-    expect(c).not.toBeNull()
-
-    // Simulate the mid-chain cache entry (B -> C) having been evicted or
-    // never populated, while A -> B is still cached. The walk reaches B,
-    // finds it rotated=1, looks up replayCache.get(bHash), gets nothing, and
-    // must fall through — not re-serve a dead token, not loop.
-    _resetReplayCacheEntryForTests(bHash)
-
-    const straggler = await rotateRefreshToken(
-      a.refreshToken,
-      'mcp-claude',
-      config,
-    )
-    expect(straggler).toBeNull()
-
-    const count = db
-      .prepare(`SELECT COUNT(*) as n FROM "OauthRefreshToken"`)
-      .get() as { n: number }
-    expect(count.n).toBe(0)
-  })
-})
-
-describe('TC-RR-08: chain walk is bounded by MAX_REPLAY_CHAIN_DEPTH', () => {
-  it('a chain longer than the max depth falls through to reuse detection instead of looping', async () => {
-    // Build a rotation chain longer than MAX_REPLAY_CHAIN_DEPTH (5) so the
-    // walk starting from the oldest stale token cannot reach the live end.
-    let current = await issueTokens(testParams, config)
-    const stale = current // token 0 — the one we'll replay
-    for (let i = 0; i < MAX_REPLAY_CHAIN_DEPTH + 2; i++) {
-      const next = await rotateRefreshToken(
-        current.refreshToken,
-        'mcp-claude',
-        config,
+describe('legacy refresh tokens', () => {
+  it('a legacy token rotates into the new format and keeps its family', async () => {
+    const legacy = _insertLegacyRefreshTokenForTests(testParams, config)
+    const next = await rotated(legacy)
+    expect(next).toMatch(/^v1\.[0-9a-f-]{36}\.1\./)
+    expect(await rotate(next)).not.toBeNull()
+    const rows = db
+      .prepare(
+        `SELECT rotated, gen FROM "OauthRefreshToken" ORDER BY rotated DESC`,
       )
+      .all() as Array<{ rotated: number; gen: number | null }>
+    expect(rows).toEqual([
+      { rotated: 1, gen: null },
+      { rotated: 0, gen: 2 },
+    ])
+  })
+
+  it('theft of a legacy token: the thief rotates first, the victim replays after the window, the family dies', async () => {
+    vi.useFakeTimers()
+    const legacy = _insertLegacyRefreshTokenForTests(testParams, config)
+    const stolenRotation = await rotated(legacy)
+    vi.advanceTimersByTime(ROTATION_GRACE_MS * 3)
+    const other = await issueTokens({ ...testParams, userId: 'user-2' }, config)
+    await rotated(other.refreshToken)
+    const thiefNext = await rotated(stolenRotation)
+
+    expect(await rotate(legacy)).toBeNull()
+    expect(await rotate(thiefNext)).toBeNull()
+  })
+
+  it('a legacy token replayed inside the window is answered with the new token', async () => {
+    const legacy = _insertLegacyRefreshTokenForTests(testParams, config)
+    const winner = await rotate(legacy)
+    const loser = await rotate(legacy)
+    expect(loser!.refreshToken).toBe(winner!.refreshToken)
+  })
+
+  it('a legacy token of another client or an expired one is refused', async () => {
+    const legacy = _insertLegacyRefreshTokenForTests(testParams, config)
+    expect(await rotate(legacy, 'evil-client')).toBeNull()
+    vi.useFakeTimers()
+    vi.advanceTimersByTime(config.refreshTokenTtl * 1000 + 1000)
+    expect(await rotate(legacy)).toBeNull()
+  })
+
+  it('revoking with a legacy token or any later generation ends the family', async () => {
+    const legacy = _insertLegacyRefreshTokenForTests(testParams, config)
+    const next = await rotated(legacy)
+    expect(revokeRefreshToken(legacy, 'mcp-claude')).toBe(true)
+    expect(rowCount()).toBe(0)
+    expect(await rotate(next)).toBeNull()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Absolute lifetime
+// ---------------------------------------------------------------------------
+describe('a family ends 90 days after it began', () => {
+  it('refuses a family that refreshes every day, once it is older than 90 days', async () => {
+    vi.useFakeTimers()
+    const weekConfig = { ...config, refreshTokenTtl: 7 * 24 * 3600 }
+    let token = (await issueTokens(testParams, weekConfig)).refreshToken
+    let day = 0
+    for (; day < 89; day++) {
+      vi.advanceTimersByTime(DAY_MS)
+      const next = await rotateRefreshToken(token, 'mcp-claude', weekConfig)
       expect(next).not.toBeNull()
-      current = { ...current, refreshToken: next!.refreshToken }
+      token = next!.refreshToken
     }
+    vi.advanceTimersByTime(MAX_FAMILY_LIFETIME_MS - 89 * DAY_MS + 1000)
+    expect(await rotateRefreshToken(token, 'mcp-claude', weekConfig)).toBeNull()
+    expect(rowCount()).toBe(0)
+  })
+})
 
-    // Replay the oldest stale token, still within its own grace window.
-    const straggler = await rotateRefreshToken(
-      stale.refreshToken,
-      'mcp-claude',
-      config,
+describe('a family older than 90 days is refused whatever its refresh expiry says', () => {
+  it('refuses a token whose family began more than 90 days ago', async () => {
+    const result = await issueTokens(testParams, config)
+    db.prepare(`UPDATE "OauthRefreshToken" SET familyCreatedAt = ?`).run(
+      Date.now() - MAX_FAMILY_LIFETIME_MS - 1000,
     )
-    expect(straggler).toBeNull()
+    expect(await rotate(result.refreshToken)).toBeNull()
+  })
+})
 
-    const count = db
-      .prepare(`SELECT COUNT(*) as n FROM "OauthRefreshToken"`)
-      .get() as { n: number }
-    expect(count.n).toBe(0)
+// ---------------------------------------------------------------------------
+// Rows per (user, client) are bounded
+// ---------------------------------------------------------------------------
+describe('families per user and client are capped', () => {
+  it('ends the oldest family when one more than the cap is issued', async () => {
+    vi.useFakeTimers()
+    const tokens: Array<string> = []
+    for (let i = 0; i < MAX_FAMILIES_PER_USER_CLIENT + 2; i++) {
+      tokens.push((await issueTokens(testParams, config)).refreshToken)
+      vi.advanceTimersByTime(10)
+    }
+    expect(rowCount()).toBe(MAX_FAMILIES_PER_USER_CLIENT)
+    expect(await rotate(tokens[0])).toBeNull()
+    expect(await rotate(tokens[tokens.length - 1])).not.toBeNull()
+    // Another user's logins are not counted.
+    await issueTokens({ ...testParams, userId: 'user-2' }, config)
+    expect(rowCount()).toBe(MAX_FAMILIES_PER_USER_CLIENT + 1)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// peekRefreshToken and listRefreshClients
+// ---------------------------------------------------------------------------
+describe('peekRefreshToken', () => {
+  it('reports what a token would do, matching rotateRefreshToken', async () => {
+    vi.useFakeTimers()
+    const a = (await issueTokens(testParams, config)).refreshToken
+    expect(peekRefreshToken(a, 'mcp-claude')?.kind).toBe('live')
+    expect(peekRefreshToken(a, 'other')).toBeNull()
+    expect(peekRefreshToken('junk', 'mcp-claude')).toBeNull()
+    const b = await rotated(a)
+    expect(peekRefreshToken(b, 'mcp-claude')?.kind).toBe('live')
+    expect(peekRefreshToken(a, 'mcp-claude')?.kind).toBe('replay')
+    vi.advanceTimersByTime(ROTATION_GRACE_MS + 1000)
+    expect(peekRefreshToken(a, 'mcp-claude')?.kind).toBe('reuse')
+    expect(peekRefreshToken(b, 'mcp-claude')).toMatchObject({
+      userId: 'user-1',
+    })
+  })
+})
+
+describe('listRefreshClients', () => {
+  it('lists one entry per client for a user', async () => {
+    await issueTokens(testParams, config)
+    await issueTokens(testParams, config)
+    await issueTokens({ ...testParams, clientId: 'mcp-other' }, config)
+    await issueTokens({ ...testParams, userId: 'user-2' }, config)
+    const listed = listRefreshClients('user-1')
+    expect(listed.map((l) => l.clientId).sort()).toEqual([
+      'mcp-claude',
+      'mcp-other',
+    ])
+    expect(listed[0].scope).toBe('whiteboard')
   })
 })

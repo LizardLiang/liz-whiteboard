@@ -499,10 +499,30 @@ describe('the orphan sweep leaves open-CIMD grants alone (R22-S6)', () => {
     const id = 'b'.repeat(32)
     vi.stubEnv(
       'OAUTH_ALLOWED_CLIENTS',
-      JSON.stringify([{ clientId: id, name: 's', redirectUris: ['https://a.example/cb'] }]),
+      JSON.stringify([
+        { clientId: id, name: 's', redirectUris: ['https://a.example/cb'] },
+      ]),
     )
     grantFor(id)
     registerClient({ redirectUris: ['http://127.0.0.1:9/cb'] })
     expect(count('OauthGrant', id)).toBe(1)
+  })
+
+  it('registers with one bad OAUTH_ALLOWED_CLIENTS entry (no string clientId, a quote in an id): the bad entry is ignored, the good ones count (R23-3)', () => {
+    const quoted = "c'c".padEnd(32, 'c')
+    vi.stubEnv(
+      'OAUTH_ALLOWED_CLIENTS',
+      JSON.stringify([
+        { client_id: 'typo', redirectUris: ['https://a.example/cb'] },
+        { clientId: null, redirectUris: [] },
+        { clientId: 42, redirectUris: [] },
+        { clientId: quoted, name: 'q', redirectUris: ['https://a.example/cb'] },
+      ]),
+    )
+    grantFor(quoted)
+    expect(() =>
+      registerClient({ redirectUris: ['http://127.0.0.1:9/cb'] }),
+    ).not.toThrow()
+    expect(count('OauthGrant', quoted)).toBe(1)
   })
 })

@@ -41,7 +41,9 @@ const ORPHAN_TTL_MS = 24 * 60 * 60 * 1000 // 24 hours
  */
 const AUTHORIZED_STALE_TTL_MS = 90 * 24 * 60 * 60 * 1000 // 90 days
 
+/** Registration runs the orphan sweep at most this often (it scans the grant and token tables). */
 const SWEEP_MIN_INTERVAL_MS = 60_000
+/** A refresh stamps its client's lastAuthorizedAt at most this often. */
 const TOUCH_MIN_INTERVAL_MS = 24 * 60 * 60 * 1000
 
 /**
@@ -68,18 +70,21 @@ export const HARD_MAX_UNUSED_CLIENTS = 5000
 export const EVICTION_MIN_AGE_MS = 30 * 60 * 1000
 
 /**
- * An OauthClient row's id (see registerClient). Open-CIMD grants are stored under
- * the client's origin and static clients under their configured id, so a grant
- * or token whose id has this shape and no row is left over from a removed DCR
- * client.
+ * A WHERE clause (one `?`: the JSON array of static client ids, see
+ * staticClientIdsJson) that matches the grants and tokens of a removed DCR client.
+ * An id with an OauthClient row's shape (see registerClient: 32 lowercase hex
+ * characters) and no row is left over from one. Open-CIMD grants are stored under
+ * the client's origin and static clients under their configured id, so neither
+ * matches.
  */
-function removedDcrClientWhere(): string {
-  const staticIds = getOAuthConfig()
-    .clients.map((c) => `'${c.clientId.replaceAll("'","''")}'`)
-    .join(',')
-  return `clientId NOT IN (SELECT clientId FROM "OauthClient")
+const REMOVED_DCR_CLIENT_WHERE = `clientId NOT IN (SELECT clientId FROM "OauthClient")
   AND length(clientId) = 32 AND clientId NOT GLOB '*[^0-9a-f]*'
-  AND clientId NOT IN (${staticIds || "''"})`}
+  AND clientId NOT IN (SELECT value FROM json_each(?))`
+
+/** The configured static client ids as a JSON array, bound to REMOVED_DCR_CLIENT_WHERE. */
+function staticClientIdsJson(): string {
+  return JSON.stringify(getOAuthConfig().clients.map((c) => c.clientId))
+}
 
 /**
  * Rows no one has used: never authorized. A grant is written together with
@@ -270,7 +275,7 @@ export function markAuthorized(clientId: string): void {
  * (src/lib/oauth/connections-handlers.ts falls back to the raw clientId when
  * resolveClient() can't find the row), and a token left behind outlives the
  * grant a user could revoke. Only ids shaped like a DCR client id are removed
- * (REMOVED_DCR_CLIENT_WHERE): open-CIMD grants are stored under the client's
+ * (REMOVED_DCR_CLIENT_WHERE, a predicate on the id): open-CIMD grants are stored under the client's
  * origin (grants.ts grantKeyFor) and have no OauthClient row, and they stay.
  * Lazy-invoked on every register() call (mirrors the opportunistic sweep
  * pattern in tokens.ts).
@@ -284,16 +289,23 @@ export function sweepOrphanClients(): void {
     db.prepare(
       `DELETE FROM "OauthClient" WHERE lastAuthorizedAt IS NOT NULL AND lastAuthorizedAt < ?`,
     ).run(now - AUTHORIZED_STALE_TTL_MS)
+    const staticIds = staticClientIdsJson()
     db.prepare(
-      `DELETE FROM "OauthRefreshToken" WHERE ${removedDcrClientWhere()}`,
-    ).run()
-    db.prepare(`DELETE FROM "OauthGrant" WHERE ${removedDcrClientWhere()}`).run()
+      `DELETE FROM "OauthRefreshToken" WHERE ${REMOVED_DCR_CLIENT_WHERE}`,
+    ).run(staticIds)
+    db.prepare(
+      `DELETE FROM "OauthGrant" WHERE ${REMOVED_DCR_CLIENT_WHERE}`,
+    ).run(staticIds)
   })
 }
 
 let lastSweepAt = 0
 
-/** The sweep scans the grant and token tables, so registration runs it once a minute at most. */
+/**
+ * The sweep scans the grant and token tables, so registration runs it once a minute
+ * at most. A clock that stepped back (now < lastSweepAt) runs it again at once, so
+ * the throttle cannot hold for the length of the step.
+ */
 function sweepOrphanClientsAtMostOncePerMinute(): void {
   const now = nowMs()
   if (now - lastSweepAt < SWEEP_MIN_INTERVAL_MS && now >= lastSweepAt) return

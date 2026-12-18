@@ -31,9 +31,12 @@ export async function listConnectedAppsHandler(
   { user }: AuthContext,
   _data: undefined,
 ): Promise<{ apps: Array<ConnectedApp> }> {
-  const { listGrants } = await import('./grants')
+  const { listGrants, grantKeyFor } = await import('./grants')
+  const { listRefreshClients } = await import('./tokens')
+  const { getOAuthConfig, findClient } = await import('./config')
 
-  const apps = listGrants(user.id).map((grant) => ({
+  const grants = listGrants(user.id)
+  const apps = grants.map((grant) => ({
     clientId: grant.clientId,
     // Pre-mcp-oauth-open-cimd rows have no captured name; the grant key is
     // the honest fallback and revoke still works from it.
@@ -41,6 +44,24 @@ export async function listConnectedAppsHandler(
     scopes: grant.scope.split(' ').filter(Boolean),
     grantedAt: grant.grantedAt,
   }))
+
+  // First-party and trusted clients approve without a consent screen, so they have
+  // no grant, yet each one holds a login (refresh token) of this user. List those
+  // too, so the user can end any login that is not theirs; revoking one deletes its
+  // tokens the same way (revokeGrant).
+  const config = getOAuthConfig()
+  const listed = new Set(apps.map((app) => app.clientId))
+  for (const login of listRefreshClients(user.id)) {
+    const key = grantKeyFor(login.clientId)
+    if (listed.has(key)) continue
+    listed.add(key)
+    apps.push({
+      clientId: key,
+      clientName: findClient(login.clientId, config)?.name ?? key,
+      scopes: login.scope.split(' ').filter(Boolean),
+      grantedAt: login.since,
+    })
+  }
 
   return { apps }
 }

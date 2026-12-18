@@ -96,29 +96,50 @@ export function IssueCreateDialog({
   const canSubmit =
     title.trim().length > 0 && stateId !== '' && !busy && datesInOrder
 
+  // Set once the dialog is closed (Escape, Cancel, the backdrop): a submit that is
+  // still waiting for a pasted file then ends without creating the issue, whose
+  // editor is gone and would hold the upload placeholder in place of the file.
+  const closedRef = useRef(false)
+  // True while onCreate runs: that issue will exist, so the dialog stays until it
+  // answers.
+  const creatingRef = useRef(false)
+  const close = () => {
+    if (creatingRef.current) return
+    closedRef.current = true
+    onClose()
+  }
+
   const submit = async () => {
     if (!canSubmit) return
     setBusy(true)
-    if (pendingUploads.current.size > 0) {
+    try {
       // Wait for the pasted files, then one task more so the editor has put
-      // their embeds into the notes in place of the placeholders.
-      await Promise.allSettled([...pendingUploads.current])
-      await new Promise((resolve) => setTimeout(resolve, 0))
+      // their embeds into the notes in place of the placeholders. The editor is
+      // disabled meanwhile, and a file added all the same is waited for too.
+      while (pendingUploads.current.size > 0) {
+        await Promise.allSettled([...pendingUploads.current])
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      }
+      if (closedRef.current) return
+      const finalNotes = notesRef.current
+      creatingRef.current = true
+      const created = await onCreate({
+        title: title.trim(),
+        notes: finalNotes.length > 0 ? finalNotes : undefined,
+        stateId,
+        priority,
+        labelIds: labelIds.length > 0 ? labelIds : undefined,
+        milestone: milestone.trim() === '' ? undefined : milestone.trim(),
+        startDate: startDate === '' ? undefined : startDate,
+        dueDate: dueDate === '' ? undefined : dueDate,
+        parentId: parent?.id,
+      })
+      creatingRef.current = false
+      if (created) onClose()
+    } finally {
+      creatingRef.current = false
+      setBusy(false)
     }
-    const finalNotes = notesRef.current
-    const created = await onCreate({
-      title: title.trim(),
-      notes: finalNotes.length > 0 ? finalNotes : undefined,
-      stateId,
-      priority,
-      labelIds: labelIds.length > 0 ? labelIds : undefined,
-      milestone: milestone.trim() === '' ? undefined : milestone.trim(),
-      startDate: startDate === '' ? undefined : startDate,
-      dueDate: dueDate === '' ? undefined : dueDate,
-      parentId: parent?.id,
-    })
-    setBusy(false)
-    if (created) onClose()
   }
 
   const toggleLabel = (id: string) =>
@@ -127,7 +148,7 @@ export function IssueCreateDialog({
     )
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog open onOpenChange={(open) => !open && close()}>
       <DialogContent
         className="max-h-[90vh] overflow-y-auto sm:max-w-2xl"
         onKeyDown={(e) => {
@@ -170,6 +191,7 @@ export function IssueCreateDialog({
               minHeight={120}
               maxHeight={240}
               uploadFile={trackedUpload}
+              disabled={busy}
             />
           </div>
           <div className="grid grid-cols-2 gap-3">
@@ -274,7 +296,7 @@ export function IssueCreateDialog({
           )}
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={onClose}>
+          <Button variant="outline" onClick={close}>
             Cancel
           </Button>
           <Button disabled={!canSubmit} onClick={() => void submit()}>

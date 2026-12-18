@@ -64,6 +64,18 @@ export function issueAuthCode(
 }
 
 /**
+ * Look up an authorization code without consuming it: the code when it is valid
+ * and unused, null otherwise. /token checks a request against it first and
+ * consumes it only once the request passes every check, so a request refused for
+ * another reason leaves the code usable.
+ */
+export function peekAuthCode(code: string): AuthCode | null {
+  const entry = codeStore.get(code)
+  if (!entry || entry.used || entry.expiresAt < Date.now()) return null
+  return entry
+}
+
+/**
  * Look up and consume an authorization code.
  * Returns the AuthCode if valid and unused; null if invalid/expired/already used.
  * The code is marked used on successful retrieval (single-use guarantee).

@@ -193,10 +193,18 @@ CREATE TABLE IF NOT EXISTS "OauthRefreshToken" (
     -- rotateRefreshToken() (oauth-refresh-rotation-race) - see src/lib/oauth/tokens.ts.
     "rotatedAt"  INTEGER,
     "expiresAt"  INTEGER NOT NULL,
-    "createdAt"  INTEGER NOT NULL DEFAULT (unixepoch('now') * 1000)
+    "createdAt"  INTEGER NOT NULL DEFAULT (unixepoch('now') * 1000),
+    -- One row per login family: tokenHash is "family:<familyId>", "gen" the current
+    -- generation of its refresh token, "graceGen" the oldest superseded generation
+    -- still answered inside the grace window, "familyCreatedAt" when the family
+    -- began (the 90-day limit counts from it). All three are NULL on a legacy row,
+    -- which is one token stored by its hash. See src/lib/oauth/tokens.ts.
+    "gen"             INTEGER,
+    "graceGen"        INTEGER,
+    "familyCreatedAt" INTEGER
 );
 
-CREATE INDEX IF NOT EXISTS "OauthRefreshToken_familyId_idx"  ON "OauthRefreshToken"("familyId");
+CREATE INDEX IF NOT EXISTS "OauthRefreshToken_familyId_idx" ON "OauthRefreshToken"("familyId");
 CREATE INDEX IF NOT EXISTS "OauthRefreshToken_userId_idx"    ON "OauthRefreshToken"("userId");
 CREATE INDEX IF NOT EXISTS "OauthRefreshToken_expiresAt_idx" ON "OauthRefreshToken"("expiresAt");
 DROP INDEX IF EXISTS "OauthRefreshToken_clientId_idx";

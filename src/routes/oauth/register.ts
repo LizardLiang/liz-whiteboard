@@ -56,10 +56,9 @@ import {
 // an arbitrarily large row.
 // ─────────────────────────────────────────────────────────────────────────────
 const MAX_LIST_ENTRIES = 10
-const MAX_REDIRECT_URIS = MAX_LIST_ENTRIES
 
 const dcrRegisterBodySchema = z.object({
-  redirect_uris: z.array(z.string().max(255)).min(1).max(MAX_REDIRECT_URIS),
+  redirect_uris: z.array(z.string().max(255)).min(1).max(MAX_LIST_ENTRIES),
   client_name: z.string().max(255).optional(),
   grant_types: z.array(z.string().max(255)).max(MAX_LIST_ENTRIES).optional(),
   response_types: z.array(z.string().max(255)).max(MAX_LIST_ENTRIES).optional(),
