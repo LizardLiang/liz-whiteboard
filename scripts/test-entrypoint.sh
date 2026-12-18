@@ -418,7 +418,8 @@ else
   echo "SKIP  R25-S2: this container cannot mount a tmpfs (run with --privileged)"
 fi
 rm -rf /run/liz-keys
-run_ep root DATABASE_URL=file:/app/data/app.db OAUTH_SIGNING_KEY_FILE=/host/oauth-private.pem OAUTH_REFRESH_KEY_FILE=/host/oauth-refresh.key# a path that is not a regular file stops the boot with its name
+run_ep root DATABASE_URL=file:/app/data/app.db OAUTH_SIGNING_KEY_FILE=/host/oauth-private.pem OAUTH_REFRESH_KEY_FILE=/host/oauth-refresh.key
+# a path that is not a regular file stops the boot with its name
 mkdir -p /host/dir-not-file
 run_ep root DATABASE_URL=file:/app/data/app.db OAUTH_REFRESH_KEY_FILE=/host/dir-not-file
 verdict "R24-S2: a key path that is a directory refuses" refuse "$RC" "$OUT"

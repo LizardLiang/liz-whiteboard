@@ -170,8 +170,7 @@ function parseRefreshToken(
 
 /**
  * The generations a row moved past inside the grace window, with their times.
- * The window is measured either way from 
-ow: a clock stepped back (NTP) must not
+ * The window is measured either way from now: a clock stepped back (NTP) must not
  * turn a straggler of the last seconds into theft, and a time far ahead is dropped.
  */
 function supersededOf(
