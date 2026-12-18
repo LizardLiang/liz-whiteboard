@@ -6,13 +6,21 @@
 // leaves its code usable, and no client is fetched for a caller holding nothing.
 
 import { createHash } from 'node:crypto'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Route, _resetTokenRateLimitForTests } from './token'
+import {
+  MAX_ROTATIONS_PER_FAMILY_PER_MINUTE,
+  Route,
+  _resetTokenRateLimitForTests,
+} from './token'
 import { registerClient } from '@/lib/oauth/clients'
 import { getOAuthConfig } from '@/lib/oauth/config'
 import { _resetCodesForTests, issueAuthCode } from '@/lib/oauth/codes'
 import { _resetRefreshKeyForTests } from '@/lib/oauth/refresh-key'
 import {
+  MAX_SUPERSEDED,
   ROTATION_GRACE_MS,
   _insertLegacyRefreshTokenForTests,
   _resetTokenStoresForTests,
@@ -311,6 +319,70 @@ describe('POST /token: a refresh key that cannot be loaded spends nothing (R24-S
   })
 })
 
+describe('POST /token: a signing key that cannot be loaded spends nothing (R26-5)', () => {
+  const dirs: Array<string> = []
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
+    _resetKeyPairForTests()
+  })
+  function breakSigningKey() {
+    const dir = mkdtempSync(join(tmpdir(), 'lz-sign-'))
+    dirs.push(dir)
+    const file = join(dir, 'empty.pem')
+    writeFileSync(file, '')
+    vi.stubEnv('OAUTH_SIGNING_KEY_FILE', file)
+    _resetKeyPairForTests()
+  }
+  function fixSigningKey() {
+    vi.unstubAllEnvs()
+    vi.stubEnv('OAUTH_REFRESH_KEY', 'k'.repeat(48))
+    _resetKeyPairForTests()
+  }
+  const generation = () =>
+    (
+      db.prepare(`SELECT gen FROM "OauthRefreshToken"`).get() as {
+        gen: number
+      }
+    ).gen
+
+  it('a refresh that cannot be signed leaves the token unspent', async () => {
+    const clientId = newClient()
+    const token = await newToken(clientId)
+    expect(generation()).toBe(0)
+    breakSigningKey()
+    await expect(post({ request: refresh(token, clientId) })).rejects.toThrow(
+      /empty/,
+    )
+    expect(generation()).toBe(0)
+    fixSigningKey()
+    const res = await post({ request: refresh(token, clientId) })
+    expect(res.status).toBe(200)
+    expect(generation()).toBe(1)
+  })
+
+  it('a code exchange that cannot be signed leaves the code usable', async () => {
+    const clientId = newClient()
+    const code = codeFor(clientId, 'user-1')
+    breakSigningKey()
+    await expect(post({ request: exchange(code, clientId) })).rejects.toThrow(
+      /empty/,
+    )
+    expect(rows()).toBe(0)
+    fixSigningKey()
+    const res = await post({ request: exchange(code, clientId) })
+    expect(res.status).toBe(200)
+    expect(rows()).toBe(1)
+  })
+})
+
+describe('the superseded list holds what the family limiter lets through (N26-5)', () => {
+  it('two windows of the limiter fit in one grace window', () => {
+    expect(2 * MAX_ROTATIONS_PER_FAMILY_PER_MINUTE).toBeLessThanOrEqual(
+      MAX_SUPERSEDED,
+    )
+  })
+})
 describe('POST /token: a stored non-canonical CIMD client_id is refused (R24-S1)', () => {
   it.each([
     'https://evil.example:443/c.json',

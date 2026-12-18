@@ -614,12 +614,12 @@ describe('every generation gets its own grace window (R24-1)', () => {
     ).toBeLessThanOrEqual(64)
   })
 
-  it('answers the oldest of a 59-rotation burst inside one grace window (R25-2)', async () => {
+  it('answers the oldest of a 60-rotation burst (two windows of the limiter) inside one grace window (R25-2)', async () => {
     vi.useFakeTimers()
     const first = (await issueTokens(testParams, config)).refreshToken
     let token = first
     let live = first
-    for (let i = 0; i < 59; i++) {
+    for (let i = 0; i < 60; i++) {
       token = await rotated(token)
       live = token
       vi.advanceTimersByTime(100)
@@ -629,7 +629,7 @@ describe('every generation gets its own grace window (R24-1)', () => {
 })
 
 describe('a clock stepped back is not theft (R25-1)', () => {
-  it('a straggler 2 s after a rotation still gets the live token when the clock moved back 2 s', async () => {
+  it('a rotation stamped 2 s ahead of a clock stepped back 2 s still answers its straggler with the live token', async () => {
     vi.useFakeTimers()
     const a = (await issueTokens(testParams, config)).refreshToken
     vi.advanceTimersByTime(1000)
@@ -648,7 +648,7 @@ describe('a clock stepped back is not theft (R25-1)', () => {
     expect(rowCount()).toBe(0)
   })
 
-  it('the grace holds from the other side too: a rotation 10 s ago, the clock back 3 s', async () => {
+  it('a rotation stamped 3 s ahead of a clock stepped back 3 s is inside the grace, though it was made 10 s before', async () => {
     vi.useFakeTimers()
     const a = (await issueTokens(testParams, config)).refreshToken
     vi.advanceTimersByTime(ROTATION_GRACE_MS)

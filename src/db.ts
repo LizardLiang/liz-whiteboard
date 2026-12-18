@@ -267,11 +267,12 @@ export function backfillRefreshTokenAppKeys(database: SqliteDatabase): void {
 backfillRefreshTokenAppKeys(db)
 
 /**
- * A chain row written by a build that kept no list of superseded generations, and
- * rotated moments before this one started, gets its previous generation answered for
- * the rest of the grace window (the straggler of a rotation that straddled the
- * restart is not taken for theft). Idempotent: only a row with no list is touched,
- * and an entry older than the window is ignored when it is read. Exported for tests.
+ * Every chain row written by a build that kept no list of superseded generations
+ * gets its previous generation recorded, at the time of that rotation, however long
+ * ago it was: one that rotated moments before this build started has its straggler
+ * answered for the rest of the grace window (not taken for theft), and an older
+ * entry is ignored when it is read. Idempotent: only a row with no list is touched.
+ * Exported for tests.
  */
 export function carryOverRotationGrace(database: SqliteDatabase): void {
   database.exec(

@@ -113,10 +113,11 @@ export const MAX_FAMILIES_PER_USER_CLIENT = 50
 
 /**
  * Most superseded generations a row remembers. The family limiter's window is
- * fixed, so a burst of 59 rotations can land inside one 10 s grace window; 64 keeps
- * every one of them.
+ * fixed, so the end of one window and the start of the next let twice its limit of
+ * rotations land inside one 10 s grace window; 64 keeps every one of them (a test
+ * ties the two numbers).
  */
-const MAX_SUPERSEDED = 64
+export const MAX_SUPERSEDED = 64
 
 const EXPIRED_SWEEP_MIN_INTERVAL_MS = 60_000
 

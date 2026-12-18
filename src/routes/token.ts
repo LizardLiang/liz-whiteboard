@@ -26,6 +26,7 @@ import { oauthError, oauthTooManyRequests } from '@/lib/oauth/http'
 import { createFixedWindowRateLimiter } from '@/lib/rate-limit'
 import { isCimdUrl } from '@/lib/oauth/cimd-origins'
 import { grantKeyFor } from '@/lib/oauth/grants'
+import { getSigningKeyPair } from '@/lib/oauth/keys'
 import { getRefreshKey } from '@/lib/oauth/refresh-key'
 
 // A request is validated before it is counted, and it is counted only against
@@ -39,7 +40,7 @@ import { getRefreshKey } from '@/lib/oauth/refresh-key'
 // Nothing counts a failed request: it is answered with its own error, whatever
 // other callers sent.
 // A real client refreshes about once an hour, so these limits are far above use.
-const MAX_ROTATIONS_PER_FAMILY_PER_MINUTE = 30
+export const MAX_ROTATIONS_PER_FAMILY_PER_MINUTE = 30
 const MAX_ISSUES_PER_USER_AND_CLIENT_PER_MINUTE = 120
 const WINDOW_MS = 60_000
 const _familyLimiter = createFixedWindowRateLimiter({
@@ -198,8 +199,10 @@ async function handleAuthCodeGrant(body: URLSearchParams): Promise<Response> {
   const limited = userClientLimitResponse(authCode.userId, clientId)
   if (limited) return limited
 
-  // A refresh key that cannot be loaded fails here, with the code still usable.
+  // A refresh key or signing key that cannot be loaded fails here, with the code
+  // still usable.
   getRefreshKey()
+  await getSigningKeyPair()
 
   // Every check passed: spend the code. A concurrent request may have spent it
   // since the look-up above.
@@ -246,9 +249,11 @@ async function handleRefreshTokenGrant(
   )
   const config = getOAuthConfig()
 
-  // A refresh key that cannot be loaded fails here, before any row is read or
-  // written: a legacy token is spent by its first rotation.
+  // A refresh key or signing key that cannot be loaded fails here, before any row
+  // is read or written: a rotation writes its row before it signs, and a legacy
+  // token is spent by its first rotation.
   getRefreshKey()
+  await getSigningKeyPair()
 
   const invalidGrant = () =>
     oauthError('invalid_grant', 'Refresh token is invalid or expired')
