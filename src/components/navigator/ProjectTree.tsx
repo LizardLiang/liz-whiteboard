@@ -240,7 +240,13 @@ export function ProjectTree() {
 
   const deleteProjectMutation = useMutation({
     mutationFn: (id: string) => deleteProjectFn({ data: id }),
-    onSuccess: () => {
+    onSuccess: (result) => {
+      if (isUnauthorizedError(result)) {
+        toast.error(t('toast.sessionExpired'), {
+          description: t('toast.loginAgain'),
+        })
+        return
+      }
       queryClient.invalidateQueries({ queryKey: ['projects'] })
       setDialogState({ type: 'none' })
       toast.success(t('navigator.toast.projectDeleted'), {
@@ -286,7 +292,13 @@ export function ProjectTree() {
 
   const deleteFolderMutation = useMutation({
     mutationFn: (id: string) => deleteFolderFn({ data: id }),
-    onSuccess: () => {
+    onSuccess: (result) => {
+      if (isUnauthorizedError(result)) {
+        toast.error(t('toast.sessionExpired'), {
+          description: t('toast.loginAgain'),
+        })
+        return
+      }
       queryClient.invalidateQueries({ queryKey: ['projects'] })
       setDialogState({ type: 'none' })
       toast.success(t('navigator.toast.folderDeleted'), {
@@ -328,7 +340,13 @@ export function ProjectTree() {
   const deleteWhiteboardMutation = useMutation({
     mutationFn: (whiteboardId: string) =>
       deleteWhiteboardFn({ data: whiteboardId }),
-    onSuccess: (_, deletedId) => {
+    onSuccess: (result, deletedId) => {
+      if (isUnauthorizedError(result)) {
+        toast.error(t('toast.sessionExpired'), {
+          description: t('toast.loginAgain'),
+        })
+        return
+      }
       queryClient.invalidateQueries({ queryKey: ['projects'] })
       setDialogState({ type: 'none' })
       toast.success(t('navigator.toast.whiteboardDeleted'), {
@@ -424,7 +442,13 @@ export function ProjectTree() {
   const deleteCanvasBoardMutation = useMutation({
     mutationFn: (canvasBoardId: string) =>
       deleteCanvasBoardFn({ data: canvasBoardId }),
-    onSuccess: (_, deletedId) => {
+    onSuccess: (result, deletedId) => {
+      if (isUnauthorizedError(result)) {
+        toast.error(t('toast.sessionExpired'), {
+          description: t('toast.loginAgain'),
+        })
+        return
+      }
       queryClient.invalidateQueries({ queryKey: ['projects'] })
       setDialogState({ type: 'none' })
       toast.success(t('navigator.toast.canvasBoardDeleted'), {
