@@ -2,6 +2,7 @@
 // Unit tests for requireAuth HOF wrapper (TC-P3-01 through TC-P3-02)
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { getRequest } from '@tanstack/react-start/server'
 
 import { authenticateRequest } from './cookies'
 import {
@@ -51,6 +52,50 @@ describe('requireAuth', () => {
     expect(result).toEqual({ error: 'UNAUTHORIZED', status: 401 })
     expect(innerHandler).not.toHaveBeenCalled()
     expect(authenticateRequest).toHaveBeenCalledWith(expect.any(Request))
+  })
+
+  it.each([
+    [
+      'a sibling origin of the same site',
+      { origin: 'http://127.0.0.1:9999', 'sec-fetch-site': 'same-site' },
+    ],
+    ['a same-site request without Origin', { 'sec-fetch-site': 'same-site' }],
+  ])(
+    'refuses a POST from %s before the session is read',
+    async (_name, headers: Record<string, string>) => {
+      vi.stubEnv('NODE_ENV', 'production')
+      vi.mocked(getRequest).mockReturnValueOnce(
+        new Request('http://localhost/', {
+          method: 'POST',
+          headers: { ...headers, host: 'localhost' },
+        }),
+      )
+      const innerHandler = vi.fn()
+
+      expect(await requireAuth(innerHandler)({ data: undefined })).toEqual({
+        error: 'UNAUTHORIZED',
+        status: 401,
+      })
+
+      expect(innerHandler).not.toHaveBeenCalled()
+      expect(authenticateRequest).not.toHaveBeenCalled()
+      vi.unstubAllEnvs()
+    },
+  )
+
+  it('does not apply the origin check to a GET (a page load from a link)', async () => {
+    vi.mocked(getRequest).mockReturnValueOnce(
+      new Request('http://localhost/', {
+        headers: { 'sec-fetch-site': 'cross-site' },
+      }),
+    )
+    vi.mocked(authenticateRequest).mockResolvedValue({
+      user: mockUser,
+      session: mockSession,
+    })
+    const innerHandler = vi.fn().mockResolvedValue('read')
+
+    expect(await requireAuth(innerHandler)({ data: undefined })).toBe('read')
   })
 
   // TC-P3-02: passes user and session to handler for valid session

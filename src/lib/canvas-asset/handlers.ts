@@ -41,8 +41,7 @@ import { hashOpaqueToken } from '@/lib/auth/opaque-token'
 import { classifyShareDenial } from '@/lib/share/canvas-handlers'
 import { verifyRenderToken } from '@/lib/render/render-token'
 import { createFixedWindowRateLimiter } from '@/lib/rate-limit'
-import { isOriginAllowed } from '@/lib/net/origins'
-
+import { isSameOriginRequest } from '@/lib/net/origins'
 
 export { MAX_ASSET_BYTES, MAX_UPLOAD_BODY_BYTES }
 
@@ -53,22 +52,6 @@ const _inFlight = new Map<string, number>()
 /** Clears the in-flight counters. For tests only. */
 export function _resetUploadInFlightForTests(): void {
   _inFlight.clear()
-}
-
-/**
- * Whether a state-changing request provably came from one of our own pages.
- * A present Origin must be allowed (the same policy as the Socket.IO
- * handshake, which also admits private-LAN origins outside production). With
- * no Origin, a browser that says the request is cross-site or same-site is
- * refused; a missing header means a non-browser client.
- */
-function isSameOriginRequest(request: Request): boolean {
-  const origin = request.headers.get('origin')
-  if (origin !== null) {
-    return isOriginAllowed(origin, request.headers.get('host') ?? undefined)
-  }
-  const site = request.headers.get('sec-fetch-site')
-  return site !== 'cross-site' && site !== 'same-site'
 }
 
 const _uploadRateLimiter = createFixedWindowRateLimiter({

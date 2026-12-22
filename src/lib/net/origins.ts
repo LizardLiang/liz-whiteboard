@@ -524,3 +524,26 @@ export function isCookieHandshakeOriginOk(
   const site = headers['sec-fetch-site']
   return site === 'same-origin' || site === 'none'
 }
+
+/**
+ * Whether a state-changing request that signs in by cookie provably came from
+ * one of our own pages: the one rule behind the server functions, the sign-in
+ * calls and both upload routes. A present Origin must be allowed (see
+ * `isOriginAllowed`). With no Origin, a browser that says the request is
+ * cross-site or same-site is refused; both headers missing means a non-browser
+ * client, which chooses its own headers anyway.
+ */
+export function isSameOriginRequest(
+  request: Request,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const origin = request.headers.get('origin')
+  if (origin !== null) {
+    return (
+      origin !== '' &&
+      isOriginAllowed(origin, request.headers.get('host') ?? undefined, env)
+    )
+  }
+  const site = request.headers.get('sec-fetch-site')
+  return site !== 'cross-site' && site !== 'same-site'
+}

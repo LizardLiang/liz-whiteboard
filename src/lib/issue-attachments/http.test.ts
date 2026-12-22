@@ -6,7 +6,15 @@
 import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 import {
   DOWNLOAD_SECURITY_HEADERS,
   MAX_UPLOADS_IN_FLIGHT_PER_USER,
@@ -124,6 +132,60 @@ const attachmentRows = () =>
       n: number
     }
   ).n
+
+describe('Upload is accepted only from our own pages', () => {
+  const png = (w: Awaited<ReturnType<typeof world>>) =>
+    upload({
+      cookie: w.cookies.editor,
+      boardId: w.board.id,
+      name: 'a.png',
+      type: 'image/png',
+      bytes: PNG,
+    })
+
+  it.each([
+    [
+      'a sibling origin of the same site',
+      { origin: 'http://localhost:9999', 'sec-fetch-site': 'same-site' },
+    ],
+    ['a foreign origin', { origin: 'https://evil.example' }],
+    ['a same-site request without Origin', { 'sec-fetch-site': 'same-site' }],
+  ])(
+    'refuses %s with a valid editor cookie and stores nothing',
+    async (_name, headers: Record<string, string>) => {
+      // A configured production address: the cookie is read there, so only
+      // the origin check can refuse the request.
+      vi.stubEnv('NODE_ENV', 'production')
+      vi.stubEnv('APP_BASE_URL', 'http://localhost')
+      try {
+        const w = await world()
+        const request = png(w)
+        for (const [name, value] of Object.entries(headers)) {
+          request.headers.set(name, value)
+        }
+        request.headers.set('host', 'localhost')
+
+        const res = await handleUploadRequest(request)
+
+        expect(res.status).toBe(403)
+        expect(attachmentRows()).toBe(0)
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    },
+  )
+
+  it('stores an upload whose Origin is the request Host', async () => {
+    const w = await world()
+    const request = png(w)
+    request.headers.set('origin', 'http://localhost')
+    request.headers.set('host', 'localhost')
+    request.headers.set('sec-fetch-site', 'same-origin')
+
+    expect((await handleUploadRequest(request)).status).toBe(201)
+    expect(attachmentRows()).toBe(1)
+  })
+})
 
 describe('Uploaded file has no execute permission', () => {
   it.each([

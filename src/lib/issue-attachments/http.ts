@@ -30,6 +30,7 @@ import {
   createRouteRateLimits,
   readBodyWithLimit,
 } from '@/lib/api-route-helpers'
+import { isSameOriginRequest } from '@/lib/net/origins'
 import { extractClientIp } from '@/lib/rate-limit'
 import { getSessionFromCookie } from '@/lib/auth/cookies'
 import { requireServerFnRole } from '@/lib/auth/require-role'
@@ -145,6 +146,12 @@ export async function handleUploadRequest(request: Request): Promise<Response> {
         'Retry-After': '60',
       },
     )
+  }
+
+  // Before the session is read: the cookie alone does not show that our own
+  // page sent the upload.
+  if (!isSameOriginRequest(request)) {
+    return fail('FORBIDDEN', 'Cross-origin uploads are refused.', 403)
   }
 
   const auth = await getSessionFromCookie(request)

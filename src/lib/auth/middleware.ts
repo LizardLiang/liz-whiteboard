@@ -39,7 +39,17 @@ export function requireAuth<TInput, TResult>(
   }): Promise<TResult | AuthErrorResponse> => {
     const { getRequest } = await import('@tanstack/react-start/server')
     const { authenticateRequest } = await import('./cookies')
-    const authResult = await authenticateRequest(getRequest())
+    const request = getRequest()
+    // A call that can change state comes from our own pages: from anywhere else
+    // the cookie is not a credential. GET is left out: a page load from a link
+    // on another site runs GET calls on the server.
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      const { isSameOriginRequest } = await import('@/lib/net/origins')
+      if (!isSameOriginRequest(request)) {
+        return { error: 'UNAUTHORIZED', status: 401 }
+      }
+    }
+    const authResult = await authenticateRequest(request)
     if (!authResult) {
       return { error: 'UNAUTHORIZED', status: 401 }
     }

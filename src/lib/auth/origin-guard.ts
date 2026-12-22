@@ -12,10 +12,11 @@
 //     APP_BASE_URL, the request's own Host (a configured one in production), and
 //     localhost/LAN addresses outside production.
 //
-// A request with NO Origin and a listed Host is let through. Only a non-browser
-// client (curl, a script, an API client) omits it, and such a client chooses its
-// own headers anyway, so refusing it would break API use and protect nothing;
-// it matches the socket handshake, which also allows a missing Origin.
+// A request with NO Origin and a listed Host is let through unless the browser's
+// Sec-Fetch-Site header says it came from another site (`isSameOriginRequest`,
+// the check the server functions and upload routes share). Only a non-browser
+// client (curl, a script, an API client) omits both, and such a client chooses
+// its own headers anyway, so refusing it would break API use and protect nothing.
 //
 // A server function that answers a refusal returns it as a value, never throws
 // a Response: the framework hands a thrown Response to the client untouched, so
@@ -24,7 +25,7 @@
 import type { OriginRefused } from '@/lib/auth/errors'
 import { requestScheme } from '@/lib/auth/cookies'
 import { AUTH_ERROR_CODES, originRefusedMessage } from '@/lib/auth/errors'
-import { isOriginAllowed } from '@/lib/net/origins'
+import { isSameOriginRequest } from '@/lib/net/origins'
 import { processShared } from '@/lib/process-shared'
 
 const LOG_WINDOW_MS = 10 * 60_000
@@ -147,7 +148,7 @@ export function refuseForeignOrigin(
   const origin = request.headers.get('origin') ?? undefined
   const host = request.headers.get('host') ?? undefined
   const hostRefused = requestScheme(request, env) === null
-  if (!hostRefused && isOriginAllowed(origin, host, env)) return null
+  if (!hostRefused && isSameOriginRequest(request, env)) return null
   warnRefusedOrigin(hostRefused ? undefined : origin, host)
   return {
     success: false,
