@@ -19,6 +19,7 @@
 
 import { exportJWK, generateKeyPair, importJWK, importPKCS8 } from 'jose'
 import type { JWK } from 'jose'
+import { processShared } from '@/lib/process-shared'
 
 export interface SigningKeyPair {
   kid: string
@@ -27,7 +28,13 @@ export interface SigningKeyPair {
   publicJwk: JWK
 }
 
-let _keyPair: SigningKeyPair | null = null
+// One pair per process: server.prod.ts loads this module twice (the built bundle
+// and the socket code from source), and a token one copy signs has to verify in
+// the other. The promise is held, so two first callers share one generation.
+const held = processShared<{ pair: Promise<SigningKeyPair> | null }>(
+  'oauthSigningKeyPair',
+  () => ({ pair: null }),
+)
 
 /** The shortest RSA modulus the signing key may have (RS256 needs 2048). */
 const MIN_RSA_BITS = 2048
@@ -42,11 +49,18 @@ function rsaModulusBits(n: string | undefined): number {
 
 /**
  * Load or generate the RS256 signing keypair.
- * Called once at startup; subsequent calls return the cached pair.
+ * Called once at startup; subsequent calls return the cached pair. A failed load
+ * is not kept: the next call tries again.
  */
-export async function getSigningKeyPair(): Promise<SigningKeyPair> {
-  if (_keyPair) return _keyPair
+export function getSigningKeyPair(): Promise<SigningKeyPair> {
+  held.pair ??= loadSigningKeyPair().catch((error: unknown) => {
+    held.pair = null
+    throw error
+  })
+  return held.pair
+}
 
+async function loadSigningKeyPair(): Promise<SigningKeyPair> {
   const kid = process.env.OAUTH_SIGNING_KEY_KID ?? 'as-key-1'
   // Prefer an inline PEM (OAUTH_SIGNING_KEY_PRIVATE); otherwise read it from a
   // mounted file (OAUTH_SIGNING_KEY_FILE) — friendlier for Docker secrets and
@@ -90,10 +104,10 @@ export async function getSigningKeyPair(): Promise<SigningKeyPair> {
 
     const publicKey = (await importJWK(publicJwk, 'RS256')) as CryptoKey
 
-    _keyPair = { kid, privateKey, publicKey, publicJwk }
     console.log(
       `[oauth/keys] Loaded RS256 signing key from environment (kid=${kid})`,
     )
+    return { kid, privateKey, publicKey, publicJwk }
   } else {
     // Generate ephemeral keypair
     console.warn(
@@ -109,16 +123,9 @@ export async function getSigningKeyPair(): Promise<SigningKeyPair> {
     publicJwk.use = 'sig'
     publicJwk.alg = 'RS256'
 
-    _keyPair = {
-      kid,
-      privateKey: privateKey,
-      publicKey: publicKey,
-      publicJwk,
-    }
     console.log(`[oauth/keys] Generated ephemeral RS256 keypair (kid=${kid})`)
+    return { kid, privateKey, publicKey, publicJwk }
   }
-
-  return _keyPair
 }
 
 /**
@@ -133,5 +140,5 @@ export async function getJwks(): Promise<{ keys: Array<JWK> }> {
 
 /** Reset cached keypair (for testing only) */
 export function _resetKeyPairForTests(): void {
-  _keyPair = null
+  held.pair = null
 }
