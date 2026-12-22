@@ -197,6 +197,8 @@ async function requireSessionUser(
 }
 
 interface IssueCodeParams {
+  request: Request
+  url: URL
   clientId: string
   redirectUri: string
   userId: string
@@ -217,6 +219,11 @@ interface IssueCodeParams {
  */
 async function issueCodeAndRedirect(p: IssueCodeParams): Promise<Response> {
   const { issueAuthCode } = await import('@/lib/oauth/codes')
+  // Looking the client up can take seconds, and a password reset or a logout
+  // may end the session meanwhile. The session is read again here, with no
+  // I/O between this read and the code being stored.
+  const session = await requireSessionUser(p.request, p.url)
+  if ('redirectResponse' in session) return session.redirectResponse
   const code = issueAuthCode(
     {
       clientId: p.clientId,
@@ -247,6 +254,8 @@ async function issueCodeAndRedirect(p: IssueCodeParams): Promise<Response> {
 }
 
 interface TrustedClientParams {
+  request: Request
+  url: URL
   clientId: string
   redirectUri: string
   userId: string
@@ -273,6 +282,8 @@ async function handleTrustedClient(p: TrustedClientParams): Promise<Response> {
   const effectiveScope = p.config.scopes.join(' ')
 
   return issueCodeAndRedirect({
+    request: p.request,
+    url: p.url,
     clientId: p.clientId,
     redirectUri: p.redirectUri,
     userId: p.userId,
@@ -286,6 +297,8 @@ async function handleTrustedClient(p: TrustedClientParams): Promise<Response> {
 }
 
 interface UntrustedClientParams {
+  request: Request
+  url: URL
   clientId: string
   clientName: string
   redirectUris: Array<string>
@@ -351,6 +364,8 @@ async function handleUntrustedClient(
     // hardcoded value ['whiteboard'], since intersectionScopeStr and
     // existingGrant.scope necessarily coincide in that case.
     return issueCodeAndRedirect({
+      request: p.request,
+      url: p.url,
       clientId: p.clientId,
       redirectUri: p.redirectUri,
       userId: p.userId,
@@ -430,9 +445,8 @@ export const Route = createFileRoute('/authorize')({
         // only the `__Host-` cookie counts.
         const issuerAuthorize = authorizeUrlAtIssuer(config.issuer, url)
         if (issuerAuthorize) {
-          const { warnAuthorizeRedirected } = await import(
-            '@/lib/auth/origin-guard'
-          )
+          const { warnAuthorizeRedirected } =
+            await import('@/lib/auth/origin-guard')
           warnAuthorizeRedirected(url.host, issuerAuthorize.split('?')[0])
           return Response.redirect(issuerAuthorize, 302)
         }
@@ -499,6 +513,8 @@ export const Route = createFileRoute('/authorize')({
 
         if (isTrustedClient) {
           return handleTrustedClient({
+            request,
+            url,
             clientId: parsed.clientId,
             redirectUri: parsed.redirectUri,
             userId: user.id,
@@ -510,6 +526,8 @@ export const Route = createFileRoute('/authorize')({
         }
 
         return handleUntrustedClient({
+          request,
+          url,
           clientId: parsed.clientId,
           clientName: client.name,
           redirectUris: client.redirectUris,
