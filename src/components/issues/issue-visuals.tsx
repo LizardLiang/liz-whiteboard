@@ -137,7 +137,7 @@ export function SourceIcon({
   createdByName: string | null
 }) {
   const t = useT()
-  const author = source === 'ai' ? (sourceLabel ?? 'AI') : createdByName
+  const author = source === 'ai' ? sourceLabel?.trim() || 'AI' : createdByName
   const label = author
     ? t('issues.visuals.addedBy', { name: author })
     : t('issues.visuals.addedByUser')

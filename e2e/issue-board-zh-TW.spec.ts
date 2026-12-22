@@ -106,7 +106,7 @@ async function tour(page: Page, width: number, title: string): Promise<void> {
 test('Traditional Chinese: issue board, detail and dialogs are translated and user text is unchanged', async ({
   browser,
 }) => {
-  // Every screen and dialog twice, once per width.
+  // `tour` runs at both widths; board creation and the empty board at 1600 only.
   test.setTimeout(150_000)
   const context = await browser.newContext({
     baseURL: BASE_URL,

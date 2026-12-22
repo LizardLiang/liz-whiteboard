@@ -666,7 +666,7 @@ export function IssueDetailView({
             <p className="text-xs text-muted-foreground">
               {issue.source === 'ai'
                 ? t('issues.visuals.addedBy', {
-                    name: issue.sourceLabel ?? 'AI',
+                    name: issue.sourceLabel?.trim() || 'AI',
                   })
                 : issue.createdByName
                   ? t('issues.visuals.createdBy', {
