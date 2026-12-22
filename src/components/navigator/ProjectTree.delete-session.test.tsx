@@ -95,6 +95,39 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
+/** Press Delete on the row called `name` while the server answers `answer`. */
+async function confirmDelete(name: string, fn: unknown, answer: unknown) {
+  const server = vi.mocked(fn as typeof deleteProjectFn)
+  vi.mocked(getProjectsWithTree).mockResolvedValue([project] as never)
+  server.mockResolvedValue(answer as never)
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ProjectTree />
+    </QueryClientProvider>,
+  )
+  await screen.findByText('A Project')
+  act(() => {
+    fireEvent.click(screen.getByRole('button', { name: /toggle .* tree/i }))
+  })
+  const row = (await screen.findByText(name)).closest('.group')!
+  act(() => {
+    fireEvent.pointerEnter(row)
+  })
+  const column = await screen.findByTestId('row-actions-column')
+  fireEvent.click(within(column).getByRole('button', { name: 'Delete' }))
+  const dialog = await screen.findByRole('dialog')
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+
+  await vi.waitFor(() => expect(server).toHaveBeenCalled())
+  await vi.waitFor(() =>
+    expect(
+      vi.mocked(toast.error).mock.calls.length +
+        vi.mocked(toast.success).mock.calls.length,
+    ).toBe(1),
+  )
+  expect(toast.success).not.toHaveBeenCalled()
+}
+
 describe('a delete answered UNAUTHORIZED', () => {
   it.each([
     ['A Project', deleteProjectFn],
@@ -105,37 +138,20 @@ describe('a delete answered UNAUTHORIZED', () => {
   ] as const)(
     '%s: says the session expired, not "deleted"',
     async (name, fn) => {
-      vi.mocked(getProjectsWithTree).mockResolvedValue([project] as never)
-      vi.mocked(fn).mockResolvedValue({
-        error: 'UNAUTHORIZED',
-        status: 401,
-      } as never)
-      render(
-        <QueryClientProvider client={new QueryClient()}>
-          <ProjectTree />
-        </QueryClientProvider>,
-      )
-      await screen.findByText('A Project')
-      act(() => {
-        fireEvent.click(screen.getByRole('button', { name: /toggle .* tree/i }))
-      })
-      const row = (await screen.findByText(name)).closest('.group')!
-      act(() => {
-        fireEvent.pointerEnter(row)
-      })
-      const column = await screen.findByTestId('row-actions-column')
-      fireEvent.click(within(column).getByRole('button', { name: 'Delete' }))
-      const dialog = await screen.findByRole('dialog')
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
-
-      await vi.waitFor(() => expect(fn).toHaveBeenCalled())
-      await vi.waitFor(() =>
-        expect(
-          vi.mocked(toast.error).mock.calls.length +
-            vi.mocked(toast.success).mock.calls.length,
-        ).toBe(1),
-      )
-      expect(toast.success).not.toHaveBeenCalled()
+      await confirmDelete(name, fn, { error: 'UNAUTHORIZED', status: 401 })
     },
   )
+})
+
+describe('a project or folder delete answered FORBIDDEN', () => {
+  it.each([
+    ['A Project', deleteProjectFn],
+    ['A Folder', deleteFolderFn],
+  ] as const)('%s: says it failed, not "deleted"', async (name, fn) => {
+    await confirmDelete(name, fn, {
+      error: 'FORBIDDEN',
+      status: 403,
+      message: 'Forbidden',
+    })
+  })
 })

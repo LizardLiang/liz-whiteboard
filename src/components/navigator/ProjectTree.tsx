@@ -247,6 +247,12 @@ export function ProjectTree() {
         })
         return
       }
+      if (isForbiddenError(result)) {
+        toast.error(t('navigator.toast.failDeleteProject'), {
+          description: tError(t, result),
+        })
+        return
+      }
       queryClient.invalidateQueries({ queryKey: ['projects'] })
       setDialogState({ type: 'none' })
       toast.success(t('navigator.toast.projectDeleted'), {
@@ -296,6 +302,12 @@ export function ProjectTree() {
       if (isUnauthorizedError(result)) {
         toast.error(t('toast.sessionExpired'), {
           description: t('toast.loginAgain'),
+        })
+        return
+      }
+      if (isForbiddenError(result)) {
+        toast.error(t('navigator.toast.failDeleteFolder'), {
+          description: tError(t, result),
         })
         return
       }
