@@ -19,24 +19,83 @@
 //     8 world units, i.e. 0.8 screen px at 0.1x zoom and 16 at 2x — invisible
 //     when zoomed out and clumsy when zoomed in.
 
-import { worldToScreen } from './camera'
+import { visibleWorldRect, worldToScreen } from './camera'
 import {
   DEFAULT_ELEMENT_STYLE,
   bounds,
   effectiveCornerRadius,
+  effectiveRole,
+  endpointElementId,
   isCanvasShapeKind,
 } from './scene'
 import {
   arrowHead,
   attachPoint,
   bendMidpoint,
+  clipToOutline,
+  connectorBounds,
   curveEndDirection,
 } from './connector-geometry'
-import { connectorCurveOf, connectorPathOf } from './hit-test'
+import { connectorCurveOf, connectorPathOf, connectorTailOf } from './hit-test'
+import { pointAlongPath } from './flow-path'
 import { QUICK_CREATE_DIRECTIONS } from './quick-create'
-import { DEFAULT_TEXT_STYLE, layoutText, pointFromCaret } from './text-layout'
+import { normalizeRuns, resolveRuns } from './text-runs'
+import {
+  DEFAULT_TEXT_STYLE,
+  layoutText,
+  pointFromCaret,
+  selectionRects,
+} from './text-layout'
+import { CanvasRenderTarget, canvasFont } from './render-target'
+import { textCachesFor } from './text-cache'
+import {
+  CARD,
+  CARD_EDGE_WIDTH,
+  CARD_ROLE_LABELS,
+  CARD_TOP_ROW,
+  TABLE_TOKENS,
+  cardAccent,
+  cardConnectorPaint,
+  cardLookOf,
+  cardRampLine,
+  cardShapePaint,
+  cardSlateLine,
+  cardTextStyle,
+  cardTopRowHeight,
+  isCard,
+  isCardShape,
+  tableCellBackdrop,
+  tableCellTextStyle,
+  tableFillPaint,
+  tableGridColor,
+} from './card-style'
+import { LEGACY_STROKES, presetRamp } from './colour-ramps'
+import {
+  TABLE_PLUS_PX,
+  affordanceBorderAt,
+  cellKey,
+  cellTextElement,
+  lookupCell,
+  selectionCells,
+  tableAppendRect,
+  tableCellRects,
+  tablePlusRect,
+} from './table'
+import type { TextCaches } from './text-cache'
+import type {
+  TableAffordance,
+  TableGrip,
+  TableHoverGrips,
+  TableSelection,
+} from './table'
+import type {
+  CanvasTheme,
+  CardLook,
+  CardRoleLabels,
+  DiagramStyle,
+} from './card-style'
 import type { AlignmentGuide } from './alignment'
-import type { ConnectorCurve } from './connector-geometry'
+import type { CanvasAssetAccess } from '@/lib/canvas-asset/url'
 import type { Camera, Point } from './camera'
 import type { QuickCreateDirection } from './quick-create'
 import type { WorldRect } from './hit-test'
@@ -47,6 +106,15 @@ import type {
   Scene,
 } from './scene'
 import type { TextLayout, TextMeasurer } from './text-layout'
+import type {
+  CanvasFontSpec,
+  PersistentRenderTarget,
+  RenderPaint,
+  RenderPathCommand,
+} from './render-target'
+import { canvasAssetUrl } from '@/lib/canvas-asset/url'
+
+export { FONT_FAMILY, canvasFont } from './render-target'
 
 /**
  * The drawing surface's size in CSS pixels plus the display's device pixel
@@ -62,8 +130,12 @@ export interface Viewport {
   devicePixelRatio: number
 }
 
-/** Which palette the non-data chrome is drawn with. */
-export type CanvasTheme = 'light' | 'dark'
+export type {
+  CanvasTheme,
+  CardLook,
+  CardRoleLabels,
+  DiagramStyle,
+} from './card-style'
 
 /** The eight resize grips around a single selected element. */
 export type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
@@ -78,6 +150,25 @@ export const RESIZE_HANDLES: ReadonlyArray<ResizeHandle> = [
   'sw',
   'w',
 ]
+
+/** The four corner grips: all an image shows, since its aspect ratio is locked. */
+export const CORNER_HANDLES: ReadonlyArray<ResizeHandle> = [
+  'nw',
+  'ne',
+  'se',
+  'sw',
+]
+
+/**
+ * The grips an element shows and answers to. An image resizes from its
+ * corners only, so an edge grip would promise a stretch it cannot do. The
+ * drawing and the hit-test both read this, so they cannot disagree.
+ */
+export function resizeHandlesOf(
+  element: Pick<CanvasElement, 'kind'>,
+): ReadonlyArray<ResizeHandle> {
+  return element.kind === 'image' ? CORNER_HANDLES : RESIZE_HANDLES
+}
 
 /** A rectangle in SCREEN space (viewport-relative CSS pixels). */
 export interface ScreenRect {
@@ -98,7 +189,21 @@ export interface RenderSelection {
   /** In-flight marquee rectangle in WORLD space, or null. */
   marquee?: WorldRect | null
   /** The element being typed into, and where its caret sits. */
-  editing?: { elementId: string; caret: number; caretVisible: boolean } | null
+  editing?: {
+    elementId: string
+    caret: number
+    /** Other end of the selected range; equal to `caret` when nothing is selected. */
+    anchor?: number
+    caretVisible: boolean
+    /** Set while a table cell is open: the table and cell the virtual element stands for. */
+    cell?: { tableId: string; rowId: string; colId: string } | null
+  } | null
+  /** The cells, row or column picked inside a selected table, or null. */
+  tableSelection?: TableSelection | null
+  /** What the pointer is over on the selected table beyond its cells: a "+" button, an append bar or an inner border. */
+  tableAffordance?: { tableId: string; affordance: TableAffordance } | null
+  /** The row and column grabbers the pointer reveals on the selected table (hidden otherwise), and the one it is over. */
+  tableGrips?: ({ tableId: string } & TableHoverGrips) | null
   /**
    * A not-yet-committed element being drawn (the rubber-band preview for the
    * rectangle tool). Drawn like a real element but never in the scene.
@@ -152,17 +257,72 @@ export interface RenderSelection {
    * ever seeing the line that got it there.
    */
   alignmentGuides?: ReadonlyArray<AlignmentGuide> | null
+  /**
+   * The flow through the hovered or selected element, under the `card` style.
+   *
+   * `elements` and `connectors` are the path (empty when nothing is
+   * hovered); anything outside a non-empty path fades. `dotPhase` is where the
+   * flow dots sit along their connectors, 0..1, or null for no dots. TIME
+   * lives in the caller (`use-flow-animation.ts`): this module is handed the
+   * phase for the frame and draws it. Ignored by `classic`.
+   */
+  flow?: FlowRender | null
+}
+
+/** The flow state one frame is drawn with. */
+export interface FlowRender {
+  elements: ReadonlySet<string>
+  connectors: ReadonlySet<string>
+  dotPhase: number | null
+  /** Dots on every connector, not only the path. Set from the board setting. */
+  dotsAlways?: boolean
 }
 
 export interface DrawOptions {
   theme?: CanvasTheme
+  /** Defaults to `classic`, the pre-card render. */
+  diagramStyle?: DiagramStyle
+  /** Board setting: dots on the path only, or on every connector. */
+  flowDots?: 'path' | 'always'
+  /** Translated card role names; English when absent. */
+  roleLabels?: CardRoleLabels
+  /**
+   * Skip elements that cannot reach the viewport. On by default; the
+   * server-render path (framed screenshots) turns it off so it always paints
+   * the whole scene.
+   */
+  cull?: boolean
+  /**
+   * How this viewer reads uploaded images: a share or render token, or null
+   * for a signed-in session.
+   */
+  assetAccess?: CanvasAssetAccess
 }
+
+/** Opacity of everything outside a lit flow path. */
+export const FLOW_FADE = 0.35
+/** Stroke width of a connector on the lit path, in world units. */
+export const FLOW_LINE_WIDTH = 3.5
+/** Radius of a flow dot, in world units. */
+export const FLOW_DOT_RADIUS = 4
 
 /** Inset between an element's bounds and its text, in WORLD units. */
 export const TEXT_PADDING = 8
 
 /** Resize-grip edge length, in SCREEN pixels — constant at every zoom. */
 export const HANDLE_SIZE = 8
+
+/**
+ * Table level of detail: a table cell's text is skipped when its largest font
+ * would draw under this many SCREEN pixels tall (`fontSize * zoom`). Grid
+ * lines and cell fills still draw.
+ *
+ * A judgment, not a measured value: glyphs under about 4 px render as noise,
+ * and laying them out costs time on a big table zoomed far out. At the
+ * default 14 px this hides text below zoom ~0.29. The value is fixed by the
+ * spec requirement "Table Text Hidden When Too Small" (4 screen pixels).
+ */
+export const TABLE_TEXT_MIN_SCREEN_PX = 4
 
 /**
  * The four sides a creation handle sits on.
@@ -440,6 +600,11 @@ export function creationHandleTarget(
   // own bounds are a placeholder, so handles around it would sit at the
   // origin. Excluded outright.
   if (!element || element.connector) return null
+  // A table has no "same shape one gap to the right" either: its copies would
+  // be whole new grids, not a next step in a flow.
+  if (element.kind === 'table') return null
+  // Nor does a picture: its copies would be new uploads of the same bytes.
+  if (element.kind === 'image') return null
   return element
 }
 
@@ -449,13 +614,6 @@ export function creationHandleTarget(
  * for the measurer and the renderer to build the font string from the same
  * function.
  */
-export const FONT_FAMILY =
-  'system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Noto Sans CJK TC", sans-serif'
-
-export function canvasFont(fontSize: number): string {
-  return `${fontSize}px ${FONT_FAMILY}`
-}
-
 /**
  * A `TextMeasurer` bound to a context and a font size.
  *
@@ -466,12 +624,29 @@ export function canvasFont(fontSize: number): string {
  */
 export function measurerFor(
   ctx: CanvasRenderingContext2D,
-  fontSize: number,
+  spec: CanvasFontSpec,
 ): TextMeasurer {
-  const font = canvasFont(fontSize)
-  return (text: string) => {
-    ctx.font = font
-    return ctx.measureText(text).width
+  const font = canvasFont(spec)
+  const caches = textCachesFor(ctx)
+  return (text: string, override?: CanvasFontSpec) => {
+    const applied = override ? canvasFont(override) : font
+    return caches.width(applied, text, () => {
+      ctx.font = applied
+      return ctx.measureText(text).width
+    })
+  }
+}
+
+/**
+ * The font an element's label is measured and drawn with. The one derivation
+ * every measurer call site uses, so a style key that changes glyph widths
+ * reaches layout, drawing, the caret and export together.
+ */
+export function fontSpecOf(style: CanvasElementStyle): CanvasFontSpec {
+  return {
+    fontSize: style.fontSize,
+    fontWeight: style.fontWeight,
+    fontStyle: style.fontStyle,
   }
 }
 
@@ -484,13 +659,21 @@ const CHROME = {
     accent: '#3b82f6',
     handleFill: '#ffffff',
     marqueeFill: 'rgba(59, 130, 246, 0.10)',
+    textSelection: 'rgba(59, 130, 246, 0.30)',
     text: '#0f172a',
+    gripFill: '#64748b',
+    gripGlyph: '#ffffff',
+    gripTint: 'rgba(59, 130, 246, 0.14)',
   },
   dark: {
     accent: '#60a5fa',
     handleFill: '#0f172a',
     marqueeFill: 'rgba(96, 165, 250, 0.16)',
+    textSelection: 'rgba(96, 165, 250, 0.40)',
     text: '#f8fafc',
+    gripFill: '#94a3b8',
+    gripGlyph: '#0f172a',
+    gripTint: 'rgba(96, 165, 250, 0.22)',
   },
 } as const
 
@@ -509,9 +692,12 @@ export function resolveTextColor(
   style: CanvasElementStyle,
   theme: CanvasTheme,
 ): string {
-  return style.color === DEFAULT_ELEMENT_STYLE.color
-    ? CHROME[theme].text
-    : style.color
+  return resolveColor(style.color, theme)
+}
+
+/** `resolveTextColor` for a bare colour, so a run's colour resolves the same way. */
+function resolveColor(color: string, theme: CanvasTheme): string {
+  return color === DEFAULT_ELEMENT_STYLE.color ? CHROME[theme].text : color
 }
 
 /**
@@ -596,6 +782,39 @@ export function handleRects(
 }
 
 /**
+ * The rectangle an element's text may occupy, in WORLD units, before
+ * `TEXT_PADDING` is applied: the shape's inscribed text box. A diamond and an
+ * apex-up triangle only have room for a half-width, half-height box (centred
+ * for the diamond, in the lower half for the triangle); every other kind uses
+ * its whole bounding box.
+ */
+function textBox(element: CanvasElement): {
+  x: number
+  y: number
+  width: number
+  height: number
+} {
+  const { x, y, width, height } = element
+  if (element.kind === 'diamond') {
+    return {
+      x: x + width / 4,
+      y: y + height / 4,
+      width: width / 2,
+      height: height / 2,
+    }
+  }
+  if (element.kind === 'triangle') {
+    return {
+      x: x + width / 4,
+      y: y + height / 2,
+      width: width / 2,
+      height: height / 2,
+    }
+  }
+  return { x, y, width, height }
+}
+
+/**
  * Where an element's text block starts and how wide it may run, in WORLD
  * units.
  *
@@ -603,33 +822,139 @@ export function handleRects(
  * the renderer inset by 8 and the input hook inset by 0, every click would
  * land one character early.
  */
-export function textFrame(element: CanvasElement): {
+export function textFrame(
+  element: CanvasElement,
+  look?: CardLook,
+): {
   x: number
   y: number
   maxWidth: number
 } {
+  const box = textBox(element)
   return {
-    x: element.x + TEXT_PADDING,
-    y: element.y + TEXT_PADDING,
-    maxWidth: Math.max(0, element.width - TEXT_PADDING * 2),
+    x: box.x + TEXT_PADDING,
+    y: box.y + TEXT_PADDING + cardTopRowHeight(element, look),
+    maxWidth: Math.max(0, box.width - TEXT_PADDING * 2),
   }
+}
+
+/** Opacity of a done todo line, box and text. */
+const DONE_TODO_ALPHA = 0.5
+
+/** A todo checkbox at world `(x, y)`, with a tick inside when done. */
+function drawTodoBox(
+  target: PersistentRenderTarget,
+  x: number,
+  y: number,
+  side: number,
+  done: boolean,
+  color: string,
+): void {
+  const strokeWidth = Math.max(1, side / 9)
+  target.rect(x, y, side, side, side * 0.18, { stroke: color, strokeWidth })
+  if (!done) return
+  target.beginPath()
+  target.moveTo(x + side * 0.22, y + side * 0.54)
+  target.lineTo(x + side * 0.43, y + side * 0.74)
+  target.lineTo(x + side * 0.8, y + side * 0.28)
+  target.paintPath({
+    stroke: color,
+    strokeWidth: Math.max(1.5, side / 7),
+    lineJoin: 'round',
+    lineCap: 'round',
+  })
 }
 
 /** Lay out an element's text with the element's own font size and alignment. */
 export function layoutElementText(
   element: CanvasElement,
   measure: TextMeasurer,
+  look?: CardLook,
+  caches?: TextCaches,
 ): TextLayout {
-  const frame = textFrame(element)
-  return layoutText(
-    element.text ?? '',
-    {
-      ...DEFAULT_TEXT_STYLE,
-      fontSize: element.style.fontSize,
-      align: element.style.textAlign,
-    },
+  const frame = textFrame(element, look)
+  const text = element.text ?? ''
+  // Under `card` the label carries a base style (bold title, muted body) as
+  // runs, so the layout measures the same weights the draw paints.
+  const style = isCard(look) ? cardTextStyle(element, look) : element.style
+  // Runs only change the layout when some survive clamping to the text; a
+  // label without them takes the single-font path untouched.
+  const hasRuns = normalizeRuns(style.textRuns, text.length).length > 0
+  const segments = hasRuns ? resolveRuns(text, style) : undefined
+  const build = () =>
+    layoutText(
+      text,
+      {
+        ...DEFAULT_TEXT_STYLE,
+        fontSize: element.style.fontSize,
+        align: element.style.textAlign,
+      },
+      frame.maxWidth,
+      measure,
+      segments,
+    )
+  if (!caches) return build()
+  // Every input the layout reads. `measure` reads the element's weight and
+  // style too (see `drawElementText`), so they are part of the key.
+  const key = [
+    element.style.fontSize,
+    element.style.fontWeight,
+    element.style.fontStyle,
+    element.style.textAlign,
     frame.maxWidth,
-    measure,
+    segments ? caches.idOf(segments) : 0,
+    text,
+  ].join('|')
+  return caches.layout(key, build)
+}
+
+/**
+ * The text index of the todo marker whose checkbox contains a world point, or
+ * null. The box is padded by `pad` world units so it stays clickable at small
+ * zoom. Reads the same layout, frame and vertical origin the draw does, so the
+ * hit target and the drawn box cannot drift apart.
+ */
+export function todoBoxAt(
+  element: CanvasElement,
+  point: Point,
+  measure: TextMeasurer,
+  pad = 0,
+  look?: CardLook,
+): number | null {
+  if ((element.text ?? '').length === 0) return null
+  const layout = layoutElementText(element, measure, look)
+  const frame = textFrame(element, look)
+  const originY = textOriginY(element, layout, look)
+  for (const line of layout.lines) {
+    const box = line.todo?.box
+    if (!box) continue
+    const left = frame.x + box.x - pad
+    const top = originY + box.y - pad
+    if (
+      point.x >= left &&
+      point.x <= left + box.width + pad * 2 &&
+      point.y >= top &&
+      point.y <= top + box.height + pad * 2
+    ) {
+      return line.start
+    }
+  }
+  return null
+}
+
+/**
+ * The element height that exactly fits its laid-out text, padding included.
+ * A `text` element grows to this after a style change (never shrinks).
+ */
+export function fittedTextHeight(
+  element: CanvasElement,
+  measure: TextMeasurer,
+  look?: CardLook,
+): number {
+  return (
+    layoutElementText(element, measure, look).height +
+    TEXT_PADDING * 2 +
+    cardTopRowHeight(element, look)
   )
 }
 
@@ -655,12 +980,15 @@ export function layoutElementText(
 export function textOriginY(
   element: CanvasElement,
   layout: TextLayout,
+  look?: CardLook,
 ): number {
-  const available = Math.max(0, element.height - TEXT_PADDING * 2)
+  const topRow = cardTopRowHeight(element, look)
+  const box = textBox(element)
+  const available = Math.max(0, box.height - TEXT_PADDING * 2 - topRow)
   const slack = Math.max(0, available - layout.height)
   const align = element.style.verticalAlign
   const offset = align === 'middle' ? slack / 2 : align === 'bottom' ? slack : 0
-  return element.y + TEXT_PADDING + offset
+  return box.y + TEXT_PADDING + topRow + offset
 }
 
 /**
@@ -678,59 +1006,51 @@ export function textOriginY(
  * assert on them by name; a rounded one has no rect-call equivalent and has
  * to be traced.
  */
-function traceShapePath(
-  ctx: CanvasRenderingContext2D,
-  element: CanvasElement,
-): void {
+function shapePath(element: CanvasElement): Array<RenderPathCommand> {
   const { x, y, width, height } = element
   const cx = x + width / 2
   const cy = y + height / 2
-  ctx.beginPath()
   switch (element.kind) {
-    case 'ellipse':
-      // Radii, not diameters — `ctx.ellipse` takes half-extents, and passing
-      // the full width here draws a shape twice the size of its own box.
-      ctx.ellipse(cx, cy, width / 2, height / 2, 0, 0, Math.PI * 2)
-      break
     case 'diamond':
-      ctx.moveTo(cx, y)
-      ctx.lineTo(x + width, cy)
-      ctx.lineTo(cx, y + height)
-      ctx.lineTo(x, cy)
-      break
+      return [
+        { kind: 'move', point: { x: cx, y } },
+        { kind: 'line', point: { x: x + width, y: cy } },
+        { kind: 'line', point: { x: cx, y: y + height } },
+        { kind: 'line', point: { x, y: cy } },
+        { kind: 'close' },
+      ]
     case 'triangle':
-      ctx.moveTo(cx, y)
-      ctx.lineTo(x + width, y + height)
-      ctx.lineTo(x, y + height)
-      break
-    case 'rectangle':
-      // Only ever reached with a NON-ZERO radius — `drawShape` sends a square
-      // rectangle down the `fillRect`/`strokeRect` path instead. Traced by
-      // hand rather than through `ctx.roundRect`, which the recording-stub
-      // context used by the tests does not implement and which would put the
-      // corner arithmetic somewhere `elementContainsPoint` cannot mirror it.
-      {
-        const r = effectiveCornerRadius(element)
-        const right = x + width
-        const bottom = y + height
-        ctx.moveTo(x + r, y)
-        ctx.lineTo(right - r, y)
-        ctx.arcTo(right, y, right, y + r, r)
-        ctx.lineTo(right, bottom - r)
-        ctx.arcTo(right, bottom, right - r, bottom, r)
-        ctx.lineTo(x + r, bottom)
-        ctx.arcTo(x, bottom, x, bottom - r, r)
-        ctx.lineTo(x, y + r)
-        ctx.arcTo(x, y, x + r, y, r)
-      }
-      break
+      return [
+        { kind: 'move', point: { x: cx, y } },
+        { kind: 'line', point: { x: x + width, y: y + height } },
+        { kind: 'line', point: { x, y: y + height } },
+        { kind: 'close' },
+      ]
     default:
-      break
+      return []
   }
-  // Closed for every kind: an unclosed diamond or triangle strokes three of
-  // its edges and leaves the fourth open, and fills a shape whose final edge
-  // the browser has to guess at.
-  ctx.closePath()
+}
+
+function traceCanvasPath(
+  ctx: CanvasRenderingContext2D,
+  commands: ReadonlyArray<RenderPathCommand>,
+): void {
+  ctx.beginPath()
+  for (const command of commands) {
+    if (command.kind === 'move') ctx.moveTo(command.point.x, command.point.y)
+    else if (command.kind === 'line')
+      ctx.lineTo(command.point.x, command.point.y)
+    else if (command.kind === 'cubic')
+      ctx.bezierCurveTo(
+        command.c0.x,
+        command.c0.y,
+        command.c1.x,
+        command.c1.y,
+        command.to.x,
+        command.to.y,
+      )
+    else ctx.closePath()
+  }
 }
 
 /**
@@ -740,40 +1060,307 @@ function traceShapePath(
  * outline-only shape and a fill-only shape — so each half is guarded
  * independently rather than assumed.
  */
+const shapePaintCache = new WeakMap<CanvasElementStyle, RenderPaint>()
+const connectorPaintCache = new WeakMap<
+  CanvasElementStyle,
+  { line: RenderPaint; arrow: RenderPaint }
+>()
+
+function shapePaint(style: CanvasElementStyle): RenderPaint {
+  const cached = shapePaintCache.get(style)
+  if (cached) return cached
+  const paint: RenderPaint = {
+    ...(style.fill !== 'none' ? { fill: style.fill } : {}),
+    ...(style.strokeWidth > 0
+      ? { stroke: style.stroke, strokeWidth: style.strokeWidth }
+      : {}),
+  }
+  shapePaintCache.set(style, paint)
+  return paint
+}
+
+const cardConnectorPaintCache = {
+  light: new WeakMap<
+    CanvasElementStyle,
+    { line: RenderPaint; arrow: RenderPaint }
+  >(),
+  dark: new WeakMap<
+    CanvasElementStyle,
+    { line: RenderPaint; arrow: RenderPaint }
+  >(),
+}
+
+function connectorPaints(
+  style: CanvasElementStyle,
+  look?: CardLook,
+): {
+  line: RenderPaint
+  arrow: RenderPaint
+} {
+  const cache = isCard(look)
+    ? cardConnectorPaintCache[look.theme]
+    : connectorPaintCache
+  const cached = cache.get(style)
+  if (cached) return cached
+  const line: RenderPaint = isCard(look)
+    ? cardConnectorPaint(style, look.theme)
+    : {
+        stroke: style.stroke,
+        strokeWidth: style.strokeWidth,
+      }
+  const arrow: RenderPaint = {
+    ...line,
+    lineJoin: 'round',
+    lineCap: 'round',
+  }
+  const paints = { line, arrow }
+  cache.set(style, paints)
+  return paints
+}
+
 function drawShape(
-  ctx: CanvasRenderingContext2D,
+  target: PersistentRenderTarget,
   element: CanvasElement,
+  look?: CardLook,
 ): void {
   const filled = element.style.fill !== 'none'
   const stroked = element.style.strokeWidth > 0
-  // A SQUARE rectangle keeps `fillRect`/`strokeRect`: those are the calls the
-  // renderer has always made for it, `traceShapePath` documents their absence
-  // from itself, and the recording-stub tests assert on them by name. A
-  // ROUNDED one has to become a path — there is no `fillRoundRect` — so the
-  // radius decides which of the two ways this kind is drawn.
-  if (element.kind === 'rectangle' && effectiveCornerRadius(element) === 0) {
-    if (filled) {
-      ctx.fillStyle = element.style.fill
-      ctx.fillRect(element.x, element.y, element.width, element.height)
-    }
-    if (stroked) {
-      ctx.strokeStyle = element.style.stroke
-      ctx.lineWidth = element.style.strokeWidth
-      ctx.strokeRect(element.x, element.y, element.width, element.height)
-    }
-    return
-  }
   if (!filled && !stroked) return
-  traceShapePath(ctx, element)
-  if (filled) {
-    ctx.fillStyle = element.style.fill
-    ctx.fill()
+  const card = isCard(look) && isCardShape(element)
+  const cardLook = card ? cardShapePaint(element, look.theme) : null
+  const paint = cardLook ? cardLook.paint : shapePaint(element.style)
+  if (element.kind === 'rectangle') {
+    target.rect(
+      element.x,
+      element.y,
+      element.width,
+      element.height,
+      cardLook ? cardLook.radius : effectiveCornerRadius(element),
+      paint,
+    )
+  } else if (element.kind === 'ellipse') {
+    target.ellipse(
+      element.x + element.width / 2,
+      element.y + element.height / 2,
+      element.width / 2,
+      element.height / 2,
+      paint,
+    )
+  } else {
+    const { x, y, width, height } = element
+    const cx = x + width / 2
+    target.beginPath()
+    target.moveTo(cx, y)
+    if (element.kind === 'diamond') {
+      target.lineTo(x + width, y + height / 2)
+      target.lineTo(cx, y + height)
+      target.lineTo(x, y + height / 2)
+    } else {
+      target.lineTo(x + width, y + height)
+      target.lineTo(x, y + height)
+    }
+    target.closePath()
+    target.paintPath(paint)
   }
-  if (stroked) {
-    ctx.strokeStyle = element.style.stroke
-    ctx.lineWidth = element.style.strokeWidth
-    ctx.stroke()
+}
+
+/**
+ * The card's top row: a role chip (dot plus label) and the manual step. A
+ * rectangle lays them out left and right; an ellipse, whose corners lie
+ * outside its outline, centres them as one group. Without a role the dot takes
+ * the stored stroke colour and the label is omitted.
+ */
+function drawCardTopRow(
+  target: PersistentRenderTarget,
+  element: CanvasElement,
+  look: CardLook | undefined,
+): void {
+  if (!isCard(look) || cardTopRowHeight(element, look) === 0) return
+  const role = effectiveRole(element)
+  const accent = cardAccent(element, look.theme)
+  const label = role ? (look.roleLabels ?? CARD_ROLE_LABELS)[role] : ''
+  const step = element.style.step
+  const chipSpec: CanvasFontSpec = {
+    fontSize: 12,
+    fontWeight: 'bold',
+    fontStyle: 'normal',
   }
+  const stepSpec: CanvasFontSpec = {
+    fontSize: 11.5,
+    fontWeight: 'normal',
+    fontStyle: 'normal',
+  }
+  const dot = 3
+  const gap = 6
+  const labelWidth = label ? target.measureText(label, chipSpec) : 0
+  const chipWidth = dot * 2 + (label ? gap + labelWidth : 0)
+  const stepWidth = step ? target.measureText(step, stepSpec) : 0
+  const left = element.x + TEXT_PADDING
+  const right = element.x + element.width - TEXT_PADDING
+  const centreY = element.y + TEXT_PADDING + CARD_TOP_ROW / 2 - 2
+  let chipX = left
+  let stepX = right - stepWidth
+  if (element.kind === 'ellipse') {
+    const total = chipWidth + (step ? gap * 2 + stepWidth : 0)
+    chipX = element.x + element.width / 2 - total / 2
+    stepX = chipX + chipWidth + gap * 2
+  }
+  target.ellipse(chipX + dot, centreY, dot, dot, { fill: accent })
+  if (label) {
+    target.beginText(chipSpec, accent)
+    target.textLine(
+      label,
+      chipX + dot * 2 + gap,
+      centreY - chipSpec.fontSize / 2,
+    )
+    target.endText()
+  }
+  if (step) {
+    target.beginText(stepSpec, CARD[look.theme].muted)
+    target.textLine(step, stepX, centreY - stepSpec.fontSize / 2)
+    target.endText()
+  }
+}
+
+/**
+ * Draw a table in WORLD space: the opaque surface, cell fills, the header tint, the grid, then each
+ * cell's text through the same code a board label uses.
+ *
+ * Cells are drawn with no card look on purpose: a table is a grid, not a card.
+ */
+function drawTable(
+  target: PersistentRenderTarget,
+  element: CanvasElement,
+  theme: CanvasTheme,
+  openCellKey?: string,
+  zoom = 1,
+  cull?: WorldRect,
+): void {
+  const table = element.table
+  if (!table) return
+  const allCells = tableCellRects(element)
+  // A cell whose rect misses the cull rect paints nothing the viewer can see:
+  // its fill is inside the rect. Its text is checked separately below, since
+  // text taller than its cell runs on past the bottom edge.
+  const cells = cull
+    ? allCells.filter(({ rect }) => rectsOverlap(cull, rect))
+    : allCells
+  for (const { rowId, colId, rect } of cells) {
+    const cell = lookupCell(table.cells, cellKey(rowId, colId))
+    const header = table.headerRow && table.rows[0].id === rowId
+    // A cell fill of its own wins over the header tint.
+    const fill = cell?.fill
+      ? tableFillPaint(cell.fill, theme)
+      : header
+        ? TABLE_TOKENS[theme].header
+        : null
+    // Opaque surface first, so the board's dot grid never shows through a cell.
+    target.rect(rect.x, rect.y, rect.width, rect.height, 0, {
+      fill: CARD[theme].surface,
+    })
+    if (fill) {
+      target.rect(rect.x, rect.y, rect.width, rect.height, 0, { fill })
+    }
+  }
+  const { strokeWidth } = element.style
+  const stroke = tableGridColor(element.style.stroke, theme)
+  if (strokeWidth > 0) {
+    // Every inner grid line in one path, then the outer border.
+    target.beginPath()
+    let x = element.x
+    for (const col of table.cols.slice(0, -1)) {
+      x += col.width
+      target.moveTo(x, element.y)
+      target.lineTo(x, element.y + element.height)
+    }
+    let y = element.y
+    for (const row of table.rows.slice(0, -1)) {
+      y += row.height
+      target.moveTo(element.x, y)
+      target.lineTo(element.x + element.width, y)
+    }
+    target.paintPath({ stroke, strokeWidth })
+    target.rect(element.x, element.y, element.width, element.height, 0, {
+      stroke,
+      strokeWidth,
+    })
+  }
+  for (const { rowId, colId, rect } of allCells) {
+    // The cell being edited is drawn by its own virtual text element.
+    if (cellKey(rowId, colId) === openCellKey) continue
+    const cell = lookupCell(table.cells, cellKey(rowId, colId))
+    if (!cell || cell.text.length === 0) continue
+    if (!cellTextReadable(element.style.fontSize, cell.textRuns, zoom)) continue
+    const virtual = cellTextElement(element, rowId, colId)
+    if (!virtual) continue
+    if (
+      cull &&
+      !rectsOverlap(cull, rect) &&
+      !textReachesView(virtual, cull, target, undefined)
+    ) {
+      continue
+    }
+    const header = table.headerRow && table.rows[0].id === rowId
+    const style = tableCellTextStyle(
+      virtual.style,
+      tableCellBackdrop(cell.fill, header, theme),
+    )
+    drawElementText(
+      target,
+      style === virtual.style ? virtual : { ...virtual, style },
+      theme,
+    )
+  }
+}
+
+/**
+ * True when the cell's largest font draws at least `TABLE_TEXT_MIN_SCREEN_PX`
+ * tall. The element font is checked first, so the runs are only walked when
+ * that font alone is too small.
+ */
+function cellTextReadable(
+  baseFontSize: number,
+  runs: ReadonlyArray<{ fontSize?: number }> | undefined,
+  zoom: number,
+): boolean {
+  if (baseFontSize * zoom >= TABLE_TEXT_MIN_SCREEN_PX) return true
+  return (runs ?? []).some(
+    (run) => (run.fontSize ?? 0) * zoom >= TABLE_TEXT_MIN_SCREEN_PX,
+  )
+}
+
+/**
+ * The live "rows x columns" label over a table being drawn, in SCREEN space so
+ * it stays one size at every zoom.
+ */
+function drawTableDraftLabel(
+  ctx: CanvasRenderingContext2D,
+  draft: CanvasElement,
+  camera: Camera,
+  theme: CanvasTheme,
+): void {
+  const table = draft.table
+  if (!table) return
+  const rect = worldRectToScreen(camera, bounds(draft))
+  const label = `${table.rows.length} \u00d7 ${table.cols.length}`
+  const spec: CanvasFontSpec = {
+    fontSize: 12,
+    fontWeight: 'bold',
+    fontStyle: 'normal',
+  }
+  ctx.save()
+  ctx.font = canvasFont(spec)
+  const padX = 8
+  const width = ctx.measureText(label).width + padX * 2
+  const height = 22
+  const x = rect.x
+  const y = Math.max(4, rect.y - height - 6)
+  ctx.fillStyle = CHROME[theme].accent
+  ctx.fillRect(x, y, width, height)
+  ctx.fillStyle = '#ffffff'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(label, x + padX, y + height / 2)
+  ctx.restore()
 }
 
 /**
@@ -786,13 +1373,31 @@ function drawShape(
  * general "highlight this element" switch.
  */
 function drawElement(
-  ctx: CanvasRenderingContext2D,
+  target: PersistentRenderTarget,
   element: CanvasElement,
   theme: CanvasTheme,
   emphasized = false,
+  textSelection?: { start: number; end: number } | null,
+  look?: CardLook,
+  openCellKey?: string,
+  zoom = 1,
+  cull?: WorldRect,
 ): TextLayout | null {
   if (isCanvasShapeKind(element.kind)) {
-    drawShape(ctx, element)
+    drawShape(target, element, look)
+    drawCardTopRow(target, element, look)
+  } else if (element.kind === 'table') {
+    drawTable(target, element, theme, openCellKey, zoom, cull)
+    // The cells draw their own text; the table has no label of its own.
+    return null
+  } else if (element.kind === 'image') {
+    // A picture carries no label: there is no text to lay out.
+    if (element.image) {
+      target.image(element.x, element.y, element.width, element.height, {
+        assetId: element.image.assetId,
+      })
+    }
+    return null
   } else if (element.kind === 'group') {
     // A group has no fill/stroke style of its own (FR-031) — its frame is
     // drawn as fixed UI chrome, not as data. Persistent (FR-032: this must
@@ -811,36 +1416,152 @@ function drawElement(
     // with zoom exactly the way a shape's stroke already does.
     const chrome = CHROME[theme]
     const frame = bounds(element)
-    ctx.lineWidth = 1
-    ctx.strokeStyle = emphasized ? chrome.accent : chrome.marqueeFill
-    ctx.strokeRect(frame.x, frame.y, frame.width, frame.height)
+    target.rect(frame.x, frame.y, frame.width, frame.height, 0, {
+      stroke: emphasized ? chrome.accent : chrome.marqueeFill,
+      strokeWidth: 1,
+    })
   }
 
+  return drawElementText(target, element, theme, textSelection, look)
+}
+
+/**
+ * Draw one element's label in WORLD space and return the layout it used.
+ *
+ * Split out of `drawElement` so a table cell's virtual text element runs
+ * through the SAME drawing code as a board label: one place decides wrapping,
+ * runs, decorations and todo boxes.
+ */
+function drawElementText(
+  target: PersistentRenderTarget,
+  element: CanvasElement,
+  theme: CanvasTheme,
+  textSelection?: { start: number; end: number } | null,
+  look?: CardLook,
+): TextLayout | null {
   const text = element.text ?? ''
   if (text.length === 0) return null
 
-  const measure = measurerFor(ctx, element.style.fontSize)
-  const layout = layoutElementText(element, measure)
-  const frame = textFrame(element)
-  const originY = textOriginY(element, layout)
+  const fontSpec = fontSpecOf(element.style)
+  const measure = (value: string, spec?: CanvasFontSpec) =>
+    target.measureText(value, spec ?? fontSpec)
+  const layout = layoutElementText(element, measure, look, target.textCaches)
+  const frame = textFrame(element, look)
+  const originY = textOriginY(element, layout, look)
 
-  ctx.fillStyle = resolveTextColor(element.style, theme)
-  ctx.font = canvasFont(element.style.fontSize)
-  ctx.textBaseline = 'top'
-  // Still 'left', under every alignment. The horizontal offset is already in
-  // each line's `carets[0]` — the layout owns it, so that the caret and the
-  // glyphs cannot disagree about where the line starts. Handing the alignment
-  // to `ctx.textAlign` instead would move the glyphs and leave the caret math
-  // behind.
-  ctx.textAlign = 'left'
-  for (let i = 0; i < layout.lines.length; i += 1) {
-    const line = layout.lines[i]
-    ctx.fillText(
-      line.text,
-      frame.x + line.carets[0],
-      originY + i * layout.lineHeight,
-    )
+  // Behind the glyphs: painted before the text so the letters stay legible.
+  if (textSelection && textSelection.start !== textSelection.end) {
+    for (const rect of selectionRects(
+      layout,
+      textSelection.start,
+      textSelection.end,
+    )) {
+      target.rect(
+        frame.x + rect.x,
+        originY + rect.y,
+        rect.width,
+        rect.height,
+        0,
+        {
+          fill: CHROME[theme].textSelection,
+        },
+      )
+    }
   }
+
+  const textColor = resolveTextColor(element.style, theme)
+  // One <text> group for the whole label unless a line needs its own: a run
+  // layout draws per piece, and a todo line is faded on its own.
+  const grouped =
+    !layout.mixed && !layout.lines.some((line) => line.todo !== undefined)
+  if (grouped) target.beginText(fontSpec, textColor)
+  const { fontSize, underline, strikethrough } = element.style
+  const thickness = Math.max(1, fontSize / 14)
+  for (const line of layout.lines) {
+    const lineY = originY + line.top
+    // A done todo line is struck through and faded, wrapped pieces included.
+    const done = line.todo?.state === 'done'
+    if (done) target.beginFade(DONE_TODO_ALPHA)
+    if (line.todo?.box) {
+      drawTodoBox(
+        target,
+        frame.x + line.todo.box.x,
+        originY + line.todo.box.y,
+        line.todo.box.width,
+        done,
+        textColor,
+      )
+    }
+    if (line.pieces) {
+      // A run-aware line: one pass per piece in its own font and colour. The
+      // pieces share a baseline (see `LinePiece.offsetY`), so a smaller piece
+      // sits lower in the line box and its decorations follow it.
+      target.beginText(fontSpec, textColor)
+      for (const piece of line.pieces) {
+        const { segment } = piece
+        const pieceX = frame.x + piece.x
+        const pieceY = lineY + piece.offsetY
+        target.textPiece(
+          piece.text,
+          pieceX,
+          pieceY,
+          {
+            fontSize: segment.fontSize,
+            fontWeight: segment.fontWeight,
+            fontStyle: segment.fontStyle,
+          },
+          resolveColor(segment.color, theme),
+        )
+        if (piece.width <= 0) continue
+        const pieceThickness = Math.max(1, segment.fontSize / 14)
+        if (segment.underline) {
+          target.textDecoration(
+            pieceX,
+            pieceY + segment.fontSize * 0.92,
+            piece.width,
+            pieceThickness,
+          )
+        }
+        if (segment.strikethrough || done) {
+          target.textDecoration(
+            pieceX,
+            pieceY + segment.fontSize * 0.55,
+            piece.width,
+            pieceThickness,
+          )
+        }
+      }
+      target.endText()
+    } else {
+      // The marker slot is the checkbox, not a glyph: draw the text after it.
+      const skip = line.todo?.box ? 1 : 0
+      const lineX = frame.x + line.carets[skip]
+      if (!grouped) target.beginText(fontSpec, textColor)
+      target.textLine(line.text.slice(skip), lineX, lineY)
+      if (!grouped) target.endText()
+      const lineWidth = line.carets[line.carets.length - 1] - line.carets[skip]
+      if (lineWidth > 0) {
+        if (underline) {
+          target.textDecoration(
+            lineX,
+            lineY + fontSize * 0.92,
+            lineWidth,
+            thickness,
+          )
+        }
+        if (strikethrough || done) {
+          target.textDecoration(
+            lineX,
+            lineY + fontSize * 0.55,
+            lineWidth,
+            thickness,
+          )
+        }
+      }
+    }
+    if (done) target.endFade()
+  }
+  if (grouped) target.endText()
   // Returned so `drawScene` can hand it to `drawCaret` instead of paying for
   // a second layout of the same string on the same frame.
   return layout
@@ -853,32 +1574,6 @@ function drawElement(
  * barbs by `ARROW_HALF_ANGLE`, so the head reaches back less than this.
  */
 export const CONNECTOR_ARROW_SIZE = 14
-
-/**
- * Lay a `ConnectorCurve` into the current path as the cubic it is.
- *
- * `project` is applied to the CONTROL POINTS, not to a flattened sample, and
- * that is exact rather than close: `worldToScreen` is affine, and the image of
- * a bezier under an affine map is the bezier through the images of its control
- * points. So the screen-space selection halo traces the identical curve the
- * world-space stroke does, at any zoom, with no second flattening to disagree
- * about.
- *
- * Assumes `ctx.beginPath()` has already been called — same contract as the
- * `moveTo`/`lineTo` walk it replaces.
- */
-function traceCurve(
-  ctx: CanvasRenderingContext2D,
-  curve: ConnectorCurve,
-  project: (point: Point) => Point = (point) => point,
-): void {
-  const from = project(curve.from)
-  const c0 = project(curve.c0)
-  const c1 = project(curve.c1)
-  const to = project(curve.to)
-  ctx.moveTo(from.x, from.y)
-  ctx.bezierCurveTo(c0.x, c0.y, c1.x, c1.y, to.x, to.y)
-}
 
 /**
  * Draw one connector in WORLD space — the caller has already applied the
@@ -894,13 +1589,17 @@ function traceCurve(
  * and it draws nothing rather than guessing at a position.
  */
 function drawConnector(
-  ctx: CanvasRenderingContext2D,
+  target: PersistentRenderTarget,
   element: CanvasElement,
   scene: Scene,
+  preparedPath?: ReadonlyArray<Point> | null,
+  look?: CardLook,
+  lit?: { stroke: string; strokeWidth: number },
 ): boolean {
   const link = element.connector
-  if (!link) return false
-  const path = connectorPathOf(scene, element)
+  if (!link || element.style.strokeWidth <= 0) return false
+  const path =
+    preparedPath === undefined ? connectorPathOf(scene, element) : preparedPath
   if (!path || path.length < 2) return false
 
   // A `curved` connector is stroked as the cubic it IS, not as the 24-segment
@@ -909,29 +1608,60 @@ function drawConnector(
   // walking it drew a visible polygon at any real magnification.
   // `bezierCurveTo` is resolution-independent — the curve is exact at 800% for
   // the same one path command it costs at 100%.
-  const curve = connectorCurveOf(scene, element)
+  const curve =
+    link.routing === 'curved' ? connectorCurveOf(scene, element) : null
+  // A `straight` connector that bends over its last stretch is stroked as a
+  // segment then a cubic, for the same reason.
+  const tail =
+    link.routing === 'straight' ? connectorTailOf(scene, element) : null
+  const basePaints = connectorPaints(element.style, look)
+  const paints = lit
+    ? {
+        line: { ...basePaints.line, ...lit },
+        arrow: { ...basePaints.arrow, ...lit },
+      }
+    : basePaints
 
-  ctx.strokeStyle = element.style.stroke
-  ctx.lineWidth = element.style.strokeWidth
-  ctx.beginPath()
-  if (curve) {
-    traceCurve(ctx, curve)
+  target.beginPath()
+  target.moveTo(
+    curve ? curve.from.x : path[0].x,
+    curve ? curve.from.y : path[0].y,
+  )
+  if (tail) {
+    target.lineTo(tail.join.x, tail.join.y)
+    target.cubicTo(
+      tail.c0.x,
+      tail.c0.y,
+      tail.c1.x,
+      tail.c1.y,
+      tail.to.x,
+      tail.to.y,
+    )
+  } else if (curve) {
+    target.cubicTo(
+      curve.c0.x,
+      curve.c0.y,
+      curve.c1.x,
+      curve.c1.y,
+      curve.to.x,
+      curve.to.y,
+    )
   } else {
-    ctx.moveTo(path[0].x, path[0].y)
-    for (let i = 1; i < path.length; i += 1) {
-      ctx.lineTo(path[i].x, path[i].y)
+    for (let index = 1; index < path.length; index += 1) {
+      target.lineTo(path[index].x, path[index].y)
     }
   }
-  ctx.stroke()
+  target.paintPath(paints.line)
 
   // Oriented off the curve's exact arrival tangent where there is one, which
   // is the target face's own normal reversed — so the head lands square to the
-  // shape rather than square to the last sampled chord. See
-  // `curveEndDirection`.
+  // shape rather than square to the last sampled chord. A bent tail's end
+  // tangent orients it the same way. See `curveEndDirection`.
+  const arrival = tail ?? curve
   const head = arrowHead(
     path,
     CONNECTOR_ARROW_SIZE,
-    curve ? curveEndDirection(curve) : null,
+    arrival ? curveEndDirection(arrival) : null,
   )
   if (head) {
     // An OPEN line arrowhead: the two barbs stroked THROUGH the tip, with no
@@ -947,17 +1677,11 @@ function drawConnector(
     //
     // lineJoin/lineCap are restored: this ctx is shared with every element
     // drawn later in the same frame.
-    const priorJoin = ctx.lineJoin
-    const priorCap = ctx.lineCap
-    ctx.lineJoin = 'round'
-    ctx.lineCap = 'round'
-    ctx.beginPath()
-    ctx.moveTo(head[1].x, head[1].y)
-    ctx.lineTo(head[0].x, head[0].y)
-    ctx.lineTo(head[2].x, head[2].y)
-    ctx.stroke()
-    ctx.lineJoin = priorJoin
-    ctx.lineCap = priorCap
+    target.beginPath()
+    target.moveTo(head[1].x, head[1].y)
+    target.lineTo(head[0].x, head[0].y)
+    target.lineTo(head[2].x, head[2].y)
+    target.paintPath(paints.arrow)
   }
   return true
 }
@@ -983,15 +1707,20 @@ function drawCaret(
    * has no text, which `drawElement` skips.
    */
   known: TextLayout | null,
+  look?: CardLook,
 ): void {
   const layout =
     known ??
-    layoutElementText(element, measurerFor(ctx, element.style.fontSize))
+    layoutElementText(
+      element,
+      measurerFor(ctx, fontSpecOf(element.style)),
+      look,
+    )
   const local = pointFromCaret(layout, caret)
-  const frame = textFrame(element)
+  const frame = textFrame(element, look)
   // `local.x` is already alignment-shifted (it comes from the line's carets);
   // only the vertical origin has to be resolved here.
-  const originY = textOriginY(element, layout)
+  const originY = textOriginY(element, layout, look)
 
   ctx.strokeStyle = CHROME[theme].text
   ctx.lineWidth = 1 / camera.zoom
@@ -1031,6 +1760,7 @@ function drawConnectorSelection(
   if (!path || path.length < 2) return
 
   const curve = connectorCurveOf(scene, element)
+  const tail = connectorTailOf(scene, element)
 
   ctx.save()
   ctx.strokeStyle = accent
@@ -1038,9 +1768,34 @@ function drawConnectorSelection(
   ctx.beginPath()
   if (curve) {
     // The same two cubics `drawConnector` strokes, projected control point by
-    // control point — see `traceCurve`. Flattening here instead would put a
+    // control point. Flattening here instead would put a
     // faceted halo under a smooth line, and the mismatch widens with the zoom.
-    traceCurve(ctx, curve, (point) => worldToScreen(camera, point))
+    const projected = {
+      from: worldToScreen(camera, curve.from),
+      c0: worldToScreen(camera, curve.c0),
+      c1: worldToScreen(camera, curve.c1),
+      to: worldToScreen(camera, curve.to),
+    }
+    ctx.moveTo(projected.from.x, projected.from.y)
+    ctx.bezierCurveTo(
+      projected.c0.x,
+      projected.c0.y,
+      projected.c1.x,
+      projected.c1.y,
+      projected.to.x,
+      projected.to.y,
+    )
+  } else if (tail) {
+    // The straight part, then the tail's cubic, projected control point by
+    // control point like the curve above.
+    const from = worldToScreen(camera, tail.from)
+    const join = worldToScreen(camera, tail.join)
+    const c0 = worldToScreen(camera, tail.c0)
+    const c1 = worldToScreen(camera, tail.c1)
+    const to = worldToScreen(camera, tail.to)
+    ctx.moveTo(from.x, from.y)
+    ctx.lineTo(join.x, join.y)
+    ctx.bezierCurveTo(c0.x, c0.y, c1.x, c1.y, to.x, to.y)
   } else {
     const first = worldToScreen(camera, path[0])
     ctx.moveTo(first.x, first.y)
@@ -1177,14 +1932,37 @@ function drawAttachCandidate(
     // Traced in SCREEN space from a screen-sized copy of the element — the
     // whole overlay is drawn with the camera transform already popped, and a
     // world-space outline would be hairline at 0.1x zoom.
-    traceShapePath(ctx, { ...element, ...halo })
+    const screenElement = { ...element, ...halo }
+    if (screenElement.kind === 'ellipse') {
+      ctx.beginPath()
+      ctx.ellipse(
+        halo.x + halo.width / 2,
+        halo.y + halo.height / 2,
+        halo.width / 2,
+        halo.height / 2,
+        0,
+        0,
+        Math.PI * 2,
+      )
+      ctx.closePath()
+    } else {
+      traceCanvasPath(ctx, shapePath(screenElement))
+    }
     ctx.globalAlpha = ATTACH_CANDIDATE_WASH
     ctx.fill()
     ctx.globalAlpha = 1
     ctx.stroke()
   }
 
-  const spot = worldToScreen(camera, attachPoint(element, attach))
+  const spot = worldToScreen(
+    camera,
+    clipToOutline(
+      element,
+      element.kind,
+      attachPoint(element, attach),
+      effectiveCornerRadius(element),
+    ),
+  )
   ctx.beginPath()
   ctx.arc(spot.x, spot.y, ATTACH_SPOT_SIZE / 2, 0, Math.PI * 2)
   ctx.fillStyle = accent
@@ -1283,6 +2061,287 @@ function drawQuickCreatePreview(
 }
 
 /**
+ * The picked cells of a selected table, and the row and column grabbers, in
+ * SCREEN space. Grabbers are drawn only for the table that is the one selection
+ * and not while a cell is open for typing.
+ */
+function drawTableSelection(
+  ctx: CanvasRenderingContext2D,
+  scene: Scene,
+  camera: Camera,
+  selection: RenderSelection,
+  chrome: (typeof CHROME)[CanvasTheme],
+): void {
+  const picked = selection.tableSelection ?? null
+  const soleId = selection.ids.size === 1 ? [...selection.ids][0] : undefined
+  const element = scene.byId.get(picked?.tableId ?? soleId ?? '')
+  const table = element?.table
+  if (!element || !table || soleId !== element.id) return
+
+  const rects = tableCellRects(element)
+  const rectOf = new Map(
+    rects.map((cell) => [cellKey(cell.rowId, cell.colId), cell.rect]),
+  )
+  const chosen = picked ? selectionCells(table, picked) : []
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  ctx.save()
+  ctx.fillStyle = chrome.marqueeFill
+  for (const { rowId, colId } of chosen) {
+    const rect = rectOf.get(cellKey(rowId, colId))
+    if (!rect) continue
+    const r = worldRectToScreen(camera, rect)
+    if (chosen.length > 1) ctx.fillRect(r.x, r.y, r.width, r.height)
+    minX = Math.min(minX, r.x)
+    minY = Math.min(minY, r.y)
+    maxX = Math.max(maxX, r.x + r.width)
+    maxY = Math.max(maxY, r.y + r.height)
+  }
+  if (minX !== Infinity) {
+    ctx.strokeStyle = chrome.accent
+    ctx.lineWidth = 2
+    ctx.strokeRect(minX + 1, minY + 1, maxX - minX - 2, maxY - minY - 2)
+  }
+
+  if (!selection.editing) {
+    const grips =
+      selection.tableGrips?.tableId === element.id ? selection.tableGrips : null
+    const pickedRow = picked?.kind === 'row' ? picked.rowId : null
+    const pickedCol = picked?.kind === 'col' ? picked.colId : null
+    const firstCol = table.cols[0].id
+    const firstRow = table.rows[0].id
+    // The hovered grabber tints the whole row or column a click would pick.
+    if (grips?.over) {
+      ctx.fillStyle = chrome.gripTint
+      const cells =
+        grips.over.kind === 'row'
+          ? selectionCells(table, {
+              tableId: element.id,
+              kind: 'row',
+              rowId: grips.over.rowId,
+            })
+          : selectionCells(table, {
+              tableId: element.id,
+              kind: 'col',
+              colId: grips.over.colId,
+            })
+      for (const { rowId, colId } of cells) {
+        const rect = rectOf.get(cellKey(rowId, colId))
+        if (!rect) continue
+        const r = worldRectToScreen(camera, rect)
+        ctx.fillRect(r.x, r.y, r.width, r.height)
+      }
+    }
+    for (const row of table.rows) {
+      if (row.id !== grips?.rowId && row.id !== pickedRow) continue
+      const rect = rectOf.get(cellKey(row.id, firstCol))
+      if (!rect) continue
+      const r = worldRectToScreen(camera, rect)
+      drawGrabber(
+        ctx,
+        'row',
+        r,
+        row.id === pickedRow
+          ? 'selected'
+          : grips?.over?.kind === 'row' && grips.over.rowId === row.id
+            ? 'hover'
+            : 'rest',
+        chrome,
+      )
+    }
+    for (const col of table.cols) {
+      if (col.id !== grips?.colId && col.id !== pickedCol) continue
+      const rect = rectOf.get(cellKey(firstRow, col.id))
+      if (!rect) continue
+      const r = worldRectToScreen(camera, rect)
+      drawGrabber(
+        ctx,
+        'col',
+        r,
+        col.id === pickedCol
+          ? 'selected'
+          : grips?.over?.kind === 'col' && grips.over.colId === col.id
+            ? 'hover'
+            : 'rest',
+        chrome,
+      )
+    }
+    const hover = selection.tableAffordance
+    if (hover && hover.tableId === element.id) {
+      drawTableAffordance(ctx, element, camera, hover.affordance, chrome)
+    }
+  }
+  ctx.restore()
+}
+
+/** A grabber pill's long side and thickness on screen, in px. */
+const GRABBER_LONG_PX = 28
+const GRABBER_THICK_PX = 10
+/** Clear space between a grabber pill and the resize handles on the table edge, in px. */
+const GRABBER_HANDLE_GAP_PX = 2
+
+/**
+ * One row or column grabber pill in SCREEN space. `rect` is the row's first
+ * cell (row) or the column's first cell (col). The pill sits outside the
+ * table edge, past the part of the edge's resize handles that reaches out
+ * (`HANDLE_SIZE / 2`), so the middle row's or column's pill never covers the
+ * edge's middle handle. It stays inside the strip `gripAtPoint` hits
+ * (`TABLE_GRIP_PX`), so all of the pill is pressable.
+ */
+export function grabberRect(
+  axis: TableGrip['kind'],
+  rect: ScreenRect,
+): ScreenRect {
+  const isRow = axis === 'row'
+  const span = isRow ? rect.height : rect.width
+  const long = Math.max(8, Math.min(GRABBER_LONG_PX, span - 4))
+  const outside = HANDLE_SIZE / 2 + GRABBER_HANDLE_GAP_PX + GRABBER_THICK_PX
+  return isRow
+    ? {
+        x: rect.x - outside,
+        y: rect.y + (rect.height - long) / 2,
+        width: GRABBER_THICK_PX,
+        height: long,
+      }
+    : {
+        x: rect.x + (rect.width - long) / 2,
+        y: rect.y - outside,
+        width: long,
+        height: GRABBER_THICK_PX,
+      }
+}
+
+/** One row or column grabber in SCREEN space: the pill of `grabberRect` with a grip of six dots. */
+function drawGrabber(
+  ctx: CanvasRenderingContext2D,
+  axis: TableGrip['kind'],
+  rect: ScreenRect,
+  state: 'rest' | 'hover' | 'selected',
+  chrome: (typeof CHROME)[CanvasTheme],
+): void {
+  const isRow = axis === 'row'
+  const { x, y, width: w, height: h } = grabberRect(axis, rect)
+  ctx.save()
+  ctx.fillStyle = state === 'rest' ? chrome.gripFill : chrome.accent
+  ctx.beginPath()
+  ctx.roundRect(x, y, w, h, Math.min(w, h) / 2)
+  ctx.fill()
+  ctx.fillStyle = state === 'rest' ? chrome.gripGlyph : '#ffffff'
+  // Six dots, 2 across the short side and 3 along the long: the grip.
+  const cx = x + w / 2
+  const cy = y + h / 2
+  for (let along = -1; along <= 1; along += 1) {
+    for (let across = -1; across <= 1; across += 2) {
+      const dx = isRow ? across * 2 : along * 4
+      const dy = isRow ? along * 4 : across * 2
+      ctx.beginPath()
+      ctx.arc(cx + dx, cy + dy, 1, 0, Math.PI * 2)
+      ctx.fill()
+    }
+  }
+  ctx.restore()
+}
+
+/** A "+" button: a ring with a plus, centred in a screen rect. */
+function drawPlusButton(
+  ctx: CanvasRenderingContext2D,
+  rect: ScreenRect,
+  chrome: (typeof CHROME)[CanvasTheme],
+  faded: boolean,
+): void {
+  const cx = rect.x + rect.width / 2
+  const cy = rect.y + rect.height / 2
+  const radius = TABLE_PLUS_PX / 2
+  ctx.save()
+  ctx.globalAlpha = faded ? 0.55 : 1
+  ctx.fillStyle = chrome.handleFill
+  ctx.strokeStyle = chrome.accent
+  ctx.lineWidth = 1.5
+  ctx.beginPath()
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.stroke()
+  ctx.beginPath()
+  ctx.moveTo(cx - 4, cy)
+  ctx.lineTo(cx + 4, cy)
+  ctx.moveTo(cx, cy - 4)
+  ctx.lineTo(cx, cy + 4)
+  ctx.stroke()
+  ctx.restore()
+}
+
+/**
+ * The hover affordance of a selected table, in SCREEN space: the "+" button of
+ * an inner border, the append bar past the last row or column, or the border
+ * about to be dragged. Drawn from the same rects the hit test uses.
+ */
+function drawTableAffordance(
+  ctx: CanvasRenderingContext2D,
+  element: CanvasElement,
+  camera: Camera,
+  affordance: TableAffordance,
+  chrome: (typeof CHROME)[CanvasTheme],
+): void {
+  const zoom = camera.zoom
+  if (affordance.kind === 'append-col' || affordance.kind === 'append-row') {
+    const r = worldRectToScreen(
+      camera,
+      tableAppendRect(
+        element,
+        affordance.kind === 'append-col' ? 'col' : 'row',
+        zoom,
+      ),
+    )
+    ctx.save()
+    ctx.globalAlpha = 0.85
+    ctx.fillStyle = chrome.accent
+    ctx.fillRect(r.x, r.y, r.width, r.height)
+    ctx.globalAlpha = 1
+    ctx.strokeStyle = '#ffffff'
+    ctx.lineWidth = 2
+    const cx = r.x + r.width / 2
+    const cy = r.y + r.height / 2
+    ctx.beginPath()
+    ctx.moveTo(cx - 5, cy)
+    ctx.lineTo(cx + 5, cy)
+    ctx.moveTo(cx, cy - 5)
+    ctx.lineTo(cx, cy + 5)
+    ctx.stroke()
+    ctx.restore()
+    return
+  }
+  const isCol =
+    affordance.kind === 'insert-col' || affordance.kind === 'border-col'
+  const at = affordanceBorderAt(element, affordance)
+  if (at === null) return
+  const button = worldRectToScreen(
+    camera,
+    tablePlusRect(element, isCol ? 'col' : 'row', at, zoom),
+  )
+  if (affordance.kind === 'border-col' || affordance.kind === 'border-row') {
+    const table = worldRectToScreen(camera, element)
+    ctx.save()
+    ctx.strokeStyle = chrome.accent
+    ctx.lineWidth = 2
+    ctx.beginPath()
+    if (isCol) {
+      const x = button.x + button.width / 2
+      ctx.moveTo(x, table.y)
+      ctx.lineTo(x, table.y + table.height)
+    } else {
+      const y = button.y + button.height / 2
+      ctx.moveTo(table.x, y)
+      ctx.lineTo(table.x + table.width, y)
+    }
+    ctx.stroke()
+    ctx.restore()
+  }
+  drawPlusButton(ctx, button, chrome, affordance.kind.startsWith('border'))
+}
+
+/**
  * Draw selection outlines, resize grips and the marquee in SCREEN space.
  *
  * Called with the camera transform already popped: everything here is in CSS
@@ -1344,7 +2403,7 @@ function drawSelectionOverlay(
     for (const element of selected) {
       if (element.connector) continue
       const grips = handleRects(camera, element)
-      for (const handle of RESIZE_HANDLES) {
+      for (const handle of resizeHandlesOf(element)) {
         const g = grips[handle]
         ctx.fillStyle = chrome.handleFill
         ctx.fillRect(g.x, g.y, g.width, g.height)
@@ -1353,6 +2412,8 @@ function drawSelectionOverlay(
       }
     }
   }
+
+  drawTableSelection(ctx, scene, camera, selection, chrome)
 
   const handleTarget = creationHandleTarget(scene, selection)
   if (handleTarget) {
@@ -1513,6 +2574,311 @@ function drawHighlight(
   ctx.restore()
 }
 
+/** Screen-space margin kept around the viewport when culling, in px. */
+export const CULL_MARGIN_PX = 64
+/** Floor for the world-space margin, so shadows and strokes at high zoom fit. */
+const CULL_MARGIN_MIN_WORLD = 48
+
+/** True when two world rects share any area (touching edges count). */
+export function rectsOverlap(a: WorldRect, b: WorldRect): boolean {
+  return (
+    a.x <= b.x + b.width &&
+    b.x <= a.x + a.width &&
+    a.y <= b.y + b.height &&
+    b.y <= a.y + a.height
+  )
+}
+
+/**
+ * The world rect worth drawing for a camera and viewport: the visible rect
+ * plus a margin that covers drop shadows, arrowheads and stroke overhang.
+ */
+export function cullRectFor(camera: Camera, viewport: Viewport): WorldRect {
+  const visible = visibleWorldRect(camera, viewport)
+  const margin = Math.max(CULL_MARGIN_PX / camera.zoom, CULL_MARGIN_MIN_WORLD)
+  return {
+    x: visible.x - margin,
+    y: visible.y - margin,
+    width: visible.width + margin * 2,
+    height: visible.height + margin * 2,
+  }
+}
+
+/** Grow a rect by `by` on every side. */
+function inflate(rect: WorldRect, by: number): WorldRect {
+  return {
+    x: rect.x - by,
+    y: rect.y - by,
+    width: rect.width + by * 2,
+    height: rect.height + by * 2,
+  }
+}
+
+/**
+ * True when a text element's label, laid out, reaches into the cull rect from
+ * above. Text taller than its box runs on PAST the bottom edge (never above the
+ * top, see `textOriginY`) and at most a glyph past the sides, so only an element
+ * whose box sits wholly above the view can reach into it this way.
+ */
+function textReachesView(
+  element: CanvasElement,
+  cull: WorldRect,
+  target: PersistentRenderTarget,
+  look: CardLook | undefined,
+): boolean {
+  const text = element.text ?? ''
+  if (text.length === 0) return false
+  const side = element.style.fontSize * 2
+  const box = textBox(element)
+  if (
+    box.x - side > cull.x + cull.width ||
+    box.x + box.width + side < cull.x ||
+    box.y > cull.y + cull.height
+  ) {
+    return false
+  }
+  const fontSpec = fontSpecOf(element.style)
+  const layout = layoutElementText(
+    element,
+    (value, spec) => target.measureText(value, spec ?? fontSpec),
+    look,
+    target.textCaches,
+  )
+  return textOriginY(element, layout, look) + layout.height >= cull.y
+}
+
+/**
+ * Whether a non-connector element can put any pixel inside the cull rect: its
+ * box with stroke overhang (inflated to the circumscribed square when rotated,
+ * so rotation can never hide a corner), or its label spilling past the box.
+ */
+function elementMayShow(
+  element: CanvasElement,
+  cull: WorldRect,
+  target: PersistentRenderTarget,
+  look: CardLook | undefined,
+): boolean {
+  let box: WorldRect = inflate(bounds(element), element.style.strokeWidth)
+  if (element.rotation % 360 !== 0) {
+    const half = Math.hypot(element.width, element.height) / 2
+    const cx = element.x + element.width / 2
+    const cy = element.y + element.height / 2
+    box = inflate(
+      { x: cx, y: cy, width: 0, height: 0 },
+      half + element.style.strokeWidth,
+    )
+  }
+  if (rectsOverlap(cull, box)) return true
+  if (element.kind === 'table') return false
+  return textReachesView(element, cull, target, look)
+}
+
+/**
+ * Whether a connector can put any pixel inside the cull rect. The box is the
+ * whole path, so a connector with both ends off-screen that crosses the view is
+ * kept. A curve's control points are folded in when the path alone misses: they
+ * bound the true curve, so a bow that the sampled path under-reports still
+ * counts. The cull rect's margin covers the arrowhead and the stroke.
+ */
+function connectorMayShow(
+  scene: Scene,
+  element: CanvasElement,
+  path: ReadonlyArray<Point> | null,
+  cull: WorldRect,
+): boolean {
+  if (!path || path.length < 2) return false
+  const box = connectorBounds(path)
+  if (!box) return false
+  const reach = inflate(box, element.style.strokeWidth + CONNECTOR_ARROW_SIZE)
+  if (rectsOverlap(cull, reach)) return true
+  const extra: Array<Point> = []
+  const curve = connectorCurveOf(scene, element)
+  if (curve) extra.push(curve.from, curve.c0, curve.c1, curve.to)
+  const tail = connectorTailOf(scene, element)
+  if (tail) extra.push(tail.join, tail.c0, tail.c1, tail.to)
+  if (extra.length === 0) return false
+  const hull = connectorBounds([...path, ...extra])
+  return hull
+    ? rectsOverlap(
+        cull,
+        inflate(hull, element.style.strokeWidth + CONNECTOR_ARROW_SIZE),
+      )
+    : false
+}
+
+const NO_EMPHASIZED_IDS: ReadonlySet<string> = new Set()
+
+/**
+ * Render only persisted scene content, with no interaction chrome.
+ *
+ * `zoom` is the camera zoom the scene is shown at; table cell text below
+ * `TABLE_TEXT_MIN_SCREEN_PX` is skipped. Export leaves it at 1, so an export
+ * always carries every cell's text.
+ */
+export function renderPersistentScene(
+  target: PersistentRenderTarget,
+  scene: Scene,
+  theme: CanvasTheme,
+  emphasizedIds: ReadonlySet<string> = NO_EMPHASIZED_IDS,
+  layoutElementId?: string,
+  hoveredId?: string | null,
+  preparedConnectorPaths?: ReadonlyMap<string, ReadonlyArray<Point> | null>,
+  textSelection?: { elementId: string; start: number; end: number } | null,
+  diagramStyle: DiagramStyle = 'classic',
+  flow?: FlowRender | null,
+  roleLabels?: CardRoleLabels,
+  zoom = 1,
+  cull?: WorldRect,
+): TextLayout | null {
+  const look = cardLookOf(diagramStyle, theme, roleLabels)
+  // Flow cues belong to the card look; `classic` never reads them.
+  const activeFlow = look && flow ? flow : null
+  const lit = activeFlow !== null && activeFlow.elements.size > 0
+  let requestedLayout: TextLayout | null = null
+  for (const element of scene.elements) {
+    if (element.connector) {
+      let preparedPath = preparedConnectorPaths?.has(element.id)
+        ? preparedConnectorPaths.get(element.id)
+        : undefined
+      if (cull) {
+        // Resolve the path once: it decides whether to draw, and is then
+        // handed to `drawConnector` so it is not resolved a second time.
+        if (preparedPath === undefined) {
+          preparedPath = connectorPathOf(scene, element)
+        }
+        if (!connectorMayShow(scene, element, preparedPath, cull)) continue
+      }
+      const resting = look ? restingLine(element, scene, look.theme) : undefined
+      if (!activeFlow || !look) {
+        drawConnector(target, element, scene, preparedPath, look, resting)
+        continue
+      }
+      const onPath = activeFlow.connectors.has(element.id)
+      const faded = lit && !onPath
+      const colors = flowColors(element, scene, look.theme)
+      if (faded) target.beginFade(FLOW_FADE)
+      const drawn = drawConnector(
+        target,
+        element,
+        scene,
+        preparedPath,
+        look,
+        lit && onPath
+          ? { stroke: colors.line, strokeWidth: FLOW_LINE_WIDTH }
+          : resting,
+      )
+      if (
+        drawn &&
+        activeFlow.dotPhase !== null &&
+        (onPath || activeFlow.dotsAlways)
+      ) {
+        const path =
+          preparedPath === undefined
+            ? connectorPathOf(scene, element)
+            : preparedPath
+        const dot = path ? pointAlongPath(path, activeFlow.dotPhase) : null
+        if (dot) {
+          target.ellipse(dot.x, dot.y, FLOW_DOT_RADIUS, FLOW_DOT_RADIUS, {
+            fill: colors.dot,
+          })
+        }
+      }
+      if (faded) target.endFade()
+    }
+  }
+  for (const element of scene.elements) {
+    if (element.connector) continue
+    if (
+      cull &&
+      !(emphasizedIds.has(element.id) || hoveredId === element.id) &&
+      !(
+        layoutElementId !== undefined &&
+        (layoutElementId === element.id ||
+          layoutElementId.startsWith(`${element.id}:`))
+      ) &&
+      !elementMayShow(element, cull, target, look)
+    ) {
+      continue
+    }
+    const faded =
+      activeFlow !== null && lit && !activeFlow.elements.has(element.id)
+    if (faded) target.beginFade(FLOW_FADE)
+    const layout = drawElement(
+      target,
+      element,
+      theme,
+      emphasizedIds.has(element.id) || hoveredId === element.id,
+      textSelection?.elementId === element.id ? textSelection : null,
+      look,
+      element.kind === 'table' && layoutElementId?.startsWith(`${element.id}:`)
+        ? layoutElementId.slice(element.id.length + 1)
+        : undefined,
+      zoom,
+      cull,
+    )
+    if (faded) target.endFade()
+    if (element.id === layoutElementId) requestedLayout = layout
+  }
+  return requestedLayout
+}
+
+/**
+ * The colour a card-style connector is drawn in: its target's ramp line, then
+ * its source's for a free target end, then slate.
+ */
+function connectorLineColour(
+  connector: CanvasElement,
+  scene: Scene,
+  theme: CanvasTheme,
+): string {
+  const link = connector.connector
+  const sourceId = link ? endpointElementId(link.source) : null
+  const targetId = link ? endpointElementId(link.target) : null
+  const source = sourceId ? scene.byId.get(sourceId) : undefined
+  const target = targetId ? scene.byId.get(targetId) : undefined
+  if (target) return cardRampLine(target, theme)
+  if (source) return cardRampLine(source, theme)
+  return cardSlateLine(theme)
+}
+
+/**
+ * The resting paint of a card-style connector that still has the default
+ * stroke. A legacy swatch stroke draws as its preset's line colour. Any other
+ * changed stroke keeps its stored paint.
+ */
+function restingLine(
+  connector: CanvasElement,
+  scene: Scene,
+  theme: CanvasTheme,
+): { stroke: string; strokeWidth: number } | undefined {
+  const stroke = connector.style.stroke
+  if (stroke !== DEFAULT_ELEMENT_STYLE.stroke) {
+    const legacy = LEGACY_STROKES.get(stroke)
+    if (!legacy) return undefined
+    return {
+      stroke: presetRamp(legacy, theme).line,
+      strokeWidth: connector.style.strokeWidth,
+    }
+  }
+  return {
+    stroke: connectorLineColour(connector, scene, theme),
+    strokeWidth: CARD_EDGE_WIDTH,
+  }
+}
+
+/**
+ * Colours of a connector's lit line and its dot: both take the colour of the
+ * shape the connector points at.
+ */
+function flowColors(
+  connector: CanvasElement,
+  scene: Scene,
+  theme: CanvasTheme,
+): { line: string; dot: string } {
+  const line = connectorLineColour(connector, scene, theme)
+  return { line, dot: line }
+}
+
 /**
  * Draw the whole board: clear, apply the camera, paint every element in
  * z-order, then paint the selection affordances in screen space.
@@ -1536,6 +2902,8 @@ export function drawScene(
   options: DrawOptions = {},
 ): void {
   const theme = options.theme ?? 'light'
+  const diagramStyle = options.diagramStyle ?? 'classic'
+  const look = cardLookOf(diagramStyle, theme, options.roleLabels)
   const ratio = viewport.devicePixelRatio > 0 ? viewport.devicePixelRatio : 1
 
   syncBackingStore(ctx, viewport)
@@ -1553,7 +2921,22 @@ export function drawScene(
   ctx.translate(-camera.x, -camera.y)
 
   const editing = selection.editing
-  let editingLayout: TextLayout | null = null
+  const assetAccess = options.assetAccess ?? null
+  const target = new CanvasRenderTarget(ctx, (assetId) =>
+    canvasAssetUrl(assetId, assetAccess),
+  )
+  // No fade or lit path while typing or marquee-selecting: the board has to
+  // stay readable then. Path dots stop with the path; dots on
+  // every connector (`flowDots: 'always'`) keep running.
+  const quiet = Boolean(editing || selection.marquee)
+  const flow: FlowRender | null = selection.flow
+    ? {
+        ...selection.flow,
+        elements: quiet ? NO_EMPHASIZED_IDS : selection.flow.elements,
+        connectors: quiet ? NO_EMPHASIZED_IDS : selection.flow.connectors,
+        dotsAlways: options.flowDots === 'always',
+      }
+    : null
 
   // TWO PASSES, and the order is load-bearing rather than cosmetic.
   //
@@ -1567,31 +2950,45 @@ export function drawScene(
   // reason: hit-testing has to agree with what the user can see, or clicking
   // a rectangle sometimes selects a connector drawn behind it. Change the
   // order in one place and the other must change too.
-  for (const element of scene.elements) {
-    if (element.connector) drawConnector(ctx, element, scene)
-  }
-  for (const element of scene.elements) {
-    if (element.connector) continue
-    const emphasized =
-      selection.ids.has(element.id) || element.id === selection.hoveredId
-    const layout = drawElement(ctx, element, theme, emphasized)
-    if (editing && element.id === editing.elementId) editingLayout = layout
-  }
+  const editingLayout = renderPersistentScene(
+    target,
+    scene,
+    theme,
+    selection.ids,
+    editing?.elementId,
+    selection.hoveredId,
+    undefined,
+    editing && editing.anchor !== undefined && editing.anchor !== editing.caret
+      ? {
+          elementId: editing.elementId,
+          start: Math.min(editing.anchor, editing.caret),
+          end: Math.max(editing.anchor, editing.caret),
+        }
+      : null,
+    diagramStyle,
+    flow,
+    options.roleLabels,
+    camera.zoom,
+    options.cull === false ? undefined : cullRectFor(camera, viewport),
+  )
   if (selection.draft) {
     // Never emphasized: a draft is never in `selection.ids` (it is not yet
     // in the scene at all) and is not a hover target.
-    drawElement(ctx, selection.draft, theme, false)
+    drawElement(target, selection.draft, theme, false, undefined, look)
   }
 
   if (editing?.caretVisible) {
     const element = scene.byId.get(editing.elementId)
     if (element) {
-      drawCaret(ctx, element, editing.caret, camera, theme, editingLayout)
+      drawCaret(ctx, element, editing.caret, camera, theme, editingLayout, look)
     }
   }
 
   ctx.restore()
 
+  if (selection.draft?.kind === 'table' && selection.draft.table) {
+    drawTableDraftLabel(ctx, selection.draft, camera, theme)
+  }
   drawSelectionOverlay(ctx, scene, camera, selection, theme)
   drawHighlight(ctx, scene, camera, selection.highlight)
 }

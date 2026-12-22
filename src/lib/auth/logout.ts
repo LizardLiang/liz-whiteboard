@@ -7,7 +7,7 @@ import {
   findAuthSessionByTokenHash,
 } from '@/data/session'
 import { parseSessionCookies } from '@/lib/auth/cookies'
-import { hashToken } from '@/lib/auth/session'
+import { hashOpaqueToken } from '@/lib/auth/opaque-token'
 import { disconnectSession } from '@/lib/auth/socket-guard'
 
 /**
@@ -17,7 +17,7 @@ import { disconnectSession } from '@/lib/auth/socket-guard'
  * told the session ended).
  */
 export async function endSessionByToken(token: string): Promise<string | null> {
-  const session = await findAuthSessionByTokenHash(hashToken(token))
+  const session = await findAuthSessionByTokenHash(hashOpaqueToken(token))
   if (!session) return null
   await deleteAuthSessionStrict(session.id)
   disconnectSession(session.id)

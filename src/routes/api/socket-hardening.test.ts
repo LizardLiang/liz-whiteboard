@@ -58,11 +58,17 @@ beforeEach(() => {
 
 function open(
   path: string,
-  opts: { cookie?: string; origin?: string } = {},
+  opts: { cookie?: string; origin?: string; fetchSite?: string } = {},
 ): Socket {
   const headers: Record<string, string> = {}
   if (opts.cookie) headers.cookie = opts.cookie
   if (opts.origin) headers.origin = opts.origin
+  // Node sends neither header; a browser's same-origin request with no Origin
+  // says so in Sec-Fetch-Site.
+  else if (opts.cookie) {
+    const site = opts.fetchSite ?? 'same-origin'
+    if (site) headers['sec-fetch-site'] = site
+  }
   const socket = connect(`${baseUrl}${path}`, {
     transports: ['websocket'],
     reconnection: false,
@@ -162,10 +168,20 @@ describe('S10: Origin check', () => {
     await once(socket, 'connected')
   })
 
-  it('accepts a request with no Origin (non-browser client)', async () => {
+  it('accepts a same-origin cookie handshake that carries no Origin', async () => {
     const m = await member()
     const socket = open(`/issues/${m.board.id}`, { cookie: m.cookie })
     await once(socket, 'connected')
+  })
+
+  it('refuses a cookie handshake with neither Origin nor Sec-Fetch-Site', async () => {
+    const m = await member()
+    const socket = open(`/issues/${m.board.id}`, {
+      cookie: m.cookie,
+      fetchSite: '',
+    })
+    await once(socket, 'connect_error')
+    expect(socket.connected).toBe(false)
   })
 })
 
@@ -175,7 +191,8 @@ describe('S4: access revoked while connected', () => {
     const socket = open(`/issues/${m.board.id}`, { cookie: m.cookie })
     await once(socket, 'connected')
 
-    await deleteProjectMember(m.project.id, m.user.id)
+    // Removed behind the server's back: only the re-check can notice.
+    db.prepare('DELETE FROM "ProjectMember" WHERE "userId" = ?').run(m.user.id)
     const gone = once(socket, 'disconnect')
     expect(await recheckTrackedSockets()).toBe(1)
     await gone
@@ -187,9 +204,8 @@ describe('S4: access revoked while connected', () => {
     const socket = open(`/issues/${m.board.id}`, { cookie: m.cookie })
     await once(socket, 'connected')
 
-    await deleteProjectMember(m.project.id, m.user.id)
     const gone = once(socket, 'disconnect')
-    expect(disconnectUserFromProject(m.user.id, m.project.id)).toBe(1)
+    await deleteProjectMember(m.project.id, m.user.id)
     await gone
   })
 
@@ -251,9 +267,8 @@ describe('S4: access revoked while connected', () => {
     const w = open(`/whiteboard/${whiteboard.id}`, { cookie: m.cookie })
     await Promise.all([once(c, 'connected'), once(w, 'connected')])
 
-    await deleteProjectMember(m.project.id, m.user.id)
     const gone = Promise.all([once(c, 'disconnect'), once(w, 'disconnect')])
-    expect(disconnectUserFromProject(m.user.id, m.project.id)).toBe(2)
+    await deleteProjectMember(m.project.id, m.user.id)
     await gone
   })
 })

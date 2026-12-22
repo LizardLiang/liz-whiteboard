@@ -16,7 +16,10 @@ import {
   describeUndoRefusal,
   describeUndoSuccess,
 } from './messages'
+import type { TFunction } from '@/lib/i18n/translate'
 import type { CanvasUndoLabel } from './undo-stack'
+import { canvasElementKindSchema } from '@/data/schema'
+import { translate } from '@/lib/i18n/translate'
 
 const NON_ATTRIBUTION_WORDS = ['another user', 'someone else', 'collaborator']
 
@@ -389,5 +392,76 @@ describe('grouping and ungrouping (canvas-element-grouping tactical plan, Wave 7
       describeUndoSuccess({ gesture: 'delete', count: 1 }),
     ])
     expect(wordings.size).toBe(4)
+  })
+})
+
+describe('translated reports', () => {
+  it('has a noun for every canvas element kind in both languages', () => {
+    for (const kind of canvasElementKindSchema.options) {
+      for (const locale of ['en', 'zh-TW'] as const) {
+        for (const ns of ['noun', 'nounA']) {
+          const key = `undo.${ns}.${kind}`
+          expect(translate(locale, key)).not.toBe(key)
+        }
+      }
+    }
+  })
+
+  const zh: TFunction = (key, vars) => translate('zh-TW', key, vars)
+
+  it('names the reversed gesture in Traditional Chinese', () => {
+    expect(
+      describeUndoSuccess({ gesture: 'create', elementKind: 'ellipse' }, zh),
+    ).toBe('已復原建立橢圓形')
+    expect(describeRedoSuccess({ gesture: 'delete', count: 3 }, zh)).toBe(
+      '已重做刪除 3 個元素',
+    )
+  })
+
+  it('keeps the refusal free of attribution in Chinese', () => {
+    expect(describeUndoRefusal('rectangle', 'changed', zh)).toBe(
+      '此矩形在您編輯後已變更，無法復原該變更。',
+    )
+    expect(describeRedoRefusal(undefined, 'missing', zh)).toBe(
+      '此元素已不存在，無法重做該變更。',
+    )
+  })
+
+  it('keeps the English wording when no translator is passed', () => {
+    expect(describeUndoRefusal('rectangle', 'missing')).toBe(
+      "This rectangle no longer exists, so that change can't be undone.",
+    )
+  })
+})
+
+describe('table op gestures', () => {
+  it('names a cell edit and a row append', () => {
+    expect(
+      describeUndoSuccess({ gesture: 'table-op', op: 'setCellText' }),
+    ).toBe('Undid editing a table cell')
+    expect(describeRedoSuccess({ gesture: 'table-op', op: 'insertRow' })).toBe(
+      'Redid adding a table row',
+    )
+    expect(describeUndoSuccess({ gesture: 'table-op', op: 'scaleTable' })).toBe(
+      'Undid resizing a table',
+    )
+    expect(describeUndoSuccess({ gesture: 'table-op', op: 'removeCol' })).toBe(
+      'Undid deleting a table row or column',
+    )
+    expect(describeUndoSuccess({ gesture: 'table-op', op: 'insertCol' })).toBe(
+      'Undid adding a table column',
+    )
+    expect(
+      describeUndoSuccess({ gesture: 'table-op', op: 'restoreCells' }),
+    ).toBe('Undid clearing table cells')
+    expect(
+      describeUndoSuccess({ gesture: 'table-op', op: 'setHeaderRow' }),
+    ).toBe('Undid toggling the table header row')
+    expect(
+      describeUndoSuccess({ gesture: 'table-op', op: 'setCellFill' }),
+    ).toBe('Undid filling table cells')
+    expect(
+      describeRedoSuccess({ gesture: 'table-op', op: 'setCellAlign' }),
+    ).toBe('Redid aligning table cells')
   })
 })

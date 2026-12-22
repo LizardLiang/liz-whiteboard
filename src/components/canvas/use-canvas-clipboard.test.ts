@@ -102,6 +102,7 @@ function setup(
   const view = renderHook(() =>
     useCanvasInput({
       canvasRef: { current: makeCanvas() } as any,
+      containerRef: { current: document.createElement('div') } as any,
       scene,
       setScene: ((updater: any) => {
         scene = typeof updater === 'function' ? updater(scene) : updater
@@ -135,10 +136,22 @@ function setup(
       view.rerender()
     },
     press(key: string, patch: Record<string, unknown> = {}) {
+      const event = chord(key, patch)
       act(() => {
-        api().boardHandlers.onKeyDown(chord(key, patch))
+        api().boardHandlers.onKeyDown(event)
       })
       view.rerender()
+      // The browser follows a Ctrl/Cmd+V keydown with a `paste` event; the
+      // board routes it to `pasteElements` when no image is on the clipboard.
+      const merged = { ctrlKey: true, metaKey: false, ...patch }
+      // A keydown whose default was prevented produces no `paste` event.
+      const prevented = event.preventDefault.mock.calls.length > 0
+      if (key === 'v' && (merged.ctrlKey || merged.metaKey) && !prevented) {
+        act(() => {
+          api().pasteElements()
+        })
+        view.rerender()
+      }
     },
     /** Flip the board editable, as granting permission mid-session would. */
     unlock() {
@@ -231,7 +244,10 @@ describe('paste', () => {
   })
 
   it('restarts the cascade when a fresh copy is taken', () => {
-    const board = setup([shape('a', { x: 0, y: 0 }), shape('b', { x: 500, y: 0 })])
+    const board = setup([
+      shape('a', { x: 0, y: 0 }),
+      shape('b', { x: 500, y: 0 }),
+    ])
     board.select('a')
     board.press('c')
     board.press('v')
@@ -263,6 +279,28 @@ describe('paste', () => {
     board.press('v', { repeat: true })
     expect(added(board.scene, ['a'])).toHaveLength(1)
   })
+
+  it('cancels a repeated Ctrl+V keydown so the browser fires no paste event', () => {
+    const board = setup([shape('a')])
+    const repeat = chord('v', { repeat: true })
+    act(() => {
+      board.api().boardHandlers.onKeyDown(repeat)
+    })
+    expect(repeat.preventDefault).toHaveBeenCalled()
+  })
+
+  it('leaves a single Ctrl+V keydown alone, so its paste event fires once', () => {
+    const board = setup([shape('a')])
+    board.select('a')
+    board.press('c')
+    const single = chord('v')
+    act(() => {
+      board.api().boardHandlers.onKeyDown(single)
+    })
+    expect(single.preventDefault).not.toHaveBeenCalled()
+    board.press('v')
+    expect(added(board.scene, ['a'])).toHaveLength(1)
+  })
 })
 
 describe('duplicate', () => {
@@ -271,7 +309,10 @@ describe('duplicate', () => {
     board.select('a')
     board.press('d')
     expect(added(board.scene, ['a'])).toHaveLength(1)
-    expect(board.callbacks.onClone).toHaveBeenCalledWith(expect.anything(), 'duplicate')
+    expect(board.callbacks.onClone).toHaveBeenCalledWith(
+      expect.anything(),
+      'duplicate',
+    )
   })
 
   it('cascades, because each duplicate copies the PREVIOUS one', () => {
@@ -288,7 +329,10 @@ describe('duplicate', () => {
   })
 
   it('does NOT clobber the copy buffer', () => {
-    const board = setup([shape('a', { x: 0, y: 0 }), shape('b', { x: 500, y: 0 })])
+    const board = setup([
+      shape('a', { x: 0, y: 0 }),
+      shape('b', { x: 500, y: 0 }),
+    ])
     board.select('a')
     board.press('c')
 
@@ -376,16 +420,20 @@ describe('connectors travel with what they join', () => {
     board.press('v')
 
     const copies = added(board.scene, ['a', 'b', 'con'])
-    const copiedConnector = copies.find((element) => element.kind === 'connector')
+    const copiedConnector = copies.find(
+      (element) => element.kind === 'connector',
+    )
     const copiedIds = copies.map((element) => element.id)
     expect(copiedConnector).toBeDefined()
     const ends = copiedConnector?.connector
-    expect(ends?.source.kind === 'element' && copiedIds.includes(ends.source.elementId)).toBe(
-      true,
-    )
-    expect(ends?.target.kind === 'element' && copiedIds.includes(ends.target.elementId)).toBe(
-      true,
-    )
+    expect(
+      ends?.source.kind === 'element' &&
+        copiedIds.includes(ends.source.elementId),
+    ).toBe(true)
+    expect(
+      ends?.target.kind === 'element' &&
+        copiedIds.includes(ends.target.elementId),
+    ).toBe(true)
   })
 
   it('drops a connector with one end left behind', () => {
@@ -413,7 +461,8 @@ describe('connectors travel with what they join', () => {
     board.press('c')
     board.press('v')
 
-    const handed = board.callbacks.onClone.mock.calls[0][0] as Array<CanvasElement>
+    const handed = board.callbacks.onClone.mock
+      .calls[0][0] as Array<CanvasElement>
     expect(handed.map((element) => element.kind)).toEqual([
       'rectangle',
       'rectangle',

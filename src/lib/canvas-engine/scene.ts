@@ -20,6 +20,7 @@
 // no-dependency property nothing at runtime. A free connector endpoint needs a
 // point, and re-declaring the shape locally would be a second `Point`.
 import type { Point } from './camera'
+import type { CanvasTable } from './table'
 
 /** The element kinds the engine renders. New kinds are added here first. */
 export type CanvasElementKind =
@@ -30,6 +31,8 @@ export type CanvasElementKind =
   | 'text'
   | 'connector'
   | 'group'
+  | 'table'
+  | 'image'
 
 /**
  * The SHAPE kinds: four ways of drawing one world rect.
@@ -64,6 +67,20 @@ export function isCanvasShapeKind(
   kind: CanvasElementKind,
 ): kind is CanvasShapeKind {
   return (CANVAS_SHAPE_KINDS as ReadonlyArray<string>).includes(kind)
+}
+
+/** The shape kinds whose drawn outline is NOT their bounding box's border. */
+export type OutlinedShapeKind = 'ellipse' | 'diamond' | 'triangle'
+
+/**
+ * Is this kind drawn on an outline that differs from its bounding box — so a
+ * connector end on its box border must be pulled in to the drawn edge?
+ * Rectangles (rounded or not), text and groups are their box.
+ */
+export function isOutlinedShapeKind(
+  kind: CanvasElementKind,
+): kind is OutlinedShapeKind {
+  return kind === 'ellipse' || kind === 'diamond' || kind === 'triangle'
 }
 
 /**
@@ -218,6 +235,42 @@ export type CanvasTextAlign = 'left' | 'center' | 'right'
 /** How an element's text block sits down its box. */
 export type CanvasVerticalAlign = 'top' | 'middle' | 'bottom'
 
+/** Whole-label font weight. */
+export type CanvasFontWeight = 'normal' | 'bold'
+
+/** Whole-label font slant. */
+export type CanvasFontStyle = 'normal' | 'italic'
+
+/**
+ * A character range `[start, end)` of a label that overrides the whole-label
+ * style. Offsets are UTF-16 indices into `element.text`; an omitted attribute
+ * inherits the label's value.
+ */
+export interface CanvasTextRun {
+  start: number
+  end: number
+  fontWeight?: CanvasFontWeight
+  fontStyle?: CanvasFontStyle
+  underline?: boolean
+  strikethrough?: boolean
+  fontSize?: number
+  color?: string
+}
+
+/**
+ * Semantic role a card shows as a chip. `'none'` is an explicit "no chip"
+ * choice; `null` means never set, which lets an ellipse derive `'trigger'`
+ * (see `effectiveRole`).
+ */
+export type CanvasElementRole =
+  'trigger' | 'action' | 'system' | 'data' | 'note' | 'none' | null
+
+/** Card shadow: `auto` follows the role, `on` / `off` force it. */
+export type CanvasCardShadow = 'auto' | 'on' | 'off'
+
+/** Card border: the ramp-coloured line, or the role accent colour. */
+export type CanvasCardBorder = 'subtle' | 'accent'
+
 /** Styling shared by every element kind. */
 export interface CanvasElementStyle {
   fill: string
@@ -251,6 +304,25 @@ export interface CanvasElementStyle {
   textAlign: CanvasTextAlign
   /** Where the text block sits down the element's box. */
   verticalAlign: CanvasVerticalAlign
+  /** Whole-label weight, style and decorations; all off draws plain text. */
+  fontWeight: CanvasFontWeight
+  fontStyle: CanvasFontStyle
+  underline: boolean
+  strikethrough: boolean
+  /**
+   * Per-range overrides of the label style, written together with `text` and
+   * clamped to it at draw time (see `text-runs.ts`).
+   */
+  textRuns: Array<CanvasTextRun>
+  /**
+   * Card-style fields. Stored on every element, drawn only when the board's
+   * diagram style is `card`; `classic` ignores all four.
+   */
+  role: CanvasElementRole
+  /** Short manual step label shown on the card's top row; empty hides it. */
+  step: string
+  cardShadow: CanvasCardShadow
+  cardBorder: CanvasCardBorder
 }
 
 export const DEFAULT_ELEMENT_STYLE: CanvasElementStyle = {
@@ -296,6 +368,35 @@ export const DEFAULT_ELEMENT_STYLE: CanvasElementStyle = {
   // kind the first time it was opened.
   textAlign: 'left',
   verticalAlign: 'top',
+  // All off: plain text, which is what every label drew before these keys
+  // existed. They are also the schema defaults, so old rows parse unchanged.
+  fontWeight: 'normal',
+  fontStyle: 'normal',
+  underline: false,
+  strikethrough: false,
+  textRuns: [],
+  // Never set: an ellipse derives its role, every other kind shows no chip.
+  role: null,
+  step: '',
+  cardShadow: 'auto',
+  cardBorder: 'subtle',
+}
+
+/** Longest step label the card's top row has room for. */
+export const CANVAS_STEP_MAX_LENGTH = 4
+
+/**
+ * The role a card shows: the stored role, or `'trigger'` for an ellipse whose
+ * role was never set, or none. A stored `'none'` always means no chip, even on
+ * an ellipse.
+ */
+export function effectiveRole(
+  element: Pick<CanvasElement, 'kind' | 'style'>,
+): Exclude<CanvasElementRole, 'none' | null> | null {
+  const role = element.style.role
+  if (role === 'none') return null
+  if (role) return role
+  return element.kind === 'ellipse' ? 'trigger' : null
 }
 
 /**
@@ -387,10 +488,33 @@ export interface CanvasElement {
    * `connector` above for the same reason: uniform element handling
    * everywhere except the one branch that needs the kind-specific field.
    *
-   * The group's OWN `x`/`y`/`width`/`height` above are its frame — explicit,
-   * stored, and never derived from `childIds` after creation (PRD FR-003).
+   * The group's OWN `x`/`y`/`width`/`height` above are its frame. It is
+   * stored, and it always contains the union of its members' bounds plus
+   * padding (`group-fit.ts`): it grows when a member moves, resizes or
+   * re-routes past it, and never shrinks on its own. A larger frame the
+   * user sized stays as sized.
    */
   group?: CanvasGroup
+  /**
+   * Present exactly when `kind === 'table'`, absent otherwise. Mirrors
+   * `connector` and `group` above. Only the server's table-op handler changes
+   * the stored table after create (`element:table-op`); the element's
+   * `width`/`height` are derived from the rows and columns on every op.
+   */
+  table?: CanvasTable
+  /**
+   * Present exactly when `kind === 'image'`, absent otherwise. The picture's
+   * bytes are not in the scene: `assetId` names a stored upload, and the
+   * natural size is the aspect ratio a resize keeps.
+   */
+  image?: CanvasImage
+}
+
+/** What an image element knows about its picture. */
+export interface CanvasImage {
+  assetId: string
+  naturalWidth: number
+  naturalHeight: number
 }
 
 /**
@@ -628,10 +752,7 @@ export function outermostGroup(
  * Cycle-safe: a visited-set guard means a `childIds` loop stops instead of
  * hanging the tab, and an id already seen is simply not re-descended into.
  */
-export function groupDescendants(
-  scene: Scene,
-  groupId: string,
-): Array<string> {
+export function groupDescendants(scene: Scene, groupId: string): Array<string> {
   const descendants: Array<string> = []
   const visited = new Set<string>([groupId])
   const queue: Array<string> = [groupId]

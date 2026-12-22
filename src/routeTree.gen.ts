@@ -9,62 +9,46 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
-import { Route as TokenRouteImport } from './routes/token'
-import { Route as RevokeRouteImport } from './routes/revoke'
-import { Route as RegisterRouteImport } from './routes/register'
-import { Route as LoginRouteImport } from './routes/login'
-import { Route as AuthorizeRouteImport } from './routes/authorize'
 import { Route as IndexRouteImport } from './routes/index'
-import { Route as WhiteboardWhiteboardIdRouteImport } from './routes/whiteboard/$whiteboardId'
-import { Route as ShareTokenRouteImport } from './routes/share.$token'
-import { Route as SettingsConnectionsRouteImport } from './routes/settings/connections'
-import { Route as ProjectProjectIdRouteImport } from './routes/project.$projectId'
-import { Route as OauthRegisterRouteImport } from './routes/oauth/register'
-import { Route as OauthConsentRouteImport } from './routes/oauth/consent'
-import { Route as IssuesBoardIdRouteImport } from './routes/issues/$boardId'
-import { Route as InviteTokenRouteImport } from './routes/invite.$token'
-import { Route as DemoTanstackQueryRouteImport } from './routes/demo/tanstack-query'
-import { Route as CanvasBoardIdRouteImport } from './routes/canvas/$boardId'
-import { Route as CanvasShareTokenRouteImport } from './routes/canvas-share.$token'
-import { Route as ApiTableReferencesRouteImport } from './routes/api/table-references'
-import { Route as ApiMcpLifecycleRouteImport } from './routes/api/mcp-lifecycle'
-import { Route as ApiIssueBoardsRouteImport } from './routes/api/issue-boards'
-import { Route as ApiCollabTokenRouteImport } from './routes/api/collab-token'
+import { Route as AuthorizeRouteImport } from './routes/authorize'
+import { Route as ForgotPasswordRouteImport } from './routes/forgot-password'
+import { Route as LoginRouteImport } from './routes/login'
+import { Route as RegisterRouteImport } from './routes/register'
+import { Route as ResetPasswordRouteImport } from './routes/reset-password'
+import { Route as RevokeRouteImport } from './routes/revoke'
+import { Route as TokenRouteImport } from './routes/token'
+import { Route as ApiCanvasAssetsRouteImport } from './routes/api/canvas-assets'
 import { Route as ApiCanvasBoardsRouteImport } from './routes/api/canvas-boards'
-import { Route as ProjectProjectIdIndexRouteImport } from './routes/project.$projectId.index'
+import { Route as ApiCollabTokenRouteImport } from './routes/api/collab-token'
+import { Route as ApiIssueBoardsRouteImport } from './routes/api/issue-boards'
+import { Route as ApiMcpLifecycleRouteImport } from './routes/api/mcp-lifecycle'
+import { Route as ApiRenderTokenRouteImport } from './routes/api/render-token'
+import { Route as ApiTableReferencesRouteImport } from './routes/api/table-references'
+import { Route as CanvasShareTokenRouteImport } from './routes/canvas-share.$token'
+import { Route as CanvasBoardIdRouteImport } from './routes/canvas/$boardId'
+import { Route as InviteTokenRouteImport } from './routes/invite.$token'
+import { Route as IssuesBoardIdRouteImport } from './routes/issues/$boardId'
+import { Route as OauthConsentRouteImport } from './routes/oauth/consent'
+import { Route as OauthRegisterRouteImport } from './routes/oauth/register'
+import { Route as ProjectProjectIdRouteImport } from './routes/project.$projectId'
+import { Route as RegisterCheckEmailRouteImport } from './routes/register_.check-email'
+import { Route as SettingsConnectionsRouteImport } from './routes/settings/connections'
+import { Route as ShareTokenRouteImport } from './routes/share.$token'
+import { Route as SignupTokenRouteImport } from './routes/signup.$token'
+import { Route as WhiteboardWhiteboardIdRouteImport } from './routes/whiteboard/$whiteboardId'
+import { Route as ApiCanvasAssetsAssetIdRouteImport } from './routes/api/canvas-assets.$assetId'
 import { Route as ApiIssueAttachmentsIndexRouteImport } from './routes/api/issue-attachments/index'
-import { Route as IssuesBoardIdIssueIdRouteImport } from './routes/issues/$boardId_.$issueId'
-import { Route as DemoStartServerFuncsRouteImport } from './routes/demo/start.server-funcs'
-import { Route as DemoStartApiRequestRouteImport } from './routes/demo/start.api-request'
-import { Route as DemoFormSimpleRouteImport } from './routes/demo/form.simple'
-import { Route as DemoFormAddressRouteImport } from './routes/demo/form.address'
-import { Route as DemoApiTqTodosRouteImport } from './routes/demo/api.tq-todos'
-import { Route as DemoApiNamesRouteImport } from './routes/demo/api.names'
 import { Route as ApiIssueAttachmentsIdRouteImport } from './routes/api/issue-attachments/$id'
-import { Route as DemoStartSsrIndexRouteImport } from './routes/demo/start.ssr.index'
+import { Route as InviteEmailTokenRouteImport } from './routes/invite.email.$token'
+import { Route as IssuesBoardIdIssueIdRouteImport } from './routes/issues/$boardId_.$issueId'
+import { Route as ProjectProjectIdIndexRouteImport } from './routes/project.$projectId.index'
+import { Route as RenderCanvasTokenRouteImport } from './routes/render.canvas.$token'
+import { Route as RenderWhiteboardTokenRouteImport } from './routes/render.whiteboard.$token'
 import { Route as ProjectProjectIdFolderFolderIdRouteImport } from './routes/project.$projectId.folder.$folderId'
-import { Route as DemoStartSsrSpaModeRouteImport } from './routes/demo/start.ssr.spa-mode'
-import { Route as DemoStartSsrFullSsrRouteImport } from './routes/demo/start.ssr.full-ssr'
-import { Route as DemoStartSsrDataOnlyRouteImport } from './routes/demo/start.ssr.data-only'
 
-const TokenRoute = TokenRouteImport.update({
-  id: '/token',
-  path: '/token',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const RevokeRoute = RevokeRouteImport.update({
-  id: '/revoke',
-  path: '/revoke',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const RegisterRoute = RegisterRouteImport.update({
-  id: '/register',
-  path: '/register',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const LoginRoute = LoginRouteImport.update({
-  id: '/login',
-  path: '/login',
+const IndexRoute = IndexRouteImport.update({
+  id: '/',
+  path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AuthorizeRoute = AuthorizeRouteImport.update({
@@ -72,84 +56,39 @@ const AuthorizeRoute = AuthorizeRouteImport.update({
   path: '/authorize',
   getParentRoute: () => rootRouteImport,
 } as any)
-const IndexRoute = IndexRouteImport.update({
-  id: '/',
-  path: '/',
+const ForgotPasswordRoute = ForgotPasswordRouteImport.update({
+  id: '/forgot-password',
+  path: '/forgot-password',
   getParentRoute: () => rootRouteImport,
 } as any)
-const WhiteboardWhiteboardIdRoute = WhiteboardWhiteboardIdRouteImport.update({
-  id: '/whiteboard/$whiteboardId',
-  path: '/whiteboard/$whiteboardId',
+const LoginRoute = LoginRouteImport.update({
+  id: '/login',
+  path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ShareTokenRoute = ShareTokenRouteImport.update({
-  id: '/share/$token',
-  path: '/share/$token',
+const RegisterRoute = RegisterRouteImport.update({
+  id: '/register',
+  path: '/register',
   getParentRoute: () => rootRouteImport,
 } as any)
-const SettingsConnectionsRoute = SettingsConnectionsRouteImport.update({
-  id: '/settings/connections',
-  path: '/settings/connections',
+const ResetPasswordRoute = ResetPasswordRouteImport.update({
+  id: '/reset-password',
+  path: '/reset-password',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ProjectProjectIdRoute = ProjectProjectIdRouteImport.update({
-  id: '/project/$projectId',
-  path: '/project/$projectId',
+const RevokeRoute = RevokeRouteImport.update({
+  id: '/revoke',
+  path: '/revoke',
   getParentRoute: () => rootRouteImport,
 } as any)
-const OauthRegisterRoute = OauthRegisterRouteImport.update({
-  id: '/oauth/register',
-  path: '/oauth/register',
+const TokenRoute = TokenRouteImport.update({
+  id: '/token',
+  path: '/token',
   getParentRoute: () => rootRouteImport,
 } as any)
-const OauthConsentRoute = OauthConsentRouteImport.update({
-  id: '/oauth/consent',
-  path: '/oauth/consent',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const IssuesBoardIdRoute = IssuesBoardIdRouteImport.update({
-  id: '/issues/$boardId',
-  path: '/issues/$boardId',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const InviteTokenRoute = InviteTokenRouteImport.update({
-  id: '/invite/$token',
-  path: '/invite/$token',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const DemoTanstackQueryRoute = DemoTanstackQueryRouteImport.update({
-  id: '/demo/tanstack-query',
-  path: '/demo/tanstack-query',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const CanvasBoardIdRoute = CanvasBoardIdRouteImport.update({
-  id: '/canvas/$boardId',
-  path: '/canvas/$boardId',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const CanvasShareTokenRoute = CanvasShareTokenRouteImport.update({
-  id: '/canvas-share/$token',
-  path: '/canvas-share/$token',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ApiTableReferencesRoute = ApiTableReferencesRouteImport.update({
-  id: '/api/table-references',
-  path: '/api/table-references',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ApiMcpLifecycleRoute = ApiMcpLifecycleRouteImport.update({
-  id: '/api/mcp-lifecycle',
-  path: '/api/mcp-lifecycle',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ApiIssueBoardsRoute = ApiIssueBoardsRouteImport.update({
-  id: '/api/issue-boards',
-  path: '/api/issue-boards',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ApiCollabTokenRoute = ApiCollabTokenRouteImport.update({
-  id: '/api/collab-token',
-  path: '/api/collab-token',
+const ApiCanvasAssetsRoute = ApiCanvasAssetsRouteImport.update({
+  id: '/api/canvas-assets',
+  path: '/api/canvas-assets',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiCanvasBoardsRoute = ApiCanvasBoardsRouteImport.update({
@@ -157,10 +96,95 @@ const ApiCanvasBoardsRoute = ApiCanvasBoardsRouteImport.update({
   path: '/api/canvas-boards',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ProjectProjectIdIndexRoute = ProjectProjectIdIndexRouteImport.update({
-  id: '/',
-  path: '/',
-  getParentRoute: () => ProjectProjectIdRoute,
+const ApiCollabTokenRoute = ApiCollabTokenRouteImport.update({
+  id: '/api/collab-token',
+  path: '/api/collab-token',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiIssueBoardsRoute = ApiIssueBoardsRouteImport.update({
+  id: '/api/issue-boards',
+  path: '/api/issue-boards',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiMcpLifecycleRoute = ApiMcpLifecycleRouteImport.update({
+  id: '/api/mcp-lifecycle',
+  path: '/api/mcp-lifecycle',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiRenderTokenRoute = ApiRenderTokenRouteImport.update({
+  id: '/api/render-token',
+  path: '/api/render-token',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiTableReferencesRoute = ApiTableReferencesRouteImport.update({
+  id: '/api/table-references',
+  path: '/api/table-references',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CanvasShareTokenRoute = CanvasShareTokenRouteImport.update({
+  id: '/canvas-share/$token',
+  path: '/canvas-share/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CanvasBoardIdRoute = CanvasBoardIdRouteImport.update({
+  id: '/canvas/$boardId',
+  path: '/canvas/$boardId',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const InviteTokenRoute = InviteTokenRouteImport.update({
+  id: '/invite/$token',
+  path: '/invite/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const IssuesBoardIdRoute = IssuesBoardIdRouteImport.update({
+  id: '/issues/$boardId',
+  path: '/issues/$boardId',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const OauthConsentRoute = OauthConsentRouteImport.update({
+  id: '/oauth/consent',
+  path: '/oauth/consent',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const OauthRegisterRoute = OauthRegisterRouteImport.update({
+  id: '/oauth/register',
+  path: '/oauth/register',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ProjectProjectIdRoute = ProjectProjectIdRouteImport.update({
+  id: '/project/$projectId',
+  path: '/project/$projectId',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const RegisterCheckEmailRoute = RegisterCheckEmailRouteImport.update({
+  id: '/register_/check-email',
+  path: '/register/check-email',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SettingsConnectionsRoute = SettingsConnectionsRouteImport.update({
+  id: '/settings/connections',
+  path: '/settings/connections',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ShareTokenRoute = ShareTokenRouteImport.update({
+  id: '/share/$token',
+  path: '/share/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SignupTokenRoute = SignupTokenRouteImport.update({
+  id: '/signup/$token',
+  path: '/signup/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const WhiteboardWhiteboardIdRoute = WhiteboardWhiteboardIdRouteImport.update({
+  id: '/whiteboard/$whiteboardId',
+  path: '/whiteboard/$whiteboardId',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiCanvasAssetsAssetIdRoute = ApiCanvasAssetsAssetIdRouteImport.update({
+  id: '/$assetId',
+  path: '/$assetId',
+  getParentRoute: () => ApiCanvasAssetsRoute,
 } as any)
 const ApiIssueAttachmentsIndexRoute =
   ApiIssueAttachmentsIndexRouteImport.update({
@@ -168,49 +192,34 @@ const ApiIssueAttachmentsIndexRoute =
     path: '/api/issue-attachments/',
     getParentRoute: () => rootRouteImport,
   } as any)
-const IssuesBoardIdIssueIdRoute = IssuesBoardIdIssueIdRouteImport.update({
-  id: '/issues/$boardId_/$issueId',
-  path: '/issues/$boardId/$issueId',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const DemoStartServerFuncsRoute = DemoStartServerFuncsRouteImport.update({
-  id: '/demo/start/server-funcs',
-  path: '/demo/start/server-funcs',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const DemoStartApiRequestRoute = DemoStartApiRequestRouteImport.update({
-  id: '/demo/start/api-request',
-  path: '/demo/start/api-request',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const DemoFormSimpleRoute = DemoFormSimpleRouteImport.update({
-  id: '/demo/form/simple',
-  path: '/demo/form/simple',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const DemoFormAddressRoute = DemoFormAddressRouteImport.update({
-  id: '/demo/form/address',
-  path: '/demo/form/address',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const DemoApiTqTodosRoute = DemoApiTqTodosRouteImport.update({
-  id: '/demo/api/tq-todos',
-  path: '/demo/api/tq-todos',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const DemoApiNamesRoute = DemoApiNamesRouteImport.update({
-  id: '/demo/api/names',
-  path: '/demo/api/names',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const ApiIssueAttachmentsIdRoute = ApiIssueAttachmentsIdRouteImport.update({
   id: '/api/issue-attachments/$id',
   path: '/api/issue-attachments/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
-const DemoStartSsrIndexRoute = DemoStartSsrIndexRouteImport.update({
-  id: '/demo/start/ssr/',
-  path: '/demo/start/ssr/',
+const InviteEmailTokenRoute = InviteEmailTokenRouteImport.update({
+  id: '/invite/email/$token',
+  path: '/invite/email/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const IssuesBoardIdIssueIdRoute = IssuesBoardIdIssueIdRouteImport.update({
+  id: '/issues/$boardId_/$issueId',
+  path: '/issues/$boardId/$issueId',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ProjectProjectIdIndexRoute = ProjectProjectIdIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => ProjectProjectIdRoute,
+} as any)
+const RenderCanvasTokenRoute = RenderCanvasTokenRouteImport.update({
+  id: '/render/canvas/$token',
+  path: '/render/canvas/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const RenderWhiteboardTokenRoute = RenderWhiteboardTokenRouteImport.update({
+  id: '/render/whiteboard/$token',
+  path: '/render/whiteboard/$token',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ProjectProjectIdFolderFolderIdRoute =
@@ -219,324 +228,280 @@ const ProjectProjectIdFolderFolderIdRoute =
     path: '/folder/$folderId',
     getParentRoute: () => ProjectProjectIdRoute,
   } as any)
-const DemoStartSsrSpaModeRoute = DemoStartSsrSpaModeRouteImport.update({
-  id: '/demo/start/ssr/spa-mode',
-  path: '/demo/start/ssr/spa-mode',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const DemoStartSsrFullSsrRoute = DemoStartSsrFullSsrRouteImport.update({
-  id: '/demo/start/ssr/full-ssr',
-  path: '/demo/start/ssr/full-ssr',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const DemoStartSsrDataOnlyRoute = DemoStartSsrDataOnlyRouteImport.update({
-  id: '/demo/start/ssr/data-only',
-  path: '/demo/start/ssr/data-only',
-  getParentRoute: () => rootRouteImport,
-} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/authorize': typeof AuthorizeRoute
+  '/forgot-password': typeof ForgotPasswordRoute
   '/login': typeof LoginRoute
   '/register': typeof RegisterRoute
+  '/reset-password': typeof ResetPasswordRoute
   '/revoke': typeof RevokeRoute
   '/token': typeof TokenRoute
+  '/api/canvas-assets': typeof ApiCanvasAssetsRouteWithChildren
   '/api/canvas-boards': typeof ApiCanvasBoardsRoute
   '/api/collab-token': typeof ApiCollabTokenRoute
   '/api/issue-boards': typeof ApiIssueBoardsRoute
   '/api/mcp-lifecycle': typeof ApiMcpLifecycleRoute
+  '/api/render-token': typeof ApiRenderTokenRoute
   '/api/table-references': typeof ApiTableReferencesRoute
   '/canvas-share/$token': typeof CanvasShareTokenRoute
   '/canvas/$boardId': typeof CanvasBoardIdRoute
-  '/demo/tanstack-query': typeof DemoTanstackQueryRoute
   '/invite/$token': typeof InviteTokenRoute
   '/issues/$boardId': typeof IssuesBoardIdRoute
   '/oauth/consent': typeof OauthConsentRoute
   '/oauth/register': typeof OauthRegisterRoute
   '/project/$projectId': typeof ProjectProjectIdRouteWithChildren
+  '/register/check-email': typeof RegisterCheckEmailRoute
   '/settings/connections': typeof SettingsConnectionsRoute
   '/share/$token': typeof ShareTokenRoute
+  '/signup/$token': typeof SignupTokenRoute
   '/whiteboard/$whiteboardId': typeof WhiteboardWhiteboardIdRoute
+  '/api/canvas-assets/$assetId': typeof ApiCanvasAssetsAssetIdRoute
   '/api/issue-attachments/$id': typeof ApiIssueAttachmentsIdRoute
-  '/demo/api/names': typeof DemoApiNamesRoute
-  '/demo/api/tq-todos': typeof DemoApiTqTodosRoute
-  '/demo/form/address': typeof DemoFormAddressRoute
-  '/demo/form/simple': typeof DemoFormSimpleRoute
-  '/demo/start/api-request': typeof DemoStartApiRequestRoute
-  '/demo/start/server-funcs': typeof DemoStartServerFuncsRoute
+  '/invite/email/$token': typeof InviteEmailTokenRoute
   '/issues/$boardId/$issueId': typeof IssuesBoardIdIssueIdRoute
+  '/render/canvas/$token': typeof RenderCanvasTokenRoute
+  '/render/whiteboard/$token': typeof RenderWhiteboardTokenRoute
   '/api/issue-attachments/': typeof ApiIssueAttachmentsIndexRoute
   '/project/$projectId/': typeof ProjectProjectIdIndexRoute
-  '/demo/start/ssr/data-only': typeof DemoStartSsrDataOnlyRoute
-  '/demo/start/ssr/full-ssr': typeof DemoStartSsrFullSsrRoute
-  '/demo/start/ssr/spa-mode': typeof DemoStartSsrSpaModeRoute
   '/project/$projectId/folder/$folderId': typeof ProjectProjectIdFolderFolderIdRoute
-  '/demo/start/ssr/': typeof DemoStartSsrIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/authorize': typeof AuthorizeRoute
+  '/forgot-password': typeof ForgotPasswordRoute
   '/login': typeof LoginRoute
   '/register': typeof RegisterRoute
+  '/reset-password': typeof ResetPasswordRoute
   '/revoke': typeof RevokeRoute
   '/token': typeof TokenRoute
+  '/api/canvas-assets': typeof ApiCanvasAssetsRouteWithChildren
   '/api/canvas-boards': typeof ApiCanvasBoardsRoute
   '/api/collab-token': typeof ApiCollabTokenRoute
   '/api/issue-boards': typeof ApiIssueBoardsRoute
   '/api/mcp-lifecycle': typeof ApiMcpLifecycleRoute
+  '/api/render-token': typeof ApiRenderTokenRoute
   '/api/table-references': typeof ApiTableReferencesRoute
   '/canvas-share/$token': typeof CanvasShareTokenRoute
   '/canvas/$boardId': typeof CanvasBoardIdRoute
-  '/demo/tanstack-query': typeof DemoTanstackQueryRoute
   '/invite/$token': typeof InviteTokenRoute
   '/issues/$boardId': typeof IssuesBoardIdRoute
   '/oauth/consent': typeof OauthConsentRoute
   '/oauth/register': typeof OauthRegisterRoute
+  '/register/check-email': typeof RegisterCheckEmailRoute
   '/settings/connections': typeof SettingsConnectionsRoute
   '/share/$token': typeof ShareTokenRoute
+  '/signup/$token': typeof SignupTokenRoute
   '/whiteboard/$whiteboardId': typeof WhiteboardWhiteboardIdRoute
+  '/api/canvas-assets/$assetId': typeof ApiCanvasAssetsAssetIdRoute
   '/api/issue-attachments/$id': typeof ApiIssueAttachmentsIdRoute
-  '/demo/api/names': typeof DemoApiNamesRoute
-  '/demo/api/tq-todos': typeof DemoApiTqTodosRoute
-  '/demo/form/address': typeof DemoFormAddressRoute
-  '/demo/form/simple': typeof DemoFormSimpleRoute
-  '/demo/start/api-request': typeof DemoStartApiRequestRoute
-  '/demo/start/server-funcs': typeof DemoStartServerFuncsRoute
+  '/invite/email/$token': typeof InviteEmailTokenRoute
   '/issues/$boardId/$issueId': typeof IssuesBoardIdIssueIdRoute
+  '/render/canvas/$token': typeof RenderCanvasTokenRoute
+  '/render/whiteboard/$token': typeof RenderWhiteboardTokenRoute
   '/api/issue-attachments': typeof ApiIssueAttachmentsIndexRoute
   '/project/$projectId': typeof ProjectProjectIdIndexRoute
-  '/demo/start/ssr/data-only': typeof DemoStartSsrDataOnlyRoute
-  '/demo/start/ssr/full-ssr': typeof DemoStartSsrFullSsrRoute
-  '/demo/start/ssr/spa-mode': typeof DemoStartSsrSpaModeRoute
   '/project/$projectId/folder/$folderId': typeof ProjectProjectIdFolderFolderIdRoute
-  '/demo/start/ssr': typeof DemoStartSsrIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/authorize': typeof AuthorizeRoute
+  '/forgot-password': typeof ForgotPasswordRoute
   '/login': typeof LoginRoute
   '/register': typeof RegisterRoute
+  '/reset-password': typeof ResetPasswordRoute
   '/revoke': typeof RevokeRoute
   '/token': typeof TokenRoute
+  '/api/canvas-assets': typeof ApiCanvasAssetsRouteWithChildren
   '/api/canvas-boards': typeof ApiCanvasBoardsRoute
   '/api/collab-token': typeof ApiCollabTokenRoute
   '/api/issue-boards': typeof ApiIssueBoardsRoute
   '/api/mcp-lifecycle': typeof ApiMcpLifecycleRoute
+  '/api/render-token': typeof ApiRenderTokenRoute
   '/api/table-references': typeof ApiTableReferencesRoute
   '/canvas-share/$token': typeof CanvasShareTokenRoute
   '/canvas/$boardId': typeof CanvasBoardIdRoute
-  '/demo/tanstack-query': typeof DemoTanstackQueryRoute
   '/invite/$token': typeof InviteTokenRoute
   '/issues/$boardId': typeof IssuesBoardIdRoute
   '/oauth/consent': typeof OauthConsentRoute
   '/oauth/register': typeof OauthRegisterRoute
   '/project/$projectId': typeof ProjectProjectIdRouteWithChildren
+  '/register_/check-email': typeof RegisterCheckEmailRoute
   '/settings/connections': typeof SettingsConnectionsRoute
   '/share/$token': typeof ShareTokenRoute
+  '/signup/$token': typeof SignupTokenRoute
   '/whiteboard/$whiteboardId': typeof WhiteboardWhiteboardIdRoute
+  '/api/canvas-assets/$assetId': typeof ApiCanvasAssetsAssetIdRoute
   '/api/issue-attachments/$id': typeof ApiIssueAttachmentsIdRoute
-  '/demo/api/names': typeof DemoApiNamesRoute
-  '/demo/api/tq-todos': typeof DemoApiTqTodosRoute
-  '/demo/form/address': typeof DemoFormAddressRoute
-  '/demo/form/simple': typeof DemoFormSimpleRoute
-  '/demo/start/api-request': typeof DemoStartApiRequestRoute
-  '/demo/start/server-funcs': typeof DemoStartServerFuncsRoute
+  '/invite/email/$token': typeof InviteEmailTokenRoute
   '/issues/$boardId_/$issueId': typeof IssuesBoardIdIssueIdRoute
+  '/render/canvas/$token': typeof RenderCanvasTokenRoute
+  '/render/whiteboard/$token': typeof RenderWhiteboardTokenRoute
   '/api/issue-attachments/': typeof ApiIssueAttachmentsIndexRoute
   '/project/$projectId/': typeof ProjectProjectIdIndexRoute
-  '/demo/start/ssr/data-only': typeof DemoStartSsrDataOnlyRoute
-  '/demo/start/ssr/full-ssr': typeof DemoStartSsrFullSsrRoute
-  '/demo/start/ssr/spa-mode': typeof DemoStartSsrSpaModeRoute
   '/project/$projectId/folder/$folderId': typeof ProjectProjectIdFolderFolderIdRoute
-  '/demo/start/ssr/': typeof DemoStartSsrIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
     | '/authorize'
+    | '/forgot-password'
     | '/login'
     | '/register'
+    | '/reset-password'
     | '/revoke'
     | '/token'
+    | '/api/canvas-assets'
     | '/api/canvas-boards'
     | '/api/collab-token'
     | '/api/issue-boards'
     | '/api/mcp-lifecycle'
+    | '/api/render-token'
     | '/api/table-references'
     | '/canvas-share/$token'
     | '/canvas/$boardId'
-    | '/demo/tanstack-query'
     | '/invite/$token'
     | '/issues/$boardId'
     | '/oauth/consent'
     | '/oauth/register'
     | '/project/$projectId'
+    | '/register/check-email'
     | '/settings/connections'
     | '/share/$token'
+    | '/signup/$token'
     | '/whiteboard/$whiteboardId'
+    | '/api/canvas-assets/$assetId'
     | '/api/issue-attachments/$id'
-    | '/demo/api/names'
-    | '/demo/api/tq-todos'
-    | '/demo/form/address'
-    | '/demo/form/simple'
-    | '/demo/start/api-request'
-    | '/demo/start/server-funcs'
+    | '/invite/email/$token'
     | '/issues/$boardId/$issueId'
+    | '/render/canvas/$token'
+    | '/render/whiteboard/$token'
     | '/api/issue-attachments/'
     | '/project/$projectId/'
-    | '/demo/start/ssr/data-only'
-    | '/demo/start/ssr/full-ssr'
-    | '/demo/start/ssr/spa-mode'
     | '/project/$projectId/folder/$folderId'
-    | '/demo/start/ssr/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/authorize'
+    | '/forgot-password'
     | '/login'
     | '/register'
+    | '/reset-password'
     | '/revoke'
     | '/token'
+    | '/api/canvas-assets'
     | '/api/canvas-boards'
     | '/api/collab-token'
     | '/api/issue-boards'
     | '/api/mcp-lifecycle'
+    | '/api/render-token'
     | '/api/table-references'
     | '/canvas-share/$token'
     | '/canvas/$boardId'
-    | '/demo/tanstack-query'
     | '/invite/$token'
     | '/issues/$boardId'
     | '/oauth/consent'
     | '/oauth/register'
+    | '/register/check-email'
     | '/settings/connections'
     | '/share/$token'
+    | '/signup/$token'
     | '/whiteboard/$whiteboardId'
+    | '/api/canvas-assets/$assetId'
     | '/api/issue-attachments/$id'
-    | '/demo/api/names'
-    | '/demo/api/tq-todos'
-    | '/demo/form/address'
-    | '/demo/form/simple'
-    | '/demo/start/api-request'
-    | '/demo/start/server-funcs'
+    | '/invite/email/$token'
     | '/issues/$boardId/$issueId'
+    | '/render/canvas/$token'
+    | '/render/whiteboard/$token'
     | '/api/issue-attachments'
     | '/project/$projectId'
-    | '/demo/start/ssr/data-only'
-    | '/demo/start/ssr/full-ssr'
-    | '/demo/start/ssr/spa-mode'
     | '/project/$projectId/folder/$folderId'
-    | '/demo/start/ssr'
   id:
     | '__root__'
     | '/'
     | '/authorize'
+    | '/forgot-password'
     | '/login'
     | '/register'
+    | '/reset-password'
     | '/revoke'
     | '/token'
+    | '/api/canvas-assets'
     | '/api/canvas-boards'
     | '/api/collab-token'
     | '/api/issue-boards'
     | '/api/mcp-lifecycle'
+    | '/api/render-token'
     | '/api/table-references'
     | '/canvas-share/$token'
     | '/canvas/$boardId'
-    | '/demo/tanstack-query'
     | '/invite/$token'
     | '/issues/$boardId'
     | '/oauth/consent'
     | '/oauth/register'
     | '/project/$projectId'
+    | '/register_/check-email'
     | '/settings/connections'
     | '/share/$token'
+    | '/signup/$token'
     | '/whiteboard/$whiteboardId'
+    | '/api/canvas-assets/$assetId'
     | '/api/issue-attachments/$id'
-    | '/demo/api/names'
-    | '/demo/api/tq-todos'
-    | '/demo/form/address'
-    | '/demo/form/simple'
-    | '/demo/start/api-request'
-    | '/demo/start/server-funcs'
+    | '/invite/email/$token'
     | '/issues/$boardId_/$issueId'
+    | '/render/canvas/$token'
+    | '/render/whiteboard/$token'
     | '/api/issue-attachments/'
     | '/project/$projectId/'
-    | '/demo/start/ssr/data-only'
-    | '/demo/start/ssr/full-ssr'
-    | '/demo/start/ssr/spa-mode'
     | '/project/$projectId/folder/$folderId'
-    | '/demo/start/ssr/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AuthorizeRoute: typeof AuthorizeRoute
+  ForgotPasswordRoute: typeof ForgotPasswordRoute
   LoginRoute: typeof LoginRoute
   RegisterRoute: typeof RegisterRoute
+  ResetPasswordRoute: typeof ResetPasswordRoute
   RevokeRoute: typeof RevokeRoute
   TokenRoute: typeof TokenRoute
+  ApiCanvasAssetsRoute: typeof ApiCanvasAssetsRouteWithChildren
   ApiCanvasBoardsRoute: typeof ApiCanvasBoardsRoute
   ApiCollabTokenRoute: typeof ApiCollabTokenRoute
   ApiIssueBoardsRoute: typeof ApiIssueBoardsRoute
   ApiMcpLifecycleRoute: typeof ApiMcpLifecycleRoute
+  ApiRenderTokenRoute: typeof ApiRenderTokenRoute
   ApiTableReferencesRoute: typeof ApiTableReferencesRoute
   CanvasShareTokenRoute: typeof CanvasShareTokenRoute
   CanvasBoardIdRoute: typeof CanvasBoardIdRoute
-  DemoTanstackQueryRoute: typeof DemoTanstackQueryRoute
   InviteTokenRoute: typeof InviteTokenRoute
   IssuesBoardIdRoute: typeof IssuesBoardIdRoute
   OauthConsentRoute: typeof OauthConsentRoute
   OauthRegisterRoute: typeof OauthRegisterRoute
   ProjectProjectIdRoute: typeof ProjectProjectIdRouteWithChildren
+  RegisterCheckEmailRoute: typeof RegisterCheckEmailRoute
   SettingsConnectionsRoute: typeof SettingsConnectionsRoute
   ShareTokenRoute: typeof ShareTokenRoute
+  SignupTokenRoute: typeof SignupTokenRoute
   WhiteboardWhiteboardIdRoute: typeof WhiteboardWhiteboardIdRoute
   ApiIssueAttachmentsIdRoute: typeof ApiIssueAttachmentsIdRoute
-  DemoApiNamesRoute: typeof DemoApiNamesRoute
-  DemoApiTqTodosRoute: typeof DemoApiTqTodosRoute
-  DemoFormAddressRoute: typeof DemoFormAddressRoute
-  DemoFormSimpleRoute: typeof DemoFormSimpleRoute
-  DemoStartApiRequestRoute: typeof DemoStartApiRequestRoute
-  DemoStartServerFuncsRoute: typeof DemoStartServerFuncsRoute
+  InviteEmailTokenRoute: typeof InviteEmailTokenRoute
   IssuesBoardIdIssueIdRoute: typeof IssuesBoardIdIssueIdRoute
+  RenderCanvasTokenRoute: typeof RenderCanvasTokenRoute
+  RenderWhiteboardTokenRoute: typeof RenderWhiteboardTokenRoute
   ApiIssueAttachmentsIndexRoute: typeof ApiIssueAttachmentsIndexRoute
-  DemoStartSsrDataOnlyRoute: typeof DemoStartSsrDataOnlyRoute
-  DemoStartSsrFullSsrRoute: typeof DemoStartSsrFullSsrRoute
-  DemoStartSsrSpaModeRoute: typeof DemoStartSsrSpaModeRoute
-  DemoStartSsrIndexRoute: typeof DemoStartSsrIndexRoute
 }
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
-    '/token': {
-      id: '/token'
-      path: '/token'
-      fullPath: '/token'
-      preLoaderRoute: typeof TokenRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/revoke': {
-      id: '/revoke'
-      path: '/revoke'
-      fullPath: '/revoke'
-      preLoaderRoute: typeof RevokeRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/register': {
-      id: '/register'
-      path: '/register'
-      fullPath: '/register'
-      preLoaderRoute: typeof RegisterRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/login': {
-      id: '/login'
-      path: '/login'
-      fullPath: '/login'
-      preLoaderRoute: typeof LoginRouteImport
+    '/': {
+      id: '/'
+      path: '/'
+      fullPath: '/'
+      preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/authorize': {
@@ -546,116 +511,53 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthorizeRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/': {
-      id: '/'
-      path: '/'
-      fullPath: '/'
-      preLoaderRoute: typeof IndexRouteImport
+    '/forgot-password': {
+      id: '/forgot-password'
+      path: '/forgot-password'
+      fullPath: '/forgot-password'
+      preLoaderRoute: typeof ForgotPasswordRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/whiteboard/$whiteboardId': {
-      id: '/whiteboard/$whiteboardId'
-      path: '/whiteboard/$whiteboardId'
-      fullPath: '/whiteboard/$whiteboardId'
-      preLoaderRoute: typeof WhiteboardWhiteboardIdRouteImport
+    '/login': {
+      id: '/login'
+      path: '/login'
+      fullPath: '/login'
+      preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/share/$token': {
-      id: '/share/$token'
-      path: '/share/$token'
-      fullPath: '/share/$token'
-      preLoaderRoute: typeof ShareTokenRouteImport
+    '/register': {
+      id: '/register'
+      path: '/register'
+      fullPath: '/register'
+      preLoaderRoute: typeof RegisterRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/settings/connections': {
-      id: '/settings/connections'
-      path: '/settings/connections'
-      fullPath: '/settings/connections'
-      preLoaderRoute: typeof SettingsConnectionsRouteImport
+    '/reset-password': {
+      id: '/reset-password'
+      path: '/reset-password'
+      fullPath: '/reset-password'
+      preLoaderRoute: typeof ResetPasswordRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/project/$projectId': {
-      id: '/project/$projectId'
-      path: '/project/$projectId'
-      fullPath: '/project/$projectId'
-      preLoaderRoute: typeof ProjectProjectIdRouteImport
+    '/revoke': {
+      id: '/revoke'
+      path: '/revoke'
+      fullPath: '/revoke'
+      preLoaderRoute: typeof RevokeRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/oauth/register': {
-      id: '/oauth/register'
-      path: '/oauth/register'
-      fullPath: '/oauth/register'
-      preLoaderRoute: typeof OauthRegisterRouteImport
+    '/token': {
+      id: '/token'
+      path: '/token'
+      fullPath: '/token'
+      preLoaderRoute: typeof TokenRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/oauth/consent': {
-      id: '/oauth/consent'
-      path: '/oauth/consent'
-      fullPath: '/oauth/consent'
-      preLoaderRoute: typeof OauthConsentRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/issues/$boardId': {
-      id: '/issues/$boardId'
-      path: '/issues/$boardId'
-      fullPath: '/issues/$boardId'
-      preLoaderRoute: typeof IssuesBoardIdRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/invite/$token': {
-      id: '/invite/$token'
-      path: '/invite/$token'
-      fullPath: '/invite/$token'
-      preLoaderRoute: typeof InviteTokenRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/demo/tanstack-query': {
-      id: '/demo/tanstack-query'
-      path: '/demo/tanstack-query'
-      fullPath: '/demo/tanstack-query'
-      preLoaderRoute: typeof DemoTanstackQueryRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/canvas/$boardId': {
-      id: '/canvas/$boardId'
-      path: '/canvas/$boardId'
-      fullPath: '/canvas/$boardId'
-      preLoaderRoute: typeof CanvasBoardIdRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/canvas-share/$token': {
-      id: '/canvas-share/$token'
-      path: '/canvas-share/$token'
-      fullPath: '/canvas-share/$token'
-      preLoaderRoute: typeof CanvasShareTokenRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/api/table-references': {
-      id: '/api/table-references'
-      path: '/api/table-references'
-      fullPath: '/api/table-references'
-      preLoaderRoute: typeof ApiTableReferencesRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/api/mcp-lifecycle': {
-      id: '/api/mcp-lifecycle'
-      path: '/api/mcp-lifecycle'
-      fullPath: '/api/mcp-lifecycle'
-      preLoaderRoute: typeof ApiMcpLifecycleRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/api/issue-boards': {
-      id: '/api/issue-boards'
-      path: '/api/issue-boards'
-      fullPath: '/api/issue-boards'
-      preLoaderRoute: typeof ApiIssueBoardsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/api/collab-token': {
-      id: '/api/collab-token'
-      path: '/api/collab-token'
-      fullPath: '/api/collab-token'
-      preLoaderRoute: typeof ApiCollabTokenRouteImport
+    '/api/canvas-assets': {
+      id: '/api/canvas-assets'
+      path: '/api/canvas-assets'
+      fullPath: '/api/canvas-assets'
+      preLoaderRoute: typeof ApiCanvasAssetsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/canvas-boards': {
@@ -665,67 +567,137 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiCanvasBoardsRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/project/$projectId/': {
-      id: '/project/$projectId/'
-      path: '/'
-      fullPath: '/project/$projectId/'
-      preLoaderRoute: typeof ProjectProjectIdIndexRouteImport
-      parentRoute: typeof ProjectProjectIdRoute
+    '/api/collab-token': {
+      id: '/api/collab-token'
+      path: '/api/collab-token'
+      fullPath: '/api/collab-token'
+      preLoaderRoute: typeof ApiCollabTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/issue-boards': {
+      id: '/api/issue-boards'
+      path: '/api/issue-boards'
+      fullPath: '/api/issue-boards'
+      preLoaderRoute: typeof ApiIssueBoardsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/mcp-lifecycle': {
+      id: '/api/mcp-lifecycle'
+      path: '/api/mcp-lifecycle'
+      fullPath: '/api/mcp-lifecycle'
+      preLoaderRoute: typeof ApiMcpLifecycleRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/render-token': {
+      id: '/api/render-token'
+      path: '/api/render-token'
+      fullPath: '/api/render-token'
+      preLoaderRoute: typeof ApiRenderTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/table-references': {
+      id: '/api/table-references'
+      path: '/api/table-references'
+      fullPath: '/api/table-references'
+      preLoaderRoute: typeof ApiTableReferencesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/canvas-share/$token': {
+      id: '/canvas-share/$token'
+      path: '/canvas-share/$token'
+      fullPath: '/canvas-share/$token'
+      preLoaderRoute: typeof CanvasShareTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/canvas/$boardId': {
+      id: '/canvas/$boardId'
+      path: '/canvas/$boardId'
+      fullPath: '/canvas/$boardId'
+      preLoaderRoute: typeof CanvasBoardIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/invite/$token': {
+      id: '/invite/$token'
+      path: '/invite/$token'
+      fullPath: '/invite/$token'
+      preLoaderRoute: typeof InviteTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/issues/$boardId': {
+      id: '/issues/$boardId'
+      path: '/issues/$boardId'
+      fullPath: '/issues/$boardId'
+      preLoaderRoute: typeof IssuesBoardIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/oauth/consent': {
+      id: '/oauth/consent'
+      path: '/oauth/consent'
+      fullPath: '/oauth/consent'
+      preLoaderRoute: typeof OauthConsentRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/oauth/register': {
+      id: '/oauth/register'
+      path: '/oauth/register'
+      fullPath: '/oauth/register'
+      preLoaderRoute: typeof OauthRegisterRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/project/$projectId': {
+      id: '/project/$projectId'
+      path: '/project/$projectId'
+      fullPath: '/project/$projectId'
+      preLoaderRoute: typeof ProjectProjectIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/register_/check-email': {
+      id: '/register_/check-email'
+      path: '/register/check-email'
+      fullPath: '/register/check-email'
+      preLoaderRoute: typeof RegisterCheckEmailRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/settings/connections': {
+      id: '/settings/connections'
+      path: '/settings/connections'
+      fullPath: '/settings/connections'
+      preLoaderRoute: typeof SettingsConnectionsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/share/$token': {
+      id: '/share/$token'
+      path: '/share/$token'
+      fullPath: '/share/$token'
+      preLoaderRoute: typeof ShareTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/signup/$token': {
+      id: '/signup/$token'
+      path: '/signup/$token'
+      fullPath: '/signup/$token'
+      preLoaderRoute: typeof SignupTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/whiteboard/$whiteboardId': {
+      id: '/whiteboard/$whiteboardId'
+      path: '/whiteboard/$whiteboardId'
+      fullPath: '/whiteboard/$whiteboardId'
+      preLoaderRoute: typeof WhiteboardWhiteboardIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/canvas-assets/$assetId': {
+      id: '/api/canvas-assets/$assetId'
+      path: '/$assetId'
+      fullPath: '/api/canvas-assets/$assetId'
+      preLoaderRoute: typeof ApiCanvasAssetsAssetIdRouteImport
+      parentRoute: typeof ApiCanvasAssetsRoute
     }
     '/api/issue-attachments/': {
       id: '/api/issue-attachments/'
       path: '/api/issue-attachments'
       fullPath: '/api/issue-attachments/'
       preLoaderRoute: typeof ApiIssueAttachmentsIndexRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/issues/$boardId_/$issueId': {
-      id: '/issues/$boardId_/$issueId'
-      path: '/issues/$boardId/$issueId'
-      fullPath: '/issues/$boardId/$issueId'
-      preLoaderRoute: typeof IssuesBoardIdIssueIdRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/demo/start/server-funcs': {
-      id: '/demo/start/server-funcs'
-      path: '/demo/start/server-funcs'
-      fullPath: '/demo/start/server-funcs'
-      preLoaderRoute: typeof DemoStartServerFuncsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/demo/start/api-request': {
-      id: '/demo/start/api-request'
-      path: '/demo/start/api-request'
-      fullPath: '/demo/start/api-request'
-      preLoaderRoute: typeof DemoStartApiRequestRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/demo/form/simple': {
-      id: '/demo/form/simple'
-      path: '/demo/form/simple'
-      fullPath: '/demo/form/simple'
-      preLoaderRoute: typeof DemoFormSimpleRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/demo/form/address': {
-      id: '/demo/form/address'
-      path: '/demo/form/address'
-      fullPath: '/demo/form/address'
-      preLoaderRoute: typeof DemoFormAddressRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/demo/api/tq-todos': {
-      id: '/demo/api/tq-todos'
-      path: '/demo/api/tq-todos'
-      fullPath: '/demo/api/tq-todos'
-      preLoaderRoute: typeof DemoApiTqTodosRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/demo/api/names': {
-      id: '/demo/api/names'
-      path: '/demo/api/names'
-      fullPath: '/demo/api/names'
-      preLoaderRoute: typeof DemoApiNamesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/issue-attachments/$id': {
@@ -735,11 +707,39 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiIssueAttachmentsIdRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/demo/start/ssr/': {
-      id: '/demo/start/ssr/'
-      path: '/demo/start/ssr'
-      fullPath: '/demo/start/ssr/'
-      preLoaderRoute: typeof DemoStartSsrIndexRouteImport
+    '/invite/email/$token': {
+      id: '/invite/email/$token'
+      path: '/invite/email/$token'
+      fullPath: '/invite/email/$token'
+      preLoaderRoute: typeof InviteEmailTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/issues/$boardId_/$issueId': {
+      id: '/issues/$boardId_/$issueId'
+      path: '/issues/$boardId/$issueId'
+      fullPath: '/issues/$boardId/$issueId'
+      preLoaderRoute: typeof IssuesBoardIdIssueIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/project/$projectId/': {
+      id: '/project/$projectId/'
+      path: '/'
+      fullPath: '/project/$projectId/'
+      preLoaderRoute: typeof ProjectProjectIdIndexRouteImport
+      parentRoute: typeof ProjectProjectIdRoute
+    }
+    '/render/canvas/$token': {
+      id: '/render/canvas/$token'
+      path: '/render/canvas/$token'
+      fullPath: '/render/canvas/$token'
+      preLoaderRoute: typeof RenderCanvasTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/render/whiteboard/$token': {
+      id: '/render/whiteboard/$token'
+      path: '/render/whiteboard/$token'
+      fullPath: '/render/whiteboard/$token'
+      preLoaderRoute: typeof RenderWhiteboardTokenRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/project/$projectId/folder/$folderId': {
@@ -749,29 +749,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ProjectProjectIdFolderFolderIdRouteImport
       parentRoute: typeof ProjectProjectIdRoute
     }
-    '/demo/start/ssr/spa-mode': {
-      id: '/demo/start/ssr/spa-mode'
-      path: '/demo/start/ssr/spa-mode'
-      fullPath: '/demo/start/ssr/spa-mode'
-      preLoaderRoute: typeof DemoStartSsrSpaModeRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/demo/start/ssr/full-ssr': {
-      id: '/demo/start/ssr/full-ssr'
-      path: '/demo/start/ssr/full-ssr'
-      fullPath: '/demo/start/ssr/full-ssr'
-      preLoaderRoute: typeof DemoStartSsrFullSsrRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/demo/start/ssr/data-only': {
-      id: '/demo/start/ssr/data-only'
-      path: '/demo/start/ssr/data-only'
-      fullPath: '/demo/start/ssr/data-only'
-      preLoaderRoute: typeof DemoStartSsrDataOnlyRouteImport
-      parentRoute: typeof rootRouteImport
-    }
   }
 }
+
+interface ApiCanvasAssetsRouteChildren {
+  ApiCanvasAssetsAssetIdRoute: typeof ApiCanvasAssetsAssetIdRoute
+}
+
+const ApiCanvasAssetsRouteChildren: ApiCanvasAssetsRouteChildren = {
+  ApiCanvasAssetsAssetIdRoute: ApiCanvasAssetsAssetIdRoute,
+}
+
+const ApiCanvasAssetsRouteWithChildren = ApiCanvasAssetsRoute._addFileChildren(
+  ApiCanvasAssetsRouteChildren,
+)
 
 interface ProjectProjectIdRouteChildren {
   ProjectProjectIdIndexRoute: typeof ProjectProjectIdIndexRoute
@@ -789,39 +780,37 @@ const ProjectProjectIdRouteWithChildren =
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AuthorizeRoute: AuthorizeRoute,
+  ForgotPasswordRoute: ForgotPasswordRoute,
   LoginRoute: LoginRoute,
   RegisterRoute: RegisterRoute,
+  ResetPasswordRoute: ResetPasswordRoute,
   RevokeRoute: RevokeRoute,
   TokenRoute: TokenRoute,
+  ApiCanvasAssetsRoute: ApiCanvasAssetsRouteWithChildren,
   ApiCanvasBoardsRoute: ApiCanvasBoardsRoute,
   ApiCollabTokenRoute: ApiCollabTokenRoute,
   ApiIssueBoardsRoute: ApiIssueBoardsRoute,
   ApiMcpLifecycleRoute: ApiMcpLifecycleRoute,
+  ApiRenderTokenRoute: ApiRenderTokenRoute,
   ApiTableReferencesRoute: ApiTableReferencesRoute,
   CanvasShareTokenRoute: CanvasShareTokenRoute,
   CanvasBoardIdRoute: CanvasBoardIdRoute,
-  DemoTanstackQueryRoute: DemoTanstackQueryRoute,
   InviteTokenRoute: InviteTokenRoute,
   IssuesBoardIdRoute: IssuesBoardIdRoute,
   OauthConsentRoute: OauthConsentRoute,
   OauthRegisterRoute: OauthRegisterRoute,
   ProjectProjectIdRoute: ProjectProjectIdRouteWithChildren,
+  RegisterCheckEmailRoute: RegisterCheckEmailRoute,
   SettingsConnectionsRoute: SettingsConnectionsRoute,
   ShareTokenRoute: ShareTokenRoute,
+  SignupTokenRoute: SignupTokenRoute,
   WhiteboardWhiteboardIdRoute: WhiteboardWhiteboardIdRoute,
   ApiIssueAttachmentsIdRoute: ApiIssueAttachmentsIdRoute,
-  DemoApiNamesRoute: DemoApiNamesRoute,
-  DemoApiTqTodosRoute: DemoApiTqTodosRoute,
-  DemoFormAddressRoute: DemoFormAddressRoute,
-  DemoFormSimpleRoute: DemoFormSimpleRoute,
-  DemoStartApiRequestRoute: DemoStartApiRequestRoute,
-  DemoStartServerFuncsRoute: DemoStartServerFuncsRoute,
+  InviteEmailTokenRoute: InviteEmailTokenRoute,
   IssuesBoardIdIssueIdRoute: IssuesBoardIdIssueIdRoute,
+  RenderCanvasTokenRoute: RenderCanvasTokenRoute,
+  RenderWhiteboardTokenRoute: RenderWhiteboardTokenRoute,
   ApiIssueAttachmentsIndexRoute: ApiIssueAttachmentsIndexRoute,
-  DemoStartSsrDataOnlyRoute: DemoStartSsrDataOnlyRoute,
-  DemoStartSsrFullSsrRoute: DemoStartSsrFullSsrRoute,
-  DemoStartSsrSpaModeRoute: DemoStartSsrSpaModeRoute,
-  DemoStartSsrIndexRoute: DemoStartSsrIndexRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

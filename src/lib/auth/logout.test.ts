@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createAuthSession, deleteAuthSession } from '@/data/session'
 import { db } from '@/db'
 import { endSessionByToken } from '@/lib/auth/logout'
-import { hashToken, validateSessionToken } from '@/lib/auth/session'
+import { hashOpaqueToken } from '@/lib/auth/opaque-token'
+import { validateSessionToken } from '@/lib/auth/session'
 import { trackSocket } from '@/lib/auth/socket-guard'
 import { makeUser, resetDb } from '@/test/db-helpers'
 
@@ -35,7 +36,7 @@ describe('endSessionByToken', () => {
   it('deletes the session and disconnects its sockets with session_expired', async () => {
     const user = makeUser()
     const session = await createAuthSession({
-      tokenHash: hashToken('tok'),
+      tokenHash: hashOpaqueToken('tok'),
       userId: user.id,
       expiresAt: new Date(Date.now() + 60_000),
     })
@@ -62,7 +63,7 @@ describe('endSessionByToken', () => {
     async function sessionWithBlockedDelete() {
       const user = makeUser()
       const session = await createAuthSession({
-        tokenHash: hashToken('tok'),
+        tokenHash: hashOpaqueToken('tok'),
         userId: user.id,
         expiresAt: new Date(Date.now() + 60_000),
       })
@@ -97,7 +98,7 @@ describe('endSessionByToken', () => {
     it('an expired token answers null, not an error, while the delete fails', async () => {
       const user = makeUser()
       await createAuthSession({
-        tokenHash: hashToken('old'),
+        tokenHash: hashOpaqueToken('old'),
         userId: user.id,
         expiresAt: new Date(Date.now() - 60_000),
       })

@@ -1,22 +1,28 @@
 // src/components/whiteboard/Toolbar.tsx
-// Toolbar component for whiteboard actions (Add Table, Add Relationship, Auto Layout)
+// Floating bottom dock for whiteboard actions: primary tools stay on the dock,
+// secondary tools live in the More menu, zoom lives in the zoom menu.
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import {
-  Download,
   ExternalLink,
-  HelpCircle,
-  History,
-  Link2,
+  LayoutGrid,
   Loader2,
-  Maximize2,
   MessageCircle,
+  MessageSquarePlus,
+  MoreHorizontal,
   Search,
+  SquareDashed,
+  Table2,
+  Waypoints,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { ExportImageDialog } from './ExportImageDialog'
+import { ExportSchemaDialog } from './ExportSchemaDialog'
 import { ImportSqlDialog } from './ImportSqlDialog'
 import type { ExportImageDialogOptions } from './ExportImageDialog'
+import type { SchemaExportOptions } from '@/lib/export/schema-export'
 import type { Column, DiagramTable } from '@/data/models'
 import type {
   Cardinality,
@@ -24,6 +30,7 @@ import type {
   CreateTable,
 } from '@/data/schema'
 import type { ShowMode } from '@/lib/react-flow/types'
+import type { ToolMode } from '@/lib/react-flow/tool-mode'
 import type { EffectiveRole } from '@/data/permission'
 import type { DiagramAST } from '@/lib/parser/ast'
 import { Badge } from '@/components/ui/badge'
@@ -39,7 +46,24 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
+import {
+  setPerfEnabled,
+  usePerfEnabledValue,
+} from '@/hooks/perf-tracker-enabled-store'
 import { Textarea } from '@/components/ui/textarea'
 import {
   Select,
@@ -48,12 +72,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from '@/components/ui/popover'
 import { McpConnectPanel } from '@/components/mcp/McpConnectPanel'
+import { useT } from '@/lib/i18n/use-t'
 
 /**
  * Canvas zoom controls
@@ -106,6 +126,19 @@ export interface ToolbarProps {
   zoomControls?: ZoomControls
   /** Current zoom level (0-5) for display */
   currentZoom?: number
+  /**
+   * Whether the canvas is locked: no element can be moved, resized, created,
+   * connected, deleted or selected. Pan, zoom, search and comments stay live.
+   */
+  canvasLocked?: boolean
+  /** Toggle the canvas lock. When omitted, no lock item is rendered. */
+  onToggleCanvasLock?: () => void
+  /** Armed canvas tool; drives the pressed state of the Area and Comment buttons. */
+  activeTool?: ToolMode
+  /** Arm or disarm a canvas tool. When omitted, no Area or Comment button is rendered. */
+  onSelectTool?: (tool: ToolMode) => void
+  /** Whether the viewer may place comment pins. */
+  canComment?: boolean
   /** Current display mode */
   showMode?: ShowMode
   /** Callback when display mode changes */
@@ -135,6 +168,13 @@ export interface ToolbarProps {
   /** Whether export is currently possible — false when the diagram has 0
    * tables. Disables the Export button with an explanatory tooltip. */
   canExport?: boolean
+  /** Callback when the user confirms the Export schema dialog (tables,
+   * columns and relationships as Excel / JSON / XML). When omitted, no
+   * Export schema item is rendered. Disabled with `canExport`, like the
+   * image export. Rejection is caught here and shown as an error toast. */
+  onExportSchema?: (options: SchemaExportOptions) => void | Promise<void>
+  /** Tables the 檔案定義表 export would write (selected, else all). */
+  definitionTables?: { count: number; fromSelection: boolean }
   /** Called with the parsed AST when the user confirms Import in the Import
    * SQL dialog. When omitted, no Import SQL button is rendered. Rejection is
    * caught by the dialog itself (keeps it open so the user can retry). */
@@ -185,11 +225,12 @@ export const CARDINALITIES: Array<{ value: Cardinality; label: string }> = [
 ]
 
 /**
- * Toolbar component for whiteboard actions
+ * Floating dock for whiteboard actions
  *
  * Features:
- * - Add Table button with dialog
- * - Add Relationship button with dialog
+ * - Add Table and Add Relationship buttons with dialogs
+ * - Reference, Area, Comment, Auto Layout, Search and Comments buttons
+ * - Zoom menu and a More menu holding the secondary tools
  * - Table creation form (name, description, initial columns)
  * - Relationship creation form (source/target table + column selection, cardinality)
  *
@@ -214,6 +255,11 @@ export function Toolbar({
   isAutoLayoutRunning = false,
   zoomControls,
   currentZoom = 1,
+  canvasLocked = false,
+  onToggleCanvasLock,
+  activeTool = 'select',
+  onSelectTool,
+  canComment = false,
   showMode = 'ALL_FIELDS',
   onShowModeChange,
   onZenModeToggle,
@@ -224,21 +270,35 @@ export function Toolbar({
   mcpEndpointUrl,
   onExport,
   canExport = false,
+  onExportSchema,
+  definitionTables,
   onImportSql,
   viewerRole,
   className = '',
 }: ToolbarProps) {
+  const t = useT()
   // Write affordances (Add Table, Add Relationship, Import SQL) require EDITOR+.
   // viewerRole === undefined means the caller didn't opt into role gating —
   // treated as full access for backward compatibility with existing callers.
   const canEdit =
     viewerRole === undefined || hasMinimumRole(viewerRole, 'EDITOR')
 
-  // Help dialog state
+  // Help dialog and MCP dialog state. Both open from More menu items, so they
+  // are controlled rather than wrapped around a trigger inside the menu.
+  const moreToolsRef = useRef<HTMLButtonElement>(null)
+  const perfEnabled = usePerfEnabledValue()
+  // A dialog opened from a More menu item has no trigger of its own, so focus
+  // would fall to <body> on close; send it back to the menu button.
+  const returnFocusToMoreTools = (event: Event) => {
+    event.preventDefault()
+    moreToolsRef.current?.focus()
+  }
   const [helpOpen, setHelpOpen] = useState(false)
+  const [mcpOpen, setMcpOpen] = useState(false)
 
   // Export dialog state
   const [exportDialogOpen, setExportDialogOpen] = useState(false)
+  const [exportSchemaOpen, setExportSchemaOpen] = useState(false)
 
   // Import SQL dialog state
   const [importSqlOpen, setImportSqlOpen] = useState(false)
@@ -262,7 +322,7 @@ export function Toolbar({
    */
   const handleCreateTable = async () => {
     if (!tableName.trim()) {
-      alert('Table name is required')
+      alert(t('whiteboard.toolbar.tableNameRequired'))
       return
     }
 
@@ -301,7 +361,7 @@ export function Toolbar({
       !sourceColumnId ||
       !targetColumnId
     ) {
-      alert('Please select source and target tables and columns')
+      alert(t('whiteboard.toolbar.relationshipFieldsRequired'))
       return
     }
 
@@ -336,45 +396,61 @@ export function Toolbar({
 
   // Get columns for selected source table
   const sourceColumns =
-    tables.find((t) => t.id === sourceTableId)?.columns ?? []
+    tables.find((tb) => tb.id === sourceTableId)?.columns ?? []
 
   // Get columns for selected target table
   const targetColumns =
-    tables.find((t) => t.id === targetTableId)?.columns ?? []
+    tables.find((tb) => tb.id === targetTableId)?.columns ?? []
+
+  const zoomPercent = Math.round(currentZoom * 100)
+  // A locked canvas accepts no new tables, relationships, references, areas
+  // or imports, so every create affordance follows `canWrite`.
+  const canWrite = canEdit && !canvasLocked
+  const writeBlockedTitle = canEdit
+    ? t('whiteboard.toolbar.unlockToEdit')
+    : t('whiteboard.toolbar.viewOnly')
+  const showAreaTool = canEdit && onSelectTool !== undefined
+  const showCommentTool = canComment && onSelectTool !== undefined
+
+  const divider = (
+    <div className="mx-1 h-6 w-px shrink-0 bg-border" aria-hidden="true" />
+  )
 
   return (
     <div
-      className={`flex items-center gap-2 p-4 border-b bg-background ${className}`}
+      role="toolbar"
+      aria-label={t('whiteboard.toolbar.ariaLabel')}
+      data-testid="whiteboard-dock"
+      className={`absolute bottom-4 left-1/2 z-10 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-xl border bg-background/95 p-2 shadow-lg backdrop-blur-sm ${className}`}
     >
       {/* Add Table Dialog */}
       <Dialog open={tableDialogOpen} onOpenChange={setTableDialogOpen}>
         <DialogTrigger asChild>
           <Button
             variant="default"
-            disabled={!canEdit}
-            title={
-              canEdit
-                ? undefined
-                : 'You have view-only access to this whiteboard.'
-            }
+            size="sm"
+            disabled={!canWrite}
+            title={canWrite ? undefined : writeBlockedTitle}
           >
-            Add Table
+            <Table2 className="h-4 w-4" />
+            {t('whiteboard.toolbar.addTable')}
           </Button>
         </DialogTrigger>
         <DialogContent className="sm:max-w-[425px]">
           <DialogHeader>
-            <DialogTitle>Create Table</DialogTitle>
+            <DialogTitle>{t('whiteboard.toolbar.createTable')}</DialogTitle>
             <DialogDescription>
-              Add a new table to your ER diagram. You can add columns after
-              creating the table.
+              {t('whiteboard.toolbar.createTableDescription')}
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-4">
             <div className="grid gap-2">
-              <Label htmlFor="table-name">Table Name *</Label>
+              <Label htmlFor="table-name">
+                {t('whiteboard.toolbar.tableName')}
+              </Label>
               <Input
                 id="table-name"
-                placeholder="e.g., Users"
+                placeholder={t('whiteboard.toolbar.tableNamePlaceholder')}
                 value={tableName}
                 onChange={(e) => setTableName(e.target.value)}
                 onKeyDown={(e) => {
@@ -385,10 +461,12 @@ export function Toolbar({
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="table-description">Description</Label>
+              <Label htmlFor="table-description">
+                {t('whiteboard.toolbar.description')}
+              </Label>
               <Textarea
                 id="table-description"
-                placeholder="Optional description of the table..."
+                placeholder={t('whiteboard.toolbar.descriptionPlaceholder')}
                 value={tableDescription}
                 onChange={(e) => setTableDescription(e.target.value)}
                 rows={3}
@@ -401,43 +479,14 @@ export function Toolbar({
               variant="outline"
               onClick={() => setTableDialogOpen(false)}
             >
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button type="button" onClick={handleCreateTable}>
-              Create Table
+              {t('whiteboard.toolbar.createTable')}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-
-      {/* Reference another file's table (LizMeter #83). Draggable so it can
-          be dropped at an exact spot, clickable so a trackpad or touch user
-          can still place one. The drag payload is read by the canvas's
-          onDrop, which converts the screen point to flow coordinates. */}
-      {onAddReference && (
-        <Button
-          variant="outline"
-          disabled={!canEdit}
-          draggable={canEdit}
-          data-testid="add-reference-tool"
-          onDragStart={(event) => {
-            event.dataTransfer.setData(
-              REFERENCE_DRAG_MIME,
-              'external-table-reference',
-            )
-            event.dataTransfer.effectAllowed = 'copy'
-          }}
-          onClick={() => onAddReference()}
-          title={
-            canEdit
-              ? 'Drag onto the canvas, or click to place at the centre'
-              : 'You have view-only access to this whiteboard.'
-          }
-        >
-          <ExternalLink className="h-4 w-4" />
-          Reference
-        </Button>
-      )}
 
       {/* Add Relationship Dialog */}
       <Dialog
@@ -447,31 +496,34 @@ export function Toolbar({
         <DialogTrigger asChild>
           <Button
             variant="default"
-            disabled={tables.length < 2 || !canEdit}
-            title={
-              !canEdit
-                ? 'You have view-only access to this whiteboard.'
-                : undefined
-            }
+            size="sm"
+            disabled={tables.length < 2 || !canWrite}
+            title={canWrite ? undefined : writeBlockedTitle}
           >
-            Add Relationship
+            <Waypoints className="h-4 w-4" />
+            {t('whiteboard.toolbar.addRelationship')}
           </Button>
         </DialogTrigger>
         <DialogContent className="sm:max-w-[500px]">
           <DialogHeader>
-            <DialogTitle>Create Relationship</DialogTitle>
+            <DialogTitle>
+              {t('whiteboard.toolbar.createRelationship')}
+            </DialogTitle>
             <DialogDescription>
-              Define a relationship between two tables by selecting the source
-              and target columns.
+              {t('whiteboard.toolbar.createRelationshipDescription')}
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-4">
             {/* Source Table Selection */}
             <div className="grid gap-2">
-              <Label htmlFor="source-table">Source Table *</Label>
+              <Label htmlFor="source-table">
+                {t('whiteboard.toolbar.sourceTable')}
+              </Label>
               <Select value={sourceTableId} onValueChange={setSourceTableId}>
                 <SelectTrigger id="source-table">
-                  <SelectValue placeholder="Select source table" />
+                  <SelectValue
+                    placeholder={t('whiteboard.toolbar.selectSourceTable')}
+                  />
                 </SelectTrigger>
                 <SelectContent>
                   {tables.map((table) => (
@@ -485,14 +537,18 @@ export function Toolbar({
 
             {/* Source Column Selection */}
             <div className="grid gap-2">
-              <Label htmlFor="source-column">Source Column *</Label>
+              <Label htmlFor="source-column">
+                {t('whiteboard.toolbar.sourceColumn')}
+              </Label>
               <Select
                 value={sourceColumnId}
                 onValueChange={setSourceColumnId}
                 disabled={!sourceTableId || sourceColumns.length === 0}
               >
                 <SelectTrigger id="source-column">
-                  <SelectValue placeholder="Select source column" />
+                  <SelectValue
+                    placeholder={t('whiteboard.toolbar.selectSourceColumn')}
+                  />
                 </SelectTrigger>
                 <SelectContent>
                   {sourceColumns.map((column) => (
@@ -506,10 +562,14 @@ export function Toolbar({
 
             {/* Target Table Selection */}
             <div className="grid gap-2">
-              <Label htmlFor="target-table">Target Table *</Label>
+              <Label htmlFor="target-table">
+                {t('whiteboard.toolbar.targetTable')}
+              </Label>
               <Select value={targetTableId} onValueChange={setTargetTableId}>
                 <SelectTrigger id="target-table">
-                  <SelectValue placeholder="Select target table" />
+                  <SelectValue
+                    placeholder={t('whiteboard.toolbar.selectTargetTable')}
+                  />
                 </SelectTrigger>
                 <SelectContent>
                   {tables
@@ -525,14 +585,18 @@ export function Toolbar({
 
             {/* Target Column Selection */}
             <div className="grid gap-2">
-              <Label htmlFor="target-column">Target Column *</Label>
+              <Label htmlFor="target-column">
+                {t('whiteboard.toolbar.targetColumn')}
+              </Label>
               <Select
                 value={targetColumnId}
                 onValueChange={setTargetColumnId}
                 disabled={!targetTableId || targetColumns.length === 0}
               >
                 <SelectTrigger id="target-column">
-                  <SelectValue placeholder="Select target column" />
+                  <SelectValue
+                    placeholder={t('whiteboard.toolbar.selectTargetColumn')}
+                  />
                 </SelectTrigger>
                 <SelectContent>
                   {targetColumns.map((column) => (
@@ -546,7 +610,9 @@ export function Toolbar({
 
             {/* Cardinality Selection */}
             <div className="grid gap-2">
-              <Label htmlFor="cardinality">Cardinality *</Label>
+              <Label htmlFor="cardinality">
+                {t('whiteboard.toolbar.cardinality')}
+              </Label>
               <Select
                 value={cardinality}
                 onValueChange={(value) => setCardinality(value as Cardinality)}
@@ -557,7 +623,7 @@ export function Toolbar({
                 <SelectContent>
                   {CARDINALITIES.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
-                      {option.label}
+                      {t(`whiteboard.cardinality.${option.value}`)}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -566,10 +632,14 @@ export function Toolbar({
 
             {/* Relationship Label */}
             <div className="grid gap-2">
-              <Label htmlFor="rel-label">Label (Optional)</Label>
+              <Label htmlFor="rel-label">
+                {t('whiteboard.toolbar.relationshipLabel')}
+              </Label>
               <Input
                 id="rel-label"
-                placeholder="e.g., has, belongs to"
+                placeholder={t(
+                  'whiteboard.toolbar.relationshipLabelPlaceholder',
+                )}
                 value={relationshipLabel}
                 onChange={(e) => setRelationshipLabel(e.target.value)}
               />
@@ -581,36 +651,83 @@ export function Toolbar({
               variant="outline"
               onClick={() => setRelationshipDialogOpen(false)}
             >
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button type="button" onClick={handleCreateRelationship}>
-              Create Relationship
+              {t('whiteboard.toolbar.createRelationship')}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      {/* Import SQL — paste CREATE TABLE DDL to generate tables/columns/relationships */}
-      {onImportSql && (
-        <>
-          <Button
-            variant="outline"
-            disabled={!canEdit}
-            title={
-              canEdit
-                ? undefined
-                : 'You have view-only access to this whiteboard.'
-            }
-            onClick={() => setImportSqlOpen(true)}
-          >
-            Import SQL
-          </Button>
-          <ImportSqlDialog
-            open={importSqlOpen}
-            onOpenChange={setImportSqlOpen}
-            onImport={onImportSql}
-          />
-        </>
+      {/* Reference another file's table (LizMeter #83). Draggable so it can
+          be dropped at an exact spot, clickable so a trackpad or touch user
+          can still place one. The drag payload is read by the canvas's
+          onDrop, which converts the screen point to flow coordinates. */}
+      {onAddReference && (
+        <Button
+          variant="ghost"
+          size="icon"
+          disabled={!canWrite}
+          draggable={canWrite}
+          data-testid="add-reference-tool"
+          aria-label={t('whiteboard.toolbar.reference')}
+          onDragStart={(event) => {
+            event.dataTransfer.setData(
+              REFERENCE_DRAG_MIME,
+              'external-table-reference',
+            )
+            event.dataTransfer.effectAllowed = 'copy'
+          }}
+          onClick={() => onAddReference()}
+          title={
+            canWrite ? t('whiteboard.toolbar.referenceHint') : writeBlockedTitle
+          }
+        >
+          <ExternalLink className="h-4 w-4" />
+        </Button>
+      )}
+
+      {/* Area and Comment are tool modes: the pressed state shows which one
+          is armed. */}
+      {showAreaTool && (
+        <Button
+          variant={activeTool === 'area' ? 'default' : 'ghost'}
+          size="icon"
+          disabled={canvasLocked}
+          onClick={() =>
+            onSelectTool(activeTool === 'area' ? 'select' : 'area')
+          }
+          title={
+            canvasLocked
+              ? writeBlockedTitle
+              : activeTool === 'area'
+                ? t('whiteboard.toolbar.areaDrawing')
+                : t('whiteboard.toolbar.areaIdle')
+          }
+          aria-label={t('whiteboard.toolbar.addArea')}
+          aria-pressed={activeTool === 'area'}
+        >
+          <SquareDashed className="h-4 w-4" />
+        </Button>
+      )}
+      {showCommentTool && (
+        <Button
+          variant={activeTool === 'comment' ? 'default' : 'ghost'}
+          size="icon"
+          onClick={() =>
+            onSelectTool(activeTool === 'comment' ? 'select' : 'comment')
+          }
+          title={
+            activeTool === 'comment'
+              ? t('whiteboard.toolbar.commentPlacing')
+              : t('whiteboard.toolbar.commentIdle')
+          }
+          aria-label={t('whiteboard.toolbar.addComment')}
+          aria-pressed={activeTool === 'comment'}
+        >
+          <MessageSquarePlus className="h-4 w-4" />
+        </Button>
       )}
 
       {/* Auto Layout Button */}
@@ -619,401 +736,450 @@ export function Toolbar({
       <span
         title={
           tableCount < 2
-            ? 'Add at least 2 tables to use Auto Layout'
+            ? t('whiteboard.toolbar.autoLayoutNeedTables')
             : tableCount > 50
-              ? 'Layout cannot be cancelled once started.'
-              : 'Automatically arrange tables based on FK relationships.'
+              ? t('whiteboard.toolbar.autoLayoutNoCancel')
+              : t('whiteboard.toolbar.autoLayoutHint')
         }
       >
         <Button
-          variant="outline"
+          variant="ghost"
+          size="icon"
+          aria-label={t('whiteboard.toolbar.autoLayout')}
+          aria-busy={isAutoLayoutRunning}
           disabled={tableCount < 2 || isAutoLayoutRunning}
           onClick={() => void onAutoLayoutClick?.()}
         >
           {isAutoLayoutRunning ? (
-            <>
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              Running…
-            </>
+            <Loader2 className="h-4 w-4 animate-spin" />
           ) : (
-            'Auto Layout'
+            <LayoutGrid className="h-4 w-4" />
           )}
         </Button>
       </span>
 
-      {/* Display Mode Toggle */}
-      {onShowModeChange && (
-        <div className="flex items-center gap-2 border-l pl-4">
-          <Label className="text-sm text-muted-foreground">Display:</Label>
-          <div className="flex items-center gap-1">
-            <Button
-              variant={showMode === 'TABLE_NAME' ? 'default' : 'outline'}
-              size="sm"
-              onClick={() => onShowModeChange('TABLE_NAME')}
-              title="Show table names only"
-            >
-              Compact
-            </Button>
-            <Button
-              variant={showMode === 'KEY_ONLY' ? 'default' : 'outline'}
-              size="sm"
-              onClick={() => onShowModeChange('KEY_ONLY')}
-              title="Show table names and primary/foreign keys"
-            >
-              Keys
-            </Button>
-            <Button
-              variant={showMode === 'ALL_FIELDS' ? 'default' : 'outline'}
-              size="sm"
-              onClick={() => onShowModeChange('ALL_FIELDS')}
-              title="Show all columns"
-            >
-              All
-            </Button>
-          </div>
-        </div>
-      )}
+      {(onOpenSearch || onOpenComments) && divider}
 
-      {/* Spacer to push zoom controls to the right */}
-      <div className="flex-1" />
-
-      {/* Zoom Controls */}
-      {zoomControls && (
-        <div className="flex items-center gap-2">
-          {/* Zoom Out */}
-          <Button
-            variant="outline"
-            size="icon"
-            onClick={zoomControls.zoomOut}
-            disabled={currentZoom <= 0.1}
-            title="Zoom Out (Ctrl/Cmd + -)"
-          >
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <circle cx="11" cy="11" r="8" />
-              <path d="m21 21-4.35-4.35" />
-              <line x1="8" y1="11" x2="14" y2="11" />
-            </svg>
-          </Button>
-
-          {/* Zoom Level Display */}
-          <div className="flex items-center justify-center min-w-[60px] px-2 py-1 text-sm font-medium text-muted-foreground">
-            {Math.round(currentZoom * 100)}%
-          </div>
-
-          {/* Zoom In */}
-          <Button
-            variant="outline"
-            size="icon"
-            onClick={zoomControls.zoomIn}
-            disabled={currentZoom >= 5}
-            title="Zoom In (Ctrl/Cmd + +)"
-          >
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <circle cx="11" cy="11" r="8" />
-              <path d="m21 21-4.35-4.35" />
-              <line x1="11" y1="8" x2="11" y2="14" />
-              <line x1="8" y1="11" x2="14" y2="11" />
-            </svg>
-          </Button>
-
-          {/* Fit to Screen */}
-          <Button
-            variant="outline"
-            size="icon"
-            onClick={zoomControls.fitToScreen}
-            title="Fit to Screen"
-          >
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M8 3H5a2 2 0 0 0-2 2v3" />
-              <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
-              <path d="M3 16v3a2 2 0 0 0 2 2h3" />
-              <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
-            </svg>
-          </Button>
-
-          {/* Reset Zoom */}
-          <Button
-            variant="outline"
-            size="icon"
-            onClick={zoomControls.resetZoom}
-            title="Reset Zoom (Ctrl/Cmd + 0)"
-          >
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
-              <path d="M21 3v5h-5" />
-              <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
-              <path d="M8 16H3v5" />
-            </svg>
-          </Button>
-        </div>
-      )}
-
-      {/* Help button — keyboard shortcuts reference */}
-      <div className="border-l pl-2 flex items-center gap-1">
-        {onOpenSearch && (
-          <Button
-            variant="outline"
-            size="icon"
-            title="Search tables and columns (Ctrl/Cmd+K)"
-            onClick={onOpenSearch}
-          >
-            <Search className="h-4 w-4" />
-          </Button>
-        )}
-        <Dialog open={helpOpen} onOpenChange={setHelpOpen}>
-          <DialogTrigger asChild>
-            <Button variant="outline" size="icon" title="Keyboard shortcuts">
-              <HelpCircle className="h-4 w-4" />
-            </Button>
-          </DialogTrigger>
-          <DialogContent className="sm:max-w-[420px]">
-            <DialogHeader>
-              <DialogTitle>Keyboard Shortcuts</DialogTitle>
-            </DialogHeader>
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b">
-                  <th className="py-2 text-left font-medium text-muted-foreground">
-                    Key
-                  </th>
-                  <th className="py-2 text-left font-medium text-muted-foreground">
-                    Action
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                <tr>
-                  <td className="py-2 pr-4">
-                    <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
-                      Ctrl/Cmd
-                    </kbd>
-                    {' + '}
-                    <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
-                      K
-                    </kbd>
-                  </td>
-                  <td className="py-2">Search tables and columns</td>
-                </tr>
-                <tr>
-                  <td className="py-2 pr-4">
-                    <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
-                      z
-                    </kbd>
-                  </td>
-                  <td className="py-2">Toggle Zen Mode</td>
-                </tr>
-                <tr>
-                  <td className="py-2 pr-4">
-                    <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
-                      f
-                    </kbd>
-                  </td>
-                  <td className="py-2">Open Focus Overlay on selected table</td>
-                </tr>
-                <tr>
-                  <td className="py-2 pr-4">
-                    <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
-                      m
-                    </kbd>
-                  </td>
-                  <td className="py-2">Expand/focus the minimap</td>
-                </tr>
-                <tr>
-                  <td className="py-2 pr-4">
-                    <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
-                      Delete
-                    </kbd>
-                    {' / '}
-                    <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
-                      Backspace
-                    </kbd>
-                  </td>
-                  <td className="py-2">Delete selected table</td>
-                </tr>
-                <tr>
-                  <td className="py-2 pr-4">
-                    <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
-                      Ctrl/Cmd
-                    </kbd>
-                    {' + '}
-                    <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
-                      -
-                    </kbd>
-                  </td>
-                  <td className="py-2">Zoom Out</td>
-                </tr>
-                <tr>
-                  <td className="py-2 pr-4">
-                    <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
-                      Ctrl/Cmd
-                    </kbd>
-                    {' + '}
-                    <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
-                      +
-                    </kbd>
-                  </td>
-                  <td className="py-2">Zoom In</td>
-                </tr>
-                <tr>
-                  <td className="py-2 pr-4">
-                    <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
-                      Ctrl/Cmd
-                    </kbd>
-                    {' + '}
-                    <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
-                      0
-                    </kbd>
-                  </td>
-                  <td className="py-2">Reset zoom to 100%</td>
-                </tr>
-              </tbody>
-            </table>
-          </DialogContent>
-        </Dialog>
-
-        {/* MCP client connect popover — one McpConnectPanel mount, the other
-            is on /settings/connections (tactical plan:
-            2026-08-06-mcp-client-install-commands). Guard + public-share
-            exclusion carried over unchanged from the single-platform button
-            this replaces. */}
-        {mcpEndpointUrl && (
-          <Popover>
-            <PopoverTrigger asChild>
-              <Button
-                variant="outline"
-                size="icon"
-                title="Connect an MCP client"
-                aria-label="Connect an MCP client"
-              >
-                <Link2 className="h-4 w-4" />
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent align="end" className="w-[420px] max-w-[90vw]">
-              <McpConnectPanel endpointUrl={mcpEndpointUrl} />
-            </PopoverContent>
-          </Popover>
-        )}
-
-        {/* Version history (GH #107) — visible to VIEWER+; Save/Restore
-            inside the panel are gated to EDITOR+. The panel itself is
-            rendered by the caller (not here) to avoid a circular import:
-            the panel's preview reuses ReactFlowWhiteboard, which is this
-            Toolbar's own parent. */}
-        {onOpenHistory && (
-          <Button
-            variant="outline"
-            size="icon"
-            title="Version history"
-            aria-label="Version history"
-            onClick={onOpenHistory}
-          >
-            <History className="h-4 w-4" />
-          </Button>
-        )}
-
-        {/* Canvas comments (GH #110) — visible to VIEWER+; the panel itself
-            is rendered by the caller (route) to avoid a circular import,
-            same rationale as the history panel above. */}
-        {onOpenComments && (
-          <Button
-            variant="outline"
-            size="icon"
-            title="Comments"
-            aria-label="Comments"
-            className="relative"
-            onClick={onOpenComments}
-          >
-            <MessageCircle className="h-4 w-4" />
-            {commentUnreadCount > 0 && (
-              <Badge
-                variant="destructive"
-                className="absolute -right-1.5 -top-1.5 h-4 min-w-4 justify-center rounded-full px-1 text-[10px]"
-              >
-                {commentUnreadCount}
-              </Badge>
-            )}
-          </Button>
-        )}
-      </div>
-
-      {/* Zen Mode — hides all chrome, leaving only the canvas */}
-      {onZenModeToggle && (
+      {onOpenSearch && (
         <Button
-          variant="outline"
+          variant="ghost"
           size="icon"
-          onClick={onZenModeToggle}
-          title="Zen Mode (z)"
+          title={t('whiteboard.toolbar.searchHint')}
+          onClick={onOpenSearch}
         >
-          <Maximize2 className="h-4 w-4" />
+          <Search className="h-4 w-4" />
         </Button>
       )}
 
-      {/* Export diagram as image */}
-      {onExport && (
-        <>
-          <span title={canExport ? 'Export as image' : 'Add a table to export'}>
-            <Button
-              variant="outline"
-              size="icon"
-              disabled={!canExport}
-              onClick={() => setExportDialogOpen(true)}
-              aria-label="Export as image"
+      {/* Canvas comments (GH #110) — visible to VIEWER+; the panel itself
+          is rendered by the caller (route) to avoid a circular import,
+          same rationale as the history panel in the More menu. */}
+      {onOpenComments && (
+        <Button
+          variant="ghost"
+          size="icon"
+          title={t('whiteboard.toolbar.comments')}
+          aria-label={t('whiteboard.toolbar.comments')}
+          className="relative"
+          onClick={onOpenComments}
+        >
+          <MessageCircle className="h-4 w-4" />
+          {commentUnreadCount > 0 && (
+            <Badge
+              variant="destructive"
+              data-testid="comments-unresolved-badge"
+              title={t(
+                commentUnreadCount === 1
+                  ? 'whiteboard.toolbar.unresolvedOne'
+                  : 'whiteboard.toolbar.unresolvedOther',
+                { count: commentUnreadCount },
+              )}
+              className="absolute -right-1 -top-1 h-4 min-w-4 justify-center rounded-full px-1 text-[10px]"
             >
-              <Download className="h-4 w-4" />
-            </Button>
-          </span>
-          <ExportImageDialog
-            open={exportDialogOpen}
-            onOpenChange={setExportDialogOpen}
-            onExport={async (opts) => {
-              try {
-                await onExport(opts)
-              } catch {
-                toast.error('Export failed')
-              }
-            }}
-          />
+              {commentUnreadCount}
+            </Badge>
+          )}
+        </Button>
+      )}
+
+      {zoomControls && (
+        <>
+          {divider}
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={zoomControls.zoomOut}
+            disabled={currentZoom <= 0.1}
+            title={t('whiteboard.toolbar.zoomOutHint')}
+          >
+            <ZoomOut className="h-4 w-4" />
+          </Button>
+
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="min-w-14 tabular-nums"
+                title={t('whiteboard.toolbar.zoomOptions')}
+                data-testid="zoom-menu-trigger"
+              >
+                {zoomPercent}%
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent side="top" align="center" className="w-52">
+              <DropdownMenuItem onSelect={zoomControls.zoomIn}>
+                {t('whiteboard.toolbar.zoomIn')}
+                <DropdownMenuShortcut>Ctrl/Cmd +</DropdownMenuShortcut>
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={zoomControls.zoomOut}>
+                {t('whiteboard.toolbar.zoomOut')}
+                <DropdownMenuShortcut>Ctrl/Cmd -</DropdownMenuShortcut>
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={zoomControls.fitToScreen}>
+                {t('whiteboard.toolbar.fitToScreen')}
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={zoomControls.resetZoom}>
+                {t('whiteboard.toolbar.resetZoom')}
+                <DropdownMenuShortcut>Ctrl/Cmd 0</DropdownMenuShortcut>
+              </DropdownMenuItem>
+              {onToggleCanvasLock && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={onToggleCanvasLock}>
+                    {canvasLocked
+                      ? t('whiteboard.toolbar.unlockCanvas')
+                      : t('whiteboard.toolbar.lockCanvas')}
+                  </DropdownMenuItem>
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={zoomControls.zoomIn}
+            disabled={currentZoom >= 5}
+            title={t('whiteboard.toolbar.zoomInHint')}
+          >
+            <ZoomIn className="h-4 w-4" />
+          </Button>
         </>
+      )}
+
+      {divider}
+
+      {/* Secondary tools. Each item opens a controlled dialog or a panel
+          owned by this component or the caller. The menu is
+          non-modal so a dialog opened from an item does not inherit the
+          menu's pointer-events lock. */}
+      <DropdownMenu modal={false}>
+        <DropdownMenuTrigger asChild>
+          <Button
+            ref={moreToolsRef}
+            variant="ghost"
+            size="icon"
+            title={t('whiteboard.toolbar.moreTools')}
+            aria-label={t('whiteboard.toolbar.moreTools')}
+            data-testid="more-tools-trigger"
+          >
+            <MoreHorizontal className="h-4 w-4" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent side="top" align="end" className="w-56">
+          {onImportSql && (
+            <DropdownMenuItem
+              disabled={!canWrite}
+              title={canWrite ? undefined : writeBlockedTitle}
+              onSelect={() => setImportSqlOpen(true)}
+            >
+              {t('whiteboard.toolbar.importSql')}
+            </DropdownMenuItem>
+          )}
+          {onShowModeChange && (
+            <>
+              {onImportSql && <DropdownMenuSeparator />}
+              <DropdownMenuLabel>
+                {t('whiteboard.toolbar.showColumns')}
+              </DropdownMenuLabel>
+              <DropdownMenuRadioGroup
+                value={showMode}
+                onValueChange={(value) => onShowModeChange(value as ShowMode)}
+              >
+                <DropdownMenuRadioItem
+                  value="TABLE_NAME"
+                  title={t('whiteboard.toolbar.showCompactHint')}
+                >
+                  {t('whiteboard.toolbar.showCompact')}
+                </DropdownMenuRadioItem>
+                <DropdownMenuRadioItem
+                  value="KEY_ONLY"
+                  title={t('whiteboard.toolbar.showKeysHint')}
+                >
+                  {t('whiteboard.toolbar.showKeys')}
+                </DropdownMenuRadioItem>
+                <DropdownMenuRadioItem
+                  value="ALL_FIELDS"
+                  title={t('whiteboard.toolbar.showAllHint')}
+                >
+                  {t('whiteboard.toolbar.showAll')}
+                </DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+            </>
+          )}
+          {(onImportSql || onShowModeChange) && <DropdownMenuSeparator />}
+          <DropdownMenuCheckboxItem
+            checked={perfEnabled}
+            onCheckedChange={setPerfEnabled}
+            onSelect={(e) => e.preventDefault()}
+            data-testid="fps-display-switch"
+            className="justify-between pl-2 [&>span:first-child]:hidden"
+          >
+            {t('whiteboard.toolbar.showFps')}
+            <Switch
+              checked={perfEnabled}
+              tabIndex={-1}
+              aria-hidden="true"
+              className="pointer-events-none"
+            />
+          </DropdownMenuCheckboxItem>
+          {(onOpenHistory || mcpEndpointUrl || onExport || onExportSchema) && (
+            <DropdownMenuSeparator />
+          )}
+          {/* Version history (GH #107) — visible to VIEWER+; Save/Restore
+                inside the panel are gated to EDITOR+. The panel itself is
+                rendered by the caller (not here) to avoid a circular
+                import: the panel's preview reuses ReactFlowWhiteboard,
+                which is this Toolbar's own parent. */}
+          {onOpenHistory && (
+            <DropdownMenuItem onSelect={onOpenHistory}>
+              {t('whiteboard.toolbar.versionHistory')}
+            </DropdownMenuItem>
+          )}
+          {/* MCP client connect popover — one McpConnectPanel mount, the
+                other is on /settings/connections. Public-share exclusion
+                comes from the caller passing no endpoint. */}
+          {mcpEndpointUrl && (
+            <DropdownMenuItem
+              onSelect={() => {
+                setMcpOpen(true)
+              }}
+            >
+              {t('whiteboard.toolbar.connectMcp')}
+            </DropdownMenuItem>
+          )}
+          {onExport && (
+            <DropdownMenuItem
+              disabled={!canExport}
+              title={
+                canExport ? undefined : t('whiteboard.toolbar.addTableToExport')
+              }
+              onSelect={() => setExportDialogOpen(true)}
+            >
+              {t('whiteboard.toolbar.exportImage')}
+            </DropdownMenuItem>
+          )}
+          {onExportSchema && (
+            <DropdownMenuItem
+              disabled={!canExport}
+              title={
+                canExport ? undefined : t('whiteboard.toolbar.addTableToExport')
+              }
+              onSelect={() => setExportSchemaOpen(true)}
+            >
+              {t('whiteboard.toolbar.exportSchema')}
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuSeparator />
+          {onZenModeToggle && (
+            <DropdownMenuItem onSelect={onZenModeToggle}>
+              {t('whiteboard.toolbar.zenMode')}
+              <DropdownMenuShortcut>z</DropdownMenuShortcut>
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem onSelect={() => setHelpOpen(true)}>
+            {t('whiteboard.toolbar.keyboardShortcuts')}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      {mcpEndpointUrl && (
+        <Dialog open={mcpOpen} onOpenChange={setMcpOpen}>
+          <DialogContent
+            className="sm:max-w-[460px]"
+            onCloseAutoFocus={returnFocusToMoreTools}
+          >
+            <DialogHeader>
+              <DialogTitle>{t('whiteboard.toolbar.connectMcp')}</DialogTitle>
+            </DialogHeader>
+            <McpConnectPanel endpointUrl={mcpEndpointUrl} />
+          </DialogContent>
+        </Dialog>
+      )}
+
+      <Dialog open={helpOpen} onOpenChange={setHelpOpen}>
+        <DialogContent
+          className="sm:max-w-[420px]"
+          onCloseAutoFocus={returnFocusToMoreTools}
+        >
+          <DialogHeader>
+            <DialogTitle>{t('whiteboard.toolbar.shortcutsTitle')}</DialogTitle>
+          </DialogHeader>
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b">
+                <th className="py-2 text-left font-medium text-muted-foreground">
+                  {t('whiteboard.toolbar.shortcutKey')}
+                </th>
+                <th className="py-2 text-left font-medium text-muted-foreground">
+                  {t('whiteboard.toolbar.shortcutAction')}
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              <tr>
+                <td className="py-2 pr-4">
+                  <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
+                    Ctrl/Cmd
+                  </kbd>
+                  {' + '}
+                  <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
+                    K
+                  </kbd>
+                </td>
+                <td className="py-2">
+                  {t('whiteboard.toolbar.shortcutSearch')}
+                </td>
+              </tr>
+              <tr>
+                <td className="py-2 pr-4">
+                  <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
+                    z
+                  </kbd>
+                </td>
+                <td className="py-2">{t('whiteboard.toolbar.shortcutZen')}</td>
+              </tr>
+              <tr>
+                <td className="py-2 pr-4">
+                  <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
+                    f
+                  </kbd>
+                </td>
+                <td className="py-2">
+                  {t('whiteboard.toolbar.shortcutFocus')}
+                </td>
+              </tr>
+              <tr>
+                <td className="py-2 pr-4">
+                  <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
+                    m
+                  </kbd>
+                </td>
+                <td className="py-2">
+                  {t('whiteboard.toolbar.shortcutMinimap')}
+                </td>
+              </tr>
+              <tr>
+                <td className="py-2 pr-4">
+                  <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
+                    Delete
+                  </kbd>
+                  {' / '}
+                  <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
+                    Backspace
+                  </kbd>
+                </td>
+                <td className="py-2">
+                  {t('whiteboard.toolbar.shortcutDelete')}
+                </td>
+              </tr>
+              <tr>
+                <td className="py-2 pr-4">
+                  <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
+                    Ctrl/Cmd
+                  </kbd>
+                  {' + '}
+                  <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
+                    -
+                  </kbd>
+                </td>
+                <td className="py-2">
+                  {t('whiteboard.toolbar.shortcutZoomOut')}
+                </td>
+              </tr>
+              <tr>
+                <td className="py-2 pr-4">
+                  <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
+                    Ctrl/Cmd
+                  </kbd>
+                  {' + '}
+                  <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
+                    +
+                  </kbd>
+                </td>
+                <td className="py-2">
+                  {t('whiteboard.toolbar.shortcutZoomIn')}
+                </td>
+              </tr>
+              <tr>
+                <td className="py-2 pr-4">
+                  <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
+                    Ctrl/Cmd
+                  </kbd>
+                  {' + '}
+                  <kbd className="rounded border px-1.5 py-0.5 font-mono text-xs">
+                    0
+                  </kbd>
+                </td>
+                <td className="py-2">
+                  {t('whiteboard.toolbar.shortcutZoomReset')}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </DialogContent>
+      </Dialog>
+
+      {onImportSql && (
+        <ImportSqlDialog
+          open={importSqlOpen}
+          onOpenChange={setImportSqlOpen}
+          onImport={onImportSql}
+          onCloseAutoFocus={returnFocusToMoreTools}
+        />
+      )}
+
+      {onExport && (
+        <ExportImageDialog
+          open={exportDialogOpen}
+          onOpenChange={setExportDialogOpen}
+          onCloseAutoFocus={returnFocusToMoreTools}
+          onExport={async (opts) => {
+            try {
+              await onExport(opts)
+            } catch {
+              toast.error(t('whiteboard.toolbar.exportFailed'))
+            }
+          }}
+        />
+      )}
+
+      {onExportSchema && (
+        <ExportSchemaDialog
+          open={exportSchemaOpen}
+          onOpenChange={setExportSchemaOpen}
+          onCloseAutoFocus={returnFocusToMoreTools}
+          definitionTables={definitionTables}
+          onExport={async (options) => {
+            try {
+              await onExportSchema(options)
+            } catch (error) {
+              toast.error(t('whiteboard.toolbar.exportFailed'))
+              throw error
+            }
+          }}
+        />
       )}
     </div>
   )

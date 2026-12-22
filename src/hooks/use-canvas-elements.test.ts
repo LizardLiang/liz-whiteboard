@@ -18,8 +18,10 @@ import { toast } from 'sonner'
 import { useCanvasElements } from './use-canvas-elements'
 import type { CanvasElement, Scene } from '@/lib/canvas-engine/scene'
 import type { CanvasElementRecord } from '@/data/models'
+import type { CanvasTable, TableOp } from '@/lib/canvas-engine/table'
 import { DEFAULT_ELEMENT_STYLE, sceneFrom } from '@/lib/canvas-engine/scene'
 import { toEngineElement } from '@/lib/canvas-element-adapter'
+import { applyTableOp, cellKey, createTable } from '@/lib/canvas-engine/table'
 
 vi.mock('sonner', () => ({
   toast: { error: vi.fn(), success: vi.fn() },
@@ -829,5 +831,511 @@ describe('ephemeral writes suppress the generic error toast (board-undo tactical
     })
     act(() => h.socket.ackLast({ ok: false, message: 'contested' }))
     expect(toast.error).not.toHaveBeenCalled()
+  })
+})
+
+describe('applyTableOp', () => {
+  const TABLE_ID = '55555555-5555-4555-8555-555555555555'
+
+  function tableRecord(): CanvasElementRecord {
+    const table = createTable(2, 2, (() => {
+      let n = 0
+      return () => `id-${++n}`
+    })())
+    return makeRecord({
+      id: TABLE_ID,
+      kind: 'table',
+      width: 240,
+      height: 80,
+      props: { kind: 'table', table },
+    })
+  }
+
+  it('applies optimistically, emits element:table-op, and reconciles from the ack', () => {
+    const record = tableRecord()
+    const h = setup([record])
+    const table = h.scene.byId.get(TABLE_ID)!.table!
+    const op = {
+      type: 'setCellText' as const,
+      rowId: table.rows[0].id,
+      colId: table.cols[0].id,
+      text: 'hi',
+    }
+    let result: any
+    act(() => {
+      void h.view.result.current
+        .applyTableOp(TABLE_ID, op)
+        .then((r) => (result = r))
+    })
+    expect(h.socket.sent[0]).toMatchObject({
+      event: 'element:table-op',
+      data: { elementId: TABLE_ID, op },
+    })
+    expect(
+      h.scene.byId.get(TABLE_ID)!.table!.cells[
+        cellKey(op.rowId, op.colId)
+      ].text,
+    ).toBe('hi')
+
+    const stored = applyTableOp(table, op)
+    act(() =>
+      h.socket.ackLast({
+        ok: true,
+        entity: {
+          id: TABLE_ID,
+          revision: 2,
+          width: record.width,
+          height: record.height,
+          positionX: record.positionX,
+          positionY: record.positionY,
+        },
+        inverse: stored.inverse,
+      }),
+    )
+    expect(h.view.result.current.getRevision(TABLE_ID)).toBe(2)
+    return Promise.resolve().then(() => {
+      expect(result).toMatchObject({ ok: true, inverse: stored.inverse })
+    })
+  })
+
+  it('rolls back to the confirmed table and toasts when the server refuses', () => {
+    const h = setup([tableRecord()])
+    const table = h.scene.byId.get(TABLE_ID)!.table!
+    act(() => {
+      void h.view.result.current.applyTableOp(TABLE_ID, {
+        type: 'setCellText',
+        rowId: table.rows[0].id,
+        colId: table.cols[0].id,
+        text: 'nope',
+      })
+    })
+    act(() => h.socket.ackLast({ ok: false, message: 'refused' }))
+    expect(h.scene.byId.get(TABLE_ID)!.table!.cells).toEqual({})
+    expect(toast.error).toHaveBeenCalledWith('refused')
+  })
+
+  it('keeps the table when a collaborator broadcast carries only a move', () => {
+    const h = setup([tableRecord()])
+    act(() => {
+      h.socket.receive('element:updated', {
+        elementId: TABLE_ID,
+        positionX: 400,
+        updatedBy: 'someone',
+        revision: 2,
+      })
+    })
+    const element = h.scene.byId.get(TABLE_ID)!
+    expect(element.x).toBe(400)
+    expect(element.table?.rows).toHaveLength(2)
+  })
+
+  function textOp(table: CanvasTable, row: number, col: number, text: string) {
+    return {
+      type: 'setCellText' as const,
+      rowId: table.rows[row].id,
+      colId: table.cols[col].id,
+      text,
+    }
+  }
+  function applied(op: TableOp, revision: number, extra = {}) {
+    return {
+      elementId: TABLE_ID,
+      op,
+      revision,
+      width: 240,
+      height: 80,
+      positionX: 10,
+      positionY: 20,
+      updatedAt: new Date(),
+      updatedBy: 'bob',
+      ...extra,
+    }
+  }
+  const textAt = (h: ReturnType<typeof setup>, row: number, col: number) => {
+    const table = h.scene.byId.get(TABLE_ID)!.table!
+    const cells: Record<string, { text: string } | undefined> = table.cells
+    return cells[cellKey(table.rows[row].id, table.cols[col].id)]?.text
+  }
+
+  it('applies a peer op from element:table-op-applied to the confirmed table', () => {
+    const h = setup([tableRecord()])
+    const table = h.scene.byId.get(TABLE_ID)!.table!
+    act(() => {
+      h.socket.receive(
+        'element:table-op-applied',
+        applied(textOp(table, 1, 1, 'from bob'), 2),
+      )
+    })
+    expect(textAt(h, 1, 1)).toBe('from bob')
+    expect(h.view.result.current.getRevision(TABLE_ID)).toBe(2)
+    expect(h.socket.sent).toHaveLength(0)
+  })
+
+  it('keeps this client\'s in-flight edit on screen when a peer op arrives, and after its ack', () => {
+    const record = tableRecord()
+    const h = setup([record])
+    const table = h.scene.byId.get(TABLE_ID)!.table!
+    const mine = textOp(table, 0, 0, 'mine')
+    act(() => {
+      void h.view.result.current.applyTableOp(TABLE_ID, mine)
+    })
+    expect(textAt(h, 0, 0)).toBe('mine')
+    // Bob's op lands first (revision 2); mine is still in flight.
+    act(() => {
+      h.socket.receive(
+        'element:table-op-applied',
+        applied(textOp(table, 1, 1, 'bob'), 2),
+      )
+    })
+    expect(textAt(h, 0, 0)).toBe('mine')
+    expect(textAt(h, 1, 1)).toBe('bob')
+    act(() =>
+      h.socket.ackLast({
+        ok: true,
+        entity: {
+          id: TABLE_ID,
+          revision: 3,
+          width: 240,
+          height: 80,
+          positionX: 10,
+          positionY: 20,
+        },
+        inverse: textOp(table, 0, 0, ''),
+      }),
+    )
+    expect(textAt(h, 0, 0)).toBe('mine')
+    expect(textAt(h, 1, 1)).toBe('bob')
+    expect(h.view.result.current.getRevision(TABLE_ID)).toBe(3)
+    expect(h.socket.sent.filter((e) => e.event === 'element:sync')).toHaveLength(0)
+  })
+
+  it('re-applies every in-flight op, in issue order, over a peer op', () => {
+    const h = setup([tableRecord()])
+    const table = h.scene.byId.get(TABLE_ID)!.table!
+    act(() => {
+      void h.view.result.current.applyTableOp(
+        TABLE_ID,
+        textOp(table, 0, 0, 'first'),
+      )
+      void h.view.result.current.applyTableOp(
+        TABLE_ID,
+        textOp(table, 0, 0, 'second'),
+      )
+    })
+    act(() => {
+      h.socket.receive(
+        'element:table-op-applied',
+        applied(textOp(table, 0, 0, 'bob'), 2),
+      )
+    })
+    expect(textAt(h, 0, 0)).toBe('second')
+  })
+
+  it('fetches the element, instead of guessing, when a peer op skips a revision', () => {
+    const record = tableRecord()
+    const h = setup([record])
+    const table = h.scene.byId.get(TABLE_ID)!.table!
+    act(() => {
+      h.socket.receive(
+        'element:table-op-applied',
+        applied(textOp(table, 1, 1, 'late'), 3),
+      )
+    })
+    expect(textAt(h, 1, 1)).toBeUndefined()
+    expect(h.socket.sent[0]).toMatchObject({
+      event: 'element:sync',
+      data: { elementId: TABLE_ID },
+    })
+    const full = applyTableOp(
+      applyTableOp(table, textOp(table, 0, 1, 'missed')).table,
+      textOp(table, 1, 1, 'late'),
+    ).table
+    act(() =>
+      h.socket.ackLast({
+        ok: true,
+        entity: { ...record, revision: 3, props: { kind: 'table', table: full } },
+      }),
+    )
+    expect(textAt(h, 0, 1)).toBe('missed')
+    expect(textAt(h, 1, 1)).toBe('late')
+    expect(h.view.result.current.getRevision(TABLE_ID)).toBe(3)
+  })
+
+  it('fetches the element when the peer op does not fit the confirmed table', () => {
+    const h = setup([tableRecord()])
+    const table = h.scene.byId.get(TABLE_ID)!.table!
+    act(() => {
+      h.socket.receive(
+        'element:table-op-applied',
+        applied({ type: 'removeRow', rowId: 'no-such-row' }, 2),
+      )
+    })
+    expect(h.socket.sent[0].event).toBe('element:sync')
+    expect(table.rows).toHaveLength(2)
+  })
+
+  it('ignores a peer op that the confirmed table already has', () => {
+    const h = setup([tableRecord()])
+    const table = h.scene.byId.get(TABLE_ID)!.table!
+    act(() => {
+      h.socket.receive(
+        'element:table-op-applied',
+        applied(textOp(table, 1, 1, 'old'), 1),
+      )
+    })
+    expect(textAt(h, 1, 1)).toBeUndefined()
+    expect(h.socket.sent).toHaveLength(0)
+  })
+
+  it('fetches the element when a non-table update arrives after a missed table op', () => {
+    const h = setup([tableRecord()])
+    act(() => {
+      h.socket.receive('element:updated', {
+        elementId: TABLE_ID,
+        positionX: 400,
+        updatedBy: 'bob',
+        revision: 3,
+      })
+    })
+    expect(h.socket.sent[0].event).toBe('element:sync')
+    expect(h.view.result.current.getRevision(TABLE_ID)).toBe(1)
+  })
+})
+
+describe('applyTableOp — expect and a table whose create is in flight', () => {
+  const TABLE_ID = '55555555-5555-4555-8555-555555555555'
+  const SERVER_TABLE_ID = '66666666-6666-4666-8666-666666666666'
+
+  function makeTable() {
+    let n = 0
+    return createTable(2, 2, () => `id-${++n}`)
+  }
+
+  it('sends the contested-check expectation with the op', () => {
+    const table = makeTable()
+    const h = setup([
+      makeRecord({
+        id: TABLE_ID,
+        kind: 'table',
+        width: 240,
+        height: 80,
+        props: { kind: 'table', table },
+      }),
+    ])
+    const expectation = [{ rowId: 'id-1', colId: 'id-3', text: 'new' }]
+    act(() => {
+      void h.view.result.current.applyTableOp(
+        TABLE_ID,
+        { type: 'setCellText', rowId: 'id-1', colId: 'id-3', text: 'old' },
+        { expect: expectation },
+      )
+    })
+    expect(h.socket.sent[0].data.expect).toEqual(expectation)
+  })
+
+  it('holds an op typed before the create ack and re-issues it on the real id', async () => {
+    const table = makeTable()
+    const h = setup([])
+    const drawn = makeElement({
+      id: TEMP_ID,
+      kind: 'table',
+      width: 240,
+      height: 80,
+      table,
+    })
+    h.applyLocally((scene) => ({
+      elements: [...scene.elements, drawn],
+      byId: new Map(scene.byId).set(drawn.id, drawn),
+    }))
+    act(() => {
+      void h.view.result.current.createElement(drawn)
+    })
+    let early: any
+    act(() => {
+      void h.view.result.current
+        .applyTableOp(TEMP_ID, {
+          type: 'setCellText',
+          rowId: 'id-1',
+          colId: 'id-3',
+          text: 'typed early',
+        })
+        .then((r) => (early = r))
+    })
+    // Nothing the server can address yet, but the user already sees the text.
+    expect(h.socket.sent.map((entry) => entry.event)).toEqual([
+      'element:create',
+    ])
+    expect(h.scene.byId.get(TEMP_ID)?.table?.cells['id-1:id-3']?.text).toBe(
+      'typed early',
+    )
+
+    act(() =>
+      h.socket.sent[0].ack?.({
+        ok: true,
+        entity: makeRecord({
+          id: SERVER_TABLE_ID,
+          kind: 'table',
+          width: 240,
+          height: 80,
+          props: { kind: 'table', table },
+        }),
+      }),
+    )
+    await Promise.resolve()
+    expect(h.socket.sent.map((entry) => entry.event)).toEqual([
+      'element:create',
+      'element:table-op',
+    ])
+    expect(h.socket.sent[1].data).toMatchObject({
+      elementId: SERVER_TABLE_ID,
+      op: { type: 'setCellText', text: 'typed early' },
+    })
+    // The op resolves with the server's answer and the real id once the queue
+    // drains, so the caller can still record it as an undo entry.
+    expect(early).toBeUndefined()
+    const inverse = {
+      type: 'setCellText',
+      rowId: 'id-1',
+      colId: 'id-3',
+      text: '',
+    }
+    await act(async () => {
+      h.socket.sent[1].ack?.({
+        ok: true,
+        entity: makeRecord({
+          id: SERVER_TABLE_ID,
+          kind: 'table',
+          width: 240,
+          height: 80,
+          props: { kind: 'table', table },
+        }),
+        inverse,
+      })
+      await Promise.resolve()
+    })
+    expect(early).toMatchObject({
+      ok: true,
+      elementId: SERVER_TABLE_ID,
+      inverse,
+    })
+  })
+
+  it('resolves a queued op as refused when its create fails', async () => {
+    const table = makeTable()
+    const h = setup([])
+    const drawn = makeElement({
+      id: TEMP_ID,
+      kind: 'table',
+      width: 240,
+      height: 80,
+      table,
+    })
+    h.applyLocally((scene) => ({
+      elements: [...scene.elements, drawn],
+      byId: new Map(scene.byId).set(drawn.id, drawn),
+    }))
+    act(() => {
+      void h.view.result.current.createElement(drawn)
+    })
+    let early: any
+    act(() => {
+      void h.view.result.current
+        .applyTableOp(TEMP_ID, { type: 'removeRow', rowId: 'id-1' })
+        .then((r) => (early = r))
+    })
+    await act(async () => {
+      h.socket.sent[0].ack?.({ ok: false, code: 'VALIDATION_ERROR' })
+      await Promise.resolve()
+    })
+    expect(early).toEqual({ ok: false })
+    expect(h.socket.sent.map((entry) => entry.event)).toEqual([
+      'element:create',
+    ])
+  })
+
+  it('leaves the scene alone, instead of throwing, when the local table cannot take the op', () => {
+    const table = makeTable()
+    const h = setup([
+      makeRecord({
+        id: TABLE_ID,
+        kind: 'table',
+        width: 240,
+        height: 80,
+        props: { kind: 'table', table },
+      }),
+    ])
+    expect(() => {
+      act(() => {
+        void h.view.result.current.applyTableOp(TABLE_ID, {
+          type: 'removeRow',
+          rowId: 'no-such-row',
+        })
+      })
+    }).not.toThrow()
+    expect(h.scene.byId.get(TABLE_ID)?.table?.rows).toHaveLength(2)
+    expect(h.socket.sent[0].event).toBe('element:table-op')
+  })
+})
+
+describe('applyTableOp — a burst of ops in flight', () => {
+  const TABLE_ID = '55555555-5555-4555-8555-555555555555'
+
+  it('keeps the later optimistic op when the earlier ack arrives first', () => {
+    let n = 0
+    const table = createTable(1, 1, () => `id-${++n}`)
+    const record = makeRecord({
+      id: TABLE_ID,
+      kind: 'table',
+      width: 120,
+      height: 40,
+      props: { kind: 'table', table },
+    })
+    const h = setup([record])
+    const first = {
+      type: 'setCellText' as const,
+      rowId: 'id-1',
+      colId: 'id-2',
+      text: 'a',
+    }
+    const second = {
+      type: 'insertRow' as const,
+      afterRowId: 'id-1',
+      row: { id: 'row-new', height: 40 },
+    }
+    act(() => {
+      void h.view.result.current.applyTableOp(TABLE_ID, first)
+      void h.view.result.current.applyTableOp(TABLE_ID, second)
+    })
+    expect(h.scene.byId.get(TABLE_ID)?.table?.rows).toHaveLength(2)
+
+    const afterFirst = applyTableOp(table, first)
+    act(() =>
+      h.socket.sent[0].ack?.({
+        ok: true,
+        entity: {
+          ...record,
+          revision: 2,
+          props: { kind: 'table', table: afterFirst.table },
+        },
+        inverse: afterFirst.inverse,
+      }),
+    )
+    // The server's table, as of the first op, has no new row yet.
+    expect(h.scene.byId.get(TABLE_ID)?.table?.rows).toHaveLength(2)
+
+    const afterSecond = applyTableOp(afterFirst.table, second)
+    act(() =>
+      h.socket.sent[1].ack?.({
+        ok: true,
+        entity: {
+          ...record,
+          revision: 3,
+          props: { kind: 'table', table: afterSecond.table },
+        },
+        inverse: afterSecond.inverse,
+      }),
+    )
+    expect(h.scene.byId.get(TABLE_ID)?.table?.rows).toHaveLength(2)
+    expect(h.view.result.current.getRevision(TABLE_ID)).toBe(3)
   })
 })

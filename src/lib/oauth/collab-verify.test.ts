@@ -40,13 +40,20 @@ async function mintCollabJWT(
     aud?: string | Array<string>
     sub?: string
     exp?: number
+    nbf?: number
+    tokenUse?: string | null
   } = {},
 ) {
   const now = Math.floor(Date.now() / 1000)
-  let jwt = new SignJWT({ sub: overrides.sub ?? 'user-123' })
+  let jwt = new SignJWT({
+    sub: overrides.sub ?? 'user-123',
+    ...(overrides.tokenUse === null
+      ? {}
+      : { token_use: overrides.tokenUse ?? 'collab' }),
+  })
     .setProtectedHeader({ alg: 'RS256', kid })
     .setIssuedAt(now)
-    .setNotBefore(now)
+    .setNotBefore(overrides.nbf ?? now)
 
   if (overrides.iss !== undefined) {
     jwt = jwt.setIssuer(overrides.iss)
@@ -55,7 +62,7 @@ async function mintCollabJWT(
   }
 
   if (overrides.aud !== undefined) {
-    jwt = jwt.setAudience(overrides.aud as string)
+    jwt = jwt.setAudience(overrides.aud)
   } else {
     jwt = jwt.setAudience(TEST_COLLAB_URI)
   }
@@ -110,7 +117,7 @@ describe('TC-CT-05: missing sub rejected', () => {
   it('throws when sub claim is absent', async () => {
     // Build a JWT with no sub by overriding after construction
     const now = Math.floor(Date.now() / 1000)
-    const token = await new SignJWT({}) // no sub
+    const token = await new SignJWT({ token_use: 'collab' }) // no sub
       .setProtectedHeader({ alg: 'RS256', kid })
       .setIssuer(TEST_ISSUER)
       .setAudience(TEST_COLLAB_URI)
@@ -119,5 +126,63 @@ describe('TC-CT-05: missing sub rejected', () => {
       .setExpirationTime(now + 120)
       .sign(privateKey)
     await expect(validateCollabToken(token)).rejects.toThrow()
+  })
+})
+
+// M1: an OAuth-flow access token (aud may even match) lacks token_use=collab
+describe('M1: token_use=collab is required', () => {
+  it('rejects a token with the right aud/iss but no token_use claim', async () => {
+    const token = await mintCollabJWT({ tokenUse: null })
+    await expect(validateCollabToken(token)).rejects.toThrow()
+  })
+
+  it('rejects a token with a different token_use value', async () => {
+    const token = await mintCollabJWT({ tokenUse: 'access' })
+    await expect(validateCollabToken(token)).rejects.toThrow()
+  })
+
+  it('rejects an OAuth-flow-shaped access token (sub+scope, aud=collab)', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    const token = await new SignJWT({ sub: 'user-1', scope: 'whiteboard:read' })
+      .setProtectedHeader({ alg: 'RS256', kid })
+      .setIssuer(TEST_ISSUER)
+      .setAudience(TEST_COLLAB_URI)
+      .setIssuedAt(now)
+      .setNotBefore(now)
+      .setExpirationTime(now + 600)
+      .sign(privateKey)
+    await expect(validateCollabToken(token)).rejects.toThrow()
+  })
+})
+
+// The verifying clock may run behind the minting clock (a measured +14.7 s
+// step on the dev host): nbf has a 30 s leeway, exp only 5 s.
+describe('clock leeway', () => {
+  const nowSeconds = () => Math.floor(Date.now() / 1000)
+
+  it('accepts a token whose nbf is 15 s in the future', async () => {
+    const token = await mintCollabJWT({ nbf: nowSeconds() + 15 })
+    await expect(validateCollabToken(token)).resolves.toMatchObject({
+      sub: 'user-123',
+    })
+  })
+
+  it('rejects a token whose nbf is 2 min in the future', async () => {
+    const token = await mintCollabJWT({ nbf: nowSeconds() + 120 })
+    await expect(validateCollabToken(token)).rejects.toThrow()
+  })
+
+  it('accepts a token that expired 2 s ago', async () => {
+    const token = await mintCollabJWT({ exp: nowSeconds() - 2 })
+    await expect(validateCollabToken(token)).resolves.toMatchObject({
+      sub: 'user-123',
+    })
+  })
+
+  it('rejects a token that expired 15 s ago', async () => {
+    const token = await mintCollabJWT({ exp: nowSeconds() - 15 })
+    await expect(validateCollabToken(token)).rejects.toMatchObject({
+      code: 'ERR_JWT_EXPIRED',
+    })
   })
 })

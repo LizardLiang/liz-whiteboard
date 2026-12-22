@@ -500,3 +500,27 @@ export function isOriginAllowed(
   if (originHost !== requestHost) return false
   return !isProduction(env) || configuredHosts(env).has(requestHost)
 }
+
+/**
+ * A cookie-authenticated socket handshake needs proof that it came from one of
+ * our own pages: an allowed Origin, or, when the browser left Origin out of a
+ * same-origin request, `Sec-Fetch-Site: same-origin` or `none`. A handshake
+ * that authenticates with a bearer token carries no ambient credential and does
+ * not use this rule.
+ */
+export function isCookieHandshakeOriginOk(
+  headers: {
+    origin?: string
+    host?: string
+    'sec-fetch-site'?: string
+  },
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (headers.origin !== undefined) {
+    return (
+      headers.origin !== '' && isOriginAllowed(headers.origin, headers.host, env)
+    )
+  }
+  const site = headers['sec-fetch-site']
+  return site === 'same-origin' || site === 'none'
+}

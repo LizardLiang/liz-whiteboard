@@ -9,6 +9,7 @@
 // starts clean on the next run.
 //
 // Depends on e2e/seed.ts having created the user and project first.
+import './busy-report'
 import { Database } from 'bun:sqlite'
 import { IDS } from './fixtures'
 
@@ -17,7 +18,7 @@ const DB_PATH =
 
 const db = new Database(DB_PATH)
 db.exec('PRAGMA foreign_keys = ON')
-db.exec('PRAGMA busy_timeout = 5000')
+db.exec('PRAGMA busy_timeout = 30000')
 const now = Date.now()
 
 // Deleting the boards cascades their tables, columns, relationships — and any
@@ -32,6 +33,9 @@ function board(id: string, name: string) {
   ).run(id, name, IDS.project, null, null, null, now, now)
 }
 
+// Height is NULL, as for tables created in the UI: the node wrapper then sizes to
+// its content, so a reference node placed beside the table is not covered by an
+// oversized wrapper.
 function table(
   id: string,
   whiteboardId: string,
@@ -41,7 +45,7 @@ function table(
 ) {
   db.query(
     'INSERT INTO "DiagramTable" (id, whiteboardId, name, description, positionX, positionY, width, height, createdAt, updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?)',
-  ).run(id, whiteboardId, name, null, x, y, 240, 160, now, now)
+  ).run(id, whiteboardId, name, null, x, y, 240, null, now, now)
 }
 
 function col(

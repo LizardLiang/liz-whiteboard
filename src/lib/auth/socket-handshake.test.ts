@@ -70,7 +70,7 @@ describe('authenticateSocketHandshake: what the client is told', () => {
 
   function handshake(cookie = 'session_token=tok', token?: string) {
     return {
-      handshake: { auth: token ? { token } : {}, headers: { cookie } },
+      handshake: { auth: token ? { token } : {}, headers: { cookie, 'sec-fetch-site': 'same-origin' } },
       data: {} as Record<string, unknown>,
     }
   }

@@ -396,7 +396,7 @@ describe('untrustedCookiePlan: a plain cookie is never honoured on an https host
     untrustedCookiePlan(new Request('http://app/', { headers }), {
       ...env,
       ...extra,
-    } as NodeJS.ProcessEnv)
+    })
   const https = { host: 'board.example.com' }
 
   it('clears the plain cookie once and ends its session, never promotes it', () => {
@@ -480,7 +480,7 @@ describe('hasConflictingSessionCookies', () => {
   const conflict = (headers: Record<string, string>) =>
     hasConflictingSessionCookies(new Request('http://app/', { headers }), {
       CLIENT_URL: 'https://board.example.com',
-    } as NodeJS.ProcessEnv)
+    })
 
   it('is true for two plain cookies on a plain-http host only', () => {
     const two = 'session_token=a; session_token=b'
@@ -669,7 +669,7 @@ describe('serializeSetCookie: the one place a Set-Cookie is built', () => {
         'tok; Path=/x',
         false,
         new Request('http://localhost/', { headers: { host: 'localhost' } }),
-        { NODE_ENV: 'test' } as NodeJS.ProcessEnv,
+        { NODE_ENV: 'test' },
       ),
     ).toThrow('unsafe')
   })

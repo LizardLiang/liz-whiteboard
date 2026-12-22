@@ -37,7 +37,8 @@ export function useCanvasMode(): boolean {
 export interface InitialEditingField {
   tableId: string
   columnId?: string
-  field?: 'name' | 'dataType'
+  /** `'tableName'` opens the table header's inline rename editor (no columnId). */
+  field?: 'name' | 'dataType' | 'tableName'
 }
 
 /**
@@ -70,7 +71,7 @@ export interface CanvasEditContextValue {
   requestEdit: (
     tableId: string,
     columnId?: string,
-    field?: 'name' | 'dataType',
+    field?: 'name' | 'dataType' | 'tableName',
   ) => void
   /**
    * Open a canvas header icon's popover/panel in place (no edit overlay).
@@ -82,6 +83,13 @@ export interface CanvasEditContextValue {
     kind: AffordanceRequest['kind'],
     columnId?: string,
   ) => void
+  /**
+   * Mark `request` as handled. The canvas clears the stored request when it
+   * is still the current one, so a TableNode that unmounts and remounts
+   * (viewport culling) never sees, and never replays, a request that was
+   * already handled.
+   */
+  consumeAffordance: (request: AffordanceRequest) => void
   /** Close the overlay entirely (pane click, Escape). */
   exitEdit: () => void
   /**
@@ -101,7 +109,7 @@ export interface CanvasEditContextValue {
   registerEditPress: (
     tableId: string,
     columnId?: string,
-    field?: 'name' | 'dataType',
+    field?: 'name' | 'dataType' | 'tableName',
   ) => void
   /**
    * Cancel any in-flight double-press tracking (LizMeter #53 drag guard).
@@ -123,6 +131,7 @@ export const CanvasEditContext = createContext<CanvasEditContextValue>({
   affordanceRequest: null,
   requestEdit: noop,
   requestAffordance: noop,
+  consumeAffordance: noop,
   exitEdit: noop,
   registerEditPress: noop,
   cancelEditPress: noop,

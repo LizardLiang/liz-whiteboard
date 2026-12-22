@@ -255,16 +255,50 @@ export function trustedForwardedProto(
   return entries.length > 0 ? entries[entries.length - 1] : null
 }
 /**
+ * Header a server entry writes the TCP peer address into, for a runtime whose
+ * Request does not carry the socket (the Vite dev server builds it in a worker).
+ */
+export const PEER_IP_HEADER = 'x-liz-peer-ip'
+
+interface PeerStampTarget {
+  headers: Record<string, string | Array<string> | undefined>
+  rawHeaders: Array<string>
+  socket: { remoteAddress?: string }
+}
+
+/**
+ * Record the direct TCP peer as PEER_IP_HEADER on a Node request, replacing any
+ * value the client sent. Every server entry that serves requests calls this, so
+ * requestPeer never reads a value a client wrote. It writes `rawHeaders` as well
+ * as `headers`: srvx builds the web Request that reaches the server functions
+ * from `rawHeaders`.
+ */
+export function stampPeerIp(req: PeerStampTarget): void {
+  const peer = req.socket.remoteAddress ?? ''
+  req.headers[PEER_IP_HEADER] = peer
+  for (let i = req.rawHeaders.length - 2; i >= 0; i -= 2) {
+    if (req.rawHeaders[i].toLowerCase() === PEER_IP_HEADER) {
+      req.rawHeaders.splice(i, 2)
+    }
+  }
+  req.rawHeaders.push(PEER_IP_HEADER, peer)
+}
+
+/**
  * The TCP peer of a request: the address the server's socket saw, which the
- * client cannot write. Null when the runtime does not expose it, which the
- * callers treat as "not a trusted proxy".
+ * client cannot write. It comes from the runtime's Request, or else from the
+ * stamp the server entry wrote (stampPeerIp). Null when neither is there, which
+ * the callers treat as "not a trusted proxy".
  */
 export function requestPeer(request: Request): string | null {
   const carrier = request as Request & {
     ip?: unknown
     runtime?: { node?: { req?: { socket?: { remoteAddress?: unknown } } } }
   }
-  const peer = carrier.ip ?? carrier.runtime?.node?.req?.socket?.remoteAddress
+  const peer =
+    carrier.ip ??
+    carrier.runtime?.node?.req?.socket?.remoteAddress ??
+    request.headers.get(PEER_IP_HEADER)
   return typeof peer === 'string' && peer !== '' ? peer : null
 }
 
@@ -367,11 +401,18 @@ export function assertTrustedProxyConfig(
 export function trustedProxyWarnings(
   env: NodeJS.ProcessEnv = process.env,
 ): Array<string> {
-  return parseTrustedProxies(env.TRUSTED_PROXY_IPS)
+  const retired = env.TRUSTED_PROXIES?.trim()
+    ? [
+        'TRUSTED_PROXIES is not read. List the address of the proxy in front of the app in TRUSTED_PROXY_IPS; ' +
+          'until then no proxy is trusted and every client behind one shares its rate-limit bucket.',
+      ]
+    : []
+  const ranges = parseTrustedProxies(env.TRUSTED_PROXY_IPS)
     .proxies.filter((p) => p.mask !== ALL_BITS)
     .map(
       (p) =>
         `TRUSTED_PROXY_IPS entry ${JSON.stringify(p.entry)} is a range, not one address: every address in it is believed when it sends X-Forwarded-For. ` +
         "Use the proxy's exact address, and keep a range clear of the network gateway and of every address clients arrive from.",
     )
+  return [...retired, ...ranges]
 }

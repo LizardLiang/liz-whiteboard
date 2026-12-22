@@ -9,17 +9,25 @@
  * Usage: bun run server.prod.ts
  */
 import { createServer } from 'node:http'
-import { dirname, extname, join } from 'node:path'
-import { readFile, stat } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 // @ts-expect-error — Nitro build output has no type declarations
 import { middleware } from './.output/server/index.mjs'
 import { initializeSocketIO } from './src/routes/api/collaboration'
-import { ensureDefaultCsp } from './src/lib/csp'
+import { startSanitizeStoredAssets } from './src/lib/canvas-asset/sanitize-stored'
+import { serveStatic } from './src/lib/serve-static'
+import { stampPeerIp } from './src/lib/net/proxy'
+import {
+  bodyLimitForPath,
+  buildSecurityHeaders,
+  checkBodyLimit,
+  generateCspNonce,
+  maxBodyBytes,
+  stampCspNonce,
+} from './src/lib/security-headers'
 import { decodeRequestPath } from './src/lib/request-path'
 import { assertDeploymentOriginsOrExit } from './src/lib/net/origins'
 import { assertOAuthKeysOrExit } from './src/lib/oauth/boot-check'
-import type { ServerResponse } from 'node:http'
 
 const port = Number(process.env.PORT) || 3000
 const host = process.env.HOST || '0.0.0.0'
@@ -30,62 +38,27 @@ const host = process.env.HOST || '0.0.0.0'
 const scriptDir = dirname(fileURLToPath(import.meta.url))
 const publicDir = join(scriptDir, '.output', 'public')
 
-const MIME_TYPES: Record<string, string> = {
-  '.css': 'text/css',
-  '.js': 'application/javascript',
-  '.mjs': 'application/javascript',
-  '.json': 'application/json',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.svg': 'image/svg+xml',
-  '.ico': 'image/x-icon',
-  '.woff': 'font/woff',
-  '.woff2': 'font/woff2',
-  '.ttf': 'font/ttf',
-  '.webp': 'image/webp',
-  '.webm': 'video/webm',
-  '.txt': 'text/plain',
-  '.xml': 'application/xml',
-  '.webmanifest': 'application/manifest+json',
-}
-
-async function serveStatic(
-  pathname: string,
-  res: ServerResponse,
-): Promise<boolean> {
-  // Prevent directory traversal
-  if (pathname.includes('..')) return false
-
-  const filePath = join(publicDir, pathname)
-  try {
-    const fileStat = await stat(filePath)
-    if (!fileStat.isFile()) return false
-
-    const ext = extname(filePath)
-    const contentType = MIME_TYPES[ext] || 'application/octet-stream'
-    const content = await readFile(filePath)
-
-    // Immutable cache for hashed assets, short cache for others
-    const cacheControl = pathname.startsWith('/assets/')
-      ? 'public, max-age=31536000, immutable'
-      : 'public, max-age=3600'
-
-    res.writeHead(200, {
-      'Content-Type': contentType,
-      'Content-Length': content.length,
-      'Cache-Control': cacheControl,
-    })
-    res.end(content)
-    return true
-  } catch {
-    return false
-  }
-}
+const bodyLimit = maxBodyBytes()
 
 const server = createServer(async (req, res) => {
   try {
+    // Stamp the TCP peer address, overwriting anything the client sent, so a
+    // Request that does not carry the socket still knows its peer
+    // (src/lib/net/proxy.ts requestPeer).
+    stampPeerIp(req)
+
+    // Security headers on every response (static and SSR, errors included).
+    // The CSP nonce is fresh per request and handed to the SSR handler in a
+    // request header (overwriting any client value) so the router stamps it
+    // on every inline script it streams.
+    const nonce = generateCspNonce()
+    stampCspNonce(req, nonce)
+    for (const [name, value] of Object.entries(
+      buildSecurityHeaders(process.env, nonce),
+    )) {
+      res.setHeader(name, value)
+    }
+
     // A request line or Host header that does not parse is the client's
     // mistake: answer 400, never let it throw out of this callback.
     const pathname = decodeRequestPath(req.url, req.headers.host)
@@ -94,11 +67,26 @@ const server = createServer(async (req, res) => {
       res.end('Bad Request')
       return
     }
+
+    // Bound the request body before anything reads it.
+    const verdict = checkBodyLimit(
+      req.method ?? 'GET',
+      req.headers,
+      bodyLimitForPath(pathname, bodyLimit),
+    )
+    if (verdict !== 'ok') {
+      res.writeHead(verdict === 'too-large' ? 413 : 411, {
+        'Content-Type': 'text/plain',
+        Connection: 'close',
+      })
+      res.end(verdict === 'too-large' ? 'Payload Too Large' : 'Length Required')
+      req.resume()
+      return
+    }
+
     // Try serving static files first (bypasses SSR auth)
-    const served = await serveStatic(pathname, res)
+    const served = await serveStatic(req, res, publicDir)
     if (!served) {
-      // routeRules never reach a redirect or an error page; see src/lib/csp.ts.
-      ensureDefaultCsp(res)
       await middleware(req, res)
     }
   } catch (error) {
@@ -148,4 +136,5 @@ server.listen(port, host, () => {
     console.error('[server] uncaught exception', error)
   })
   console.log(`Server listening on http://${host}:${port}`)
+  startSanitizeStoredAssets()
 })

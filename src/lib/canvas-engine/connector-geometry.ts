@@ -27,12 +27,25 @@
 // magnification. Two answers to "where does this line run", but only one
 // derivation: the polyline is sampled FROM the curve, never derived beside it.
 //
+// A `straight` connector that arrives at a rect or rounded-rect face at a
+// shallow angle bends over its last stretch: a straight segment from the
+// source to a tangent point P, then a circular arc that ends at the tip and
+// meets the face at `ARROW_MIN_INCIDENCE`. The straight part leaves the source
+// along the tangent to that circle, so the line turns once and in one
+// direction, like a J. `connectorTail` hands the renderer the segment and the
+// arc as one cubic, and the polyline is the straight part plus a sample of
+// the same cubic.
+//
 // Pure module: no React, no DOM, no database, no canvas context.
 
+import { isOutlinedShapeKind } from './scene'
+import { routeOrthogonal } from './elbow-router'
+import type { RouteBox, RouteCause, RoutePort } from './elbow-router'
 import type { Point } from './camera'
 import type { WorldRect } from './hit-test'
 import type {
   CanvasConnectorRouting,
+  CanvasElementKind,
   ConnectorAnchor,
   ConnectorAttach,
 } from './scene'
@@ -50,8 +63,17 @@ import type {
  * point rather than the pair being all-or-nothing.
  */
 export type EndpointGeometry =
-  | { rect: WorldRect; attach?: ConnectorAttach }
+  | {
+      rect: WorldRect
+      shape?: CanvasElementKind
+      /** The rounded-rectangle corner radius as drawn (`effectiveCornerRadius`); absent means sharp. */
+      cornerRadius?: number
+      attach?: ConnectorAttach
+    }
   | { point: Point }
+
+/** An end that stands on an element's rect, as opposed to a free point. */
+type RectEnd = Extract<EndpointGeometry, { rect: WorldRect }>
 
 /** True for a free end — one that names no element and carries its own point. */
 function isFree(end: EndpointGeometry): end is { point: Point } {
@@ -67,15 +89,30 @@ function isFree(end: EndpointGeometry): end is { point: Point } {
  */
 function referencePoint(end: EndpointGeometry): Point {
   if (isFree(end)) return end.point
-  return end.attach ? attachPoint(end.rect, end.attach) : rectCentre(end.rect)
+  return end.attach ? landing(end, end.attach) : rectCentre(end.rect)
+}
+
+/** The stored bounding-box attachment, clipped to the end's drawn outline. */
+function landing(end: RectEnd, attach: ConnectorAttach): Point {
+  return clipToOutline(
+    end.rect,
+    end.shape,
+    attachPoint(end.rect, attach),
+    end.cornerRadius,
+  )
 }
 
 /** Where an end actually meets the line, given where the other end is. */
 function resolveEnd(end: EndpointGeometry, other: Point): Point {
   if (isFree(end)) return end.point
-  if (end.attach) return attachPoint(end.rect, end.attach)
+  if (end.attach) return landing(end, end.attach)
   const centre = rectCentre(end.rect)
-  return borderPoint(end.rect, { x: other.x - centre.x, y: other.y - centre.y })
+  return clipToOutline(
+    end.rect,
+    end.shape,
+    borderPoint(end.rect, { x: other.x - centre.x, y: other.y - centre.y }),
+    end.cornerRadius,
+  )
 }
 
 /**
@@ -105,10 +142,13 @@ function departureNormal(
   other: Point,
 ): Point {
   if (!isFree(end)) {
-    // `self` IS the landing point, so `nearestAttach` here is a projection
-    // back onto the edge that point is already on, not a search. It is also
-    // the function a DROP uses to choose a side, which is what stops a dropped
-    // end and a derived one ever disagreeing about which face they mean.
+    // For a shaped end `self` is the outline-clipped point, which sits inside
+    // the bbox, so `nearestAttach` picks the NEAREST bbox face — not
+    // necessarily the face the centre ray crossed (a 200x100 diamond aimed at
+    // (200,80) clips to (162.5,68.75), whose nearest face is the bottom). That
+    // is acceptable: every bbox-face normal points outward from the ellipse,
+    // diamond and triangle outlines alike. It is also the function a DROP uses
+    // to choose a side, so a dropped end and a derived one agree on the face.
     return anchorNormal(attachSide(end.attach ?? nearestAttach(end.rect, self)))
   }
   const dx = self.x - other.x
@@ -207,6 +247,32 @@ const MIDPOINT_PER_CONTROL_OFFSET = 0.75
  * head would have grown as it opened instead of just opening.
  */
 const ARROW_HALF_ANGLE = Math.PI / 4
+
+/**
+ * The shallowest angle, in radians, a straight connector's tail makes with the
+ * face it lands on.
+ *
+ * A barb sits `ARROW_HALF_ANGLE` off the shaft, so a head arriving shallower
+ * than that lays its face-side barb flat along the border or inside the shape,
+ * where the outline stroke covers it and the chevron reads as one line. 15°
+ * past the half-angle holds that barb visibly off the border.
+ */
+const ARROW_MIN_INCIDENCE = ARROW_HALF_ANGLE + Math.PI / 12
+
+/** The arc length, in world units, of the tail that bends into a face. */
+const TAIL_LENGTH = 36
+
+/** The largest share of the connector's length the bent tail's arc may take. */
+const TAIL_MAX_SHARE = 0.4
+
+/** The largest turn, in radians, from the straight part into the arrival. */
+const TAIL_MAX_TURN = Math.PI / 2
+
+/** Radius refinements `tailOf` runs per fit. It halves the radius up to twice this many times. */
+const TAIL_FIT_STEPS = 8
+
+/** Segments the tail is sampled into for the polyline. */
+const TAIL_SAMPLES = 12
 
 /**
  * How far an elbow or curve pushes straight out of an anchored edge before it
@@ -352,6 +418,105 @@ function compact(points: Array<Point>): Array<Point> {
 }
 
 /**
+ * Pull a point on a rect's border in toward the shape's DRAWN outline, along
+ * the ray from the rect centre through that point.
+ *
+ * The outlines match `render.ts` tracing and the containment tests in
+ * `hit-test.ts`: an ellipse inscribed in the rect, a diamond through the four
+ * edge midpoints, a triangle with its apex at the top-edge midpoint and its
+ * base along the bottom edge, and a rectangle whose corners are arcs of
+ * `cornerRadius` (the effective radius the renderer and hit-test use).
+ *
+ * A rectangle, text, group or absent kind is the rect itself, and so is a
+ * rectangle point on the straight part of an edge: the SAME point object is
+ * returned, so plain rectangle connectors do not move. Only a point inside a
+ * rounded corner's square is moved, onto the arc.
+ *
+ * The ellipse, diamond and triangle outlines are convex around the centre, so
+ * the ray crosses each exactly once. Solved in normalised coordinates (centre
+ * at the origin, each half-extent 1) so a wide and a tall shape take the same
+ * arithmetic.
+ */
+export function clipToOutline(
+  rect: WorldRect,
+  shape: CanvasElementKind | undefined,
+  point: Point,
+  cornerRadius = 0,
+): Point {
+  if (shape === 'rectangle')
+    return clipToRoundedCorner(rect, cornerRadius, point)
+  if (shape === undefined || !isOutlinedShapeKind(shape)) return point
+  const rx = rect.width / 2
+  const ry = rect.height / 2
+  if (rx <= 0 || ry <= 0) return point
+  const cx = rect.x + rx
+  const cy = rect.y + ry
+  const u = (point.x - cx) / rx
+  const v = (point.y - cy) / ry
+  if (u === 0 && v === 0) return point
+
+  let scale: number
+  if (shape === 'ellipse') {
+    scale = 1 / Math.hypot(u, v)
+  } else if (shape === 'diamond') {
+    scale = 1 / (Math.abs(u) + Math.abs(v))
+  } else {
+    // Triangle: edges |u| = (v + 1) / 2 (apex at v = -1) and the base v = 1.
+    // Each constraint t * k <= c bounds the ray; the tightest positive one wins.
+    scale = Number.POSITIVE_INFINITY
+    const left = u - v / 2
+    const right = -u - v / 2
+    if (left > 0) scale = Math.min(scale, 0.5 / left)
+    if (right > 0) scale = Math.min(scale, 0.5 / right)
+    if (v > 0) scale = Math.min(scale, 1 / v)
+    if (!Number.isFinite(scale)) return point
+  }
+  return { x: cx + u * scale * rx, y: cy + v * scale * ry }
+}
+
+/**
+ * Pull a rect-border point that lies in a rounded corner's square onto the
+ * corner arc, along the ray from the rect centre.
+ *
+ * The corner test is the one `roundedRectContainsPoint` uses: how far the
+ * point lies into each corner region. Zero on either axis means the straight
+ * part of an edge, which returns `point` untouched.
+ */
+function clipToRoundedCorner(
+  rect: WorldRect,
+  cornerRadius: number,
+  point: Point,
+): Point {
+  const radius = Math.min(cornerRadius, rect.width / 2, rect.height / 2)
+  if (!(radius > 0)) return point
+  const left = rect.x + radius
+  const right = rect.x + rect.width - radius
+  const top = rect.y + radius
+  const bottom = rect.y + rect.height - radius
+  const dx = Math.max(left - point.x, point.x - right, 0)
+  const dy = Math.max(top - point.y, point.y - bottom, 0)
+  if (dx === 0 || dy === 0) return point
+
+  // The arc's centre is one radius in from the corner the point is in.
+  const kx = point.x < left ? left : right
+  const ky = point.y < top ? top : bottom
+  const cx = rect.x + rect.width / 2
+  const cy = rect.y + rect.height / 2
+  const ux = point.x - cx
+  const uy = point.y - cy
+  const fx = cx - kx
+  const fy = cy - ky
+  // |f + t*u|^2 = radius^2, taking the larger root: the exit from the shape.
+  const a = ux * ux + uy * uy
+  if (a === 0) return point
+  const b = fx * ux + fy * uy
+  const disc = b * b - a * (fx * fx + fy * fy - radius * radius)
+  if (disc < 0) return point
+  const t = Math.min(1, (-b + Math.sqrt(disc)) / a)
+  return { x: cx + ux * t, y: cy + uy * t }
+}
+
+/**
  * Where a ray leaving `rect`'s centre in direction `d` crosses the rect's
  * border.
  *
@@ -378,6 +543,19 @@ export function borderPoint(rect: WorldRect, d: Point): Point {
 }
 
 /**
+ * The attachment on `rect`'s border along the ray from its centre toward
+ * `toward`. Routed through `nearestAttach` so float rounding in `borderPoint`
+ * cannot leave the value outside [0, 1] or off the face the ray hit.
+ */
+export function radialAttach(rect: WorldRect, toward: Point): ConnectorAttach {
+  const centre = rectCentre(rect)
+  return nearestAttach(
+    rect,
+    borderPoint(rect, { x: toward.x - centre.x, y: toward.y - centre.y }),
+  )
+}
+
+/**
  * The two points a straight connector runs between, or null when there is no
  * sensible line to draw.
  *
@@ -401,20 +579,26 @@ export function endpoints(
     // rather than folded into the general path below: this is what every
     // pre-existing connector still takes, and its overlap-inversion null is a
     // behaviour a "resolve each end against the other" variant quietly loses.
-    const a = rectCentre((source as { rect: WorldRect }).rect)
-    const b = rectCentre((target as { rect: WorldRect }).rect)
+    const a = rectCentre((source as RectEnd).rect)
+    const b = rectCentre((target as RectEnd).rect)
     const dx = b.x - a.x
     const dy = b.y - a.y
     if (dx === 0 && dy === 0) return null
 
-    const from = borderPoint((source as { rect: WorldRect }).rect, {
-      x: dx,
-      y: dy,
-    })
-    const to = borderPoint((target as { rect: WorldRect }).rect, {
-      x: -dx,
-      y: -dy,
-    })
+    const src = source as RectEnd
+    const tgt = target as RectEnd
+    const from = clipToOutline(
+      src.rect,
+      src.shape,
+      borderPoint(src.rect, { x: dx, y: dy }),
+      src.cornerRadius,
+    )
+    const to = clipToOutline(
+      tgt.rect,
+      tgt.shape,
+      borderPoint(tgt.rect, { x: -dx, y: -dy }),
+      tgt.cornerRadius,
+    )
     const forward = (to.x - from.x) * dx + (to.y - from.y) * dy
     if (forward <= 0) return null
     return { from, to }
@@ -427,7 +611,550 @@ export function endpoints(
 }
 
 /**
- * A right-angled path.
+ * Padding, in world units, round every box an elbow route avoids: half of
+ * `ANCHOR_STUB`, so every stub tip sits outside its own end's padded box.
+ */
+export const ELBOW_CLEARANCE = ANCHOR_STUB / 2
+
+/** What one 90-degree turn costs an elbow route, in world units of length. */
+export const ELBOW_BEND_COST = 40
+
+/**
+ * The shortest interior segment, in world units, an elbow route takes without
+ * an extra cost: `ANCHOR_STUB`, the length of a stub.
+ */
+export const ELBOW_MIN_SEGMENT = ANCHOR_STUB
+
+/**
+ * What one interior segment shorter than `ELBOW_MIN_SEGMENT` adds to the cost
+ * of an elbow route, in world units of length: ten bends. A route with a
+ * short sideways step wins only when every route without one costs more than
+ * this much extra length and bends.
+ */
+export const ELBOW_SHORT_SEGMENT_COST = 400
+
+/** How far the first search region reaches past the two ends, in world units. */
+export const ELBOW_REGION_MARGIN = 120
+
+/** How far the search region reaches on the second try, in world units. */
+export const ELBOW_REGION_WIDENED = 600
+
+/**
+ * What a route pays, in world units of length, for each shape it enters when
+ * no route avoids every shape. A route that crosses one shape fewer wins
+ * unless its extra length and bends cost more than this, which needs a detour
+ * longer than 5000 world units.
+ */
+export const ELBOW_SOFT_COST = 5000
+
+/** The rect an end occupies: its bounds, or a zero-size rect at a free point. */
+export function endArea(end: EndpointGeometry): WorldRect {
+  return isFree(end)
+    ? { x: end.point.x, y: end.point.y, width: 0, height: 0 }
+    : end.rect
+}
+
+function padded(rect: WorldRect, margin: number): RouteBox {
+  return {
+    x0: rect.x - margin,
+    y0: rect.y - margin,
+    x1: rect.x + rect.width + margin,
+    y1: rect.y + rect.height + margin,
+  }
+}
+
+/** Does `outer` contain all of `inner`? Shared edges count as contained. */
+export function rectContainsRect(outer: WorldRect, inner: WorldRect): boolean {
+  return (
+    inner.x >= outer.x &&
+    inner.y >= outer.y &&
+    inner.x + inner.width <= outer.x + outer.width &&
+    inner.y + inner.height <= outer.y + outer.height
+  )
+}
+
+/** The box round both ends, grown by `margin`. */
+function regionAround(
+  source: EndpointGeometry,
+  target: EndpointGeometry,
+  margin: number,
+): RouteBox {
+  const a = endArea(source)
+  const b = endArea(target)
+  return {
+    x0: Math.min(a.x, b.x) - margin,
+    y0: Math.min(a.y, b.y) - margin,
+    x1: Math.max(a.x + a.width, b.x + b.width) + margin,
+    y1: Math.max(a.y + a.height, b.y + b.height) + margin,
+  }
+}
+
+/**
+ * The widest area an elbow route between these ends can use. Only elements
+ * whose rects meet this area can change the route.
+ */
+export function elbowSearchRegion(
+  source: EndpointGeometry,
+  target: EndpointGeometry,
+): WorldRect {
+  const box = regionAround(source, target, ELBOW_REGION_WIDENED)
+  return {
+    x: box.x0,
+    y: box.y0,
+    width: box.x1 - box.x0,
+    height: box.y1 - box.y0,
+  }
+}
+
+/**
+ * Where a route may start or end on one end. An anchored end has one port at
+ * its attachment. An unanchored rect end has one port at each face midpoint,
+ * and the router picks the cheapest. A free end has one port per direction,
+ * each with an `ANCHOR_STUB` stub, so the arrowhead always sits on a segment
+ * at least that long. On a rect end the stub tip sits `ANCHOR_STUB` past the
+ * face of the bounding box, so it clears the end's padded box for every shape
+ * kind.
+ */
+function routePorts(end: EndpointGeometry, ownBox: number): Array<RoutePort> {
+  const faces = Object.values(ANCHOR_ATTACH)
+  if (isFree(end)) {
+    const { point } = end
+    return faces.map((attach) => {
+      const normal = anchorNormal(attachSide(attach))
+      return {
+        point,
+        stub: {
+          x: point.x + normal.x * ANCHOR_STUB,
+          y: point.y + normal.y * ANCHOR_STUB,
+        },
+        normal,
+        ownBox: -1,
+      }
+    })
+  }
+  const { rect } = end
+  const attaches = end.attach ? [end.attach] : faces
+  return attaches.map((attach) => {
+    const point = landing(end, attach)
+    const normal = anchorNormal(attachSide(attach))
+    const stub =
+      normal.x > 0
+        ? { x: rect.x + rect.width + ANCHOR_STUB, y: point.y }
+        : normal.x < 0
+          ? { x: rect.x - ANCHOR_STUB, y: point.y }
+          : normal.y > 0
+            ? { x: point.x, y: rect.y + rect.height + ANCHOR_STUB }
+            : { x: point.x, y: rect.y - ANCHOR_STUB }
+    return { point, stub, normal, ownBox }
+  })
+}
+
+/**
+ * Why an elbow has no clean route:
+ *   - ends-overlap: the two end rects overlap;
+ *   - the router's causes (`RouteCause`) of the last clean search.
+ */
+export type ElbowCause = 'ends-overlap' | Exclude<RouteCause, 'found'>
+
+/**
+ * What an elbow connector draws:
+ *   - clean: the route enters no obstacle and no end box except through its
+ *     own stub;
+ *   - crossing: no clean route exists, and this route crosses the fewest
+ *     obstacles it can (`ELBOW_SOFT_COST` per obstacle entered) and keeps
+ *     clear of the rest;
+ *   - plain: the plain elbow (`elbowPath`), which ignores every obstacle:
+ *     for overlapping ends, and when the crossing search fails too.
+ * `cause` is null for a clean route. For a crossing route it is why the clean
+ * search failed. For a plain route it is 'ends-overlap' when the end rects
+ * overlap (no search runs), else why the crossing search failed.
+ * The path is frozen: the route cache and the scene memo share it.
+ */
+export interface ElbowPlan {
+  path: ReadonlyArray<Point> | null
+  kind: 'clean' | 'crossing' | 'plain'
+  cause: ElbowCause | null
+}
+
+/**
+ * What an elbow connector between these ends draws among `obstacles`.
+ *
+ * The steps, each search cached (`cachedSearch`):
+ *   1. Overlapping end rects: the plain elbow at once.
+ *   2. Clean search in the ends' bounding box grown by `ELBOW_REGION_MARGIN`
+ *      (the corridor), with the obstacles that meet it.
+ *   3. When step 2 finds the target unreachable or no route, a clean search in
+ *      the box grown by `ELBOW_REGION_WIDENED`. It is skipped when every
+ *      obstacle that meets the widened box lies inside the corridor: then the
+ *      corridor's border is free, every widened route can be moved onto it,
+ *      and the widened search cannot succeed where step 2 failed. Steps 2 and
+ *      3 end the plan with a 'clean' route when one exists.
+ *   4. A soft search in the widened box: obstacles cost `ELBOW_SOFT_COST` to
+ *      enter instead of blocking. When that grid is over the router's size
+ *      cap, the soft search runs in the corridor with only the obstacles that
+ *      meet the corridor. A route confined to the corridor cannot touch an
+ *      obstacle outside it, so dropping those obstacles loses no crossing.
+ *   5. When the soft search fails too: the plain elbow.
+ */
+export function planElbow(
+  source: EndpointGeometry,
+  target: EndpointGeometry,
+  obstacles: ReadonlyArray<WorldRect>,
+): ElbowPlan {
+  if (!isFree(source) && !isFree(target)) {
+    const a = source.rect
+    const b = target.rect
+    const overlap =
+      a.x < b.x + b.width &&
+      a.x + a.width > b.x &&
+      a.y < b.y + b.height &&
+      a.y + a.height > b.y
+    if (overlap) {
+      return {
+        path: plainPath(source, target),
+        kind: 'plain',
+        cause: 'ends-overlap',
+      }
+    }
+  }
+  const corridor = regionAround(source, target, ELBOW_REGION_MARGIN)
+  const near = obstaclesMeeting(obstacles, corridor)
+  const narrow = cachedSearch(STAGE_NARROW, source, target, near)
+  if (narrow.status === 'route') {
+    return { path: narrow.path, kind: 'clean', cause: null }
+  }
+  let cause: ElbowCause = narrow.cause
+  const wide = regionAround(source, target, ELBOW_REGION_WIDENED)
+  const around = obstaclesMeeting(obstacles, wide)
+  if (
+    (cause === 'unreachable' || cause === 'no-route') &&
+    !around.every((rect) => boxHolds(corridor, padded(rect, ELBOW_CLEARANCE)))
+  ) {
+    const widened = cachedSearch(STAGE_WIDE, source, target, around)
+    if (widened.status === 'route') {
+      return { path: widened.path, kind: 'clean', cause: null }
+    }
+    cause = widened.cause
+  }
+  let soft = cachedSearch(STAGE_SOFT_WIDE, source, target, around)
+  if (soft.status === 'none' && soft.cause === 'grid-cap') {
+    soft = cachedSearch(STAGE_SOFT_CORRIDOR, source, target, near)
+  }
+  if (soft.status === 'route') {
+    return { path: soft.path, kind: 'crossing', cause }
+  }
+  return { path: plainPath(source, target), kind: 'plain', cause: soft.cause }
+}
+
+/**
+ * The plain elbow as a frozen path of new points. `elbowPath` can return the
+ * free end's own point object, which belongs to the scene and must not be
+ * frozen.
+ */
+function plainPath(
+  source: EndpointGeometry,
+  target: EndpointGeometry,
+): ReadonlyArray<Point> | null {
+  const path = elbowPath(source, target)
+  return path ? frozen(path.map((point) => ({ x: point.x, y: point.y }))) : null
+}
+
+/**
+ * An elbow route that enters no obstacle and no end rect except through its
+ * own stub, or null (`planElbow` with kind 'clean'). The result is shared
+ * with the route cache and frozen.
+ */
+export function routeElbow(
+  source: EndpointGeometry,
+  target: EndpointGeometry,
+  obstacles: ReadonlyArray<WorldRect>,
+): ReadonlyArray<Point> | null {
+  const plan = planElbow(source, target, obstacles)
+  return plan.kind === 'clean' ? plan.path : null
+}
+
+function boxHolds(outer: RouteBox, inner: RouteBox): boolean {
+  return (
+    inner.x0 >= outer.x0 &&
+    inner.y0 >= outer.y0 &&
+    inner.x1 <= outer.x1 &&
+    inner.y1 <= outer.y1
+  )
+}
+
+/** The obstacles whose padded rect meets `region`. */
+function obstaclesMeeting(
+  obstacles: ReadonlyArray<WorldRect>,
+  region: RouteBox,
+): Array<WorldRect> {
+  const out: Array<WorldRect> = []
+  for (const rect of obstacles) {
+    if (
+      rect.x - ELBOW_CLEARANCE < region.x1 &&
+      rect.x + rect.width + ELBOW_CLEARANCE > region.x0 &&
+      rect.y - ELBOW_CLEARANCE < region.y1 &&
+      rect.y + rect.height + ELBOW_CLEARANCE > region.y0
+    ) {
+      out.push(rect)
+    }
+  }
+  return out
+}
+
+// ── route cache ─────────────────────────────────────────────────────────────
+//
+// Each search result is cached under its whole input: the stage, both ends
+// and every obstacle rect it saw, written as one Float64Array. The map key is
+// a 32-bit FNV-1a hash of that array. A lookup compares the stored array with
+// the new one number by number, so two inputs that share a hash never share a
+// result. The map is kept in least-recently-used order: a hit moves its
+// bucket to the end, and the oldest buckets are dropped while the cache holds
+// more than ROUTE_CACHE_LIMIT entries or more than ROUTE_CACHE_BYTES of input
+// arrays and paths.
+
+const STAGE_NARROW = 1
+const STAGE_WIDE = 2
+const STAGE_SOFT_WIDE = 3
+const STAGE_SOFT_CORRIDOR = 4
+
+/** Search margin and soft mode of each stage. */
+const STAGES: Record<number, { margin: number; soft: boolean }> = {
+  [STAGE_NARROW]: { margin: ELBOW_REGION_MARGIN, soft: false },
+  [STAGE_WIDE]: { margin: ELBOW_REGION_WIDENED, soft: false },
+  [STAGE_SOFT_WIDE]: { margin: ELBOW_REGION_WIDENED, soft: true },
+  [STAGE_SOFT_CORRIDOR]: { margin: ELBOW_REGION_MARGIN, soft: true },
+}
+
+/** A cached search result: a route, or the cause there is none. */
+type SearchResult =
+  | { status: 'route'; path: ReadonlyArray<Point> }
+  | { status: 'none'; cause: Exclude<RouteCause, 'found'> }
+
+interface CacheEntry {
+  input: Float64Array
+  result: SearchResult
+  bytes: number
+}
+
+/** Cache entries kept before the least recently used are dropped. */
+const ROUTE_CACHE_LIMIT = 4096
+
+/** Bytes of input arrays and paths kept before the least recently used are dropped. */
+const ROUTE_CACHE_BYTES = 8 * 1024 * 1024
+
+const routeCache = new Map<number, Array<CacheEntry>>()
+let cacheEntries = 0
+let cacheBytes = 0
+
+/** Numbers each end takes in a cache input. */
+const END_WIDTH = 9
+
+/** A number for each shape kind, assigned on first sight. */
+const shapeCodes = new Map<string, number>()
+
+function shapeCode(shape: string | undefined): number {
+  if (shape === undefined) return 0
+  let code = shapeCodes.get(shape)
+  if (code === undefined) {
+    code = shapeCodes.size + 1
+    shapeCodes.set(shape, code)
+  }
+  return code
+}
+
+function writeEnd(
+  input: Float64Array,
+  at: number,
+  end: EndpointGeometry,
+): void {
+  if (isFree(end)) {
+    input.set([0, end.point.x, end.point.y, 0, 0, 0, 0, -1, -1], at)
+    return
+  }
+  const { rect, attach } = end
+  input.set(
+    [
+      1,
+      rect.x,
+      rect.y,
+      rect.width,
+      rect.height,
+      shapeCode(end.shape),
+      end.cornerRadius ?? 0,
+      attach ? attach.x : -1,
+      attach ? attach.y : -1,
+    ],
+    at,
+  )
+}
+
+function cacheInput(
+  stage: number,
+  source: EndpointGeometry,
+  target: EndpointGeometry,
+  obstacles: ReadonlyArray<WorldRect>,
+): Float64Array {
+  const input = new Float64Array(1 + 2 * END_WIDTH + 4 * obstacles.length)
+  input[0] = stage
+  writeEnd(input, 1, source)
+  writeEnd(input, 1 + END_WIDTH, target)
+  let at = 1 + 2 * END_WIDTH
+  for (const rect of obstacles) {
+    input[at] = rect.x
+    input[at + 1] = rect.y
+    input[at + 2] = rect.width
+    input[at + 3] = rect.height
+    at += 4
+  }
+  return input
+}
+
+/** 32-bit FNV-1a over the bytes of `input`, two 32-bit words per number. */
+function hashInput(input: Float64Array): number {
+  const words = new Uint32Array(
+    input.buffer,
+    input.byteOffset,
+    input.length * 2,
+  )
+  let hash = 0x811c9dc5
+  for (const word of words) hash = Math.imul(hash ^ word, 0x01000193)
+  return hash >>> 0
+}
+
+function sameInput(a: Float64Array, b: Float64Array): boolean {
+  if (a.length !== b.length) return false
+  for (let k = 0; k < a.length; k += 1) if (a[k] !== b[k]) return false
+  return true
+}
+
+function cacheGet(hash: number, input: Float64Array): SearchResult | undefined {
+  const bucket = routeCache.get(hash)
+  const entry = bucket?.find((candidate) => sameInput(candidate.input, input))
+  if (!bucket || !entry) return undefined
+  routeCache.delete(hash)
+  routeCache.set(hash, bucket)
+  return entry.result
+}
+
+function cachePut(
+  hash: number,
+  input: Float64Array,
+  result: SearchResult,
+): void {
+  const bytes =
+    input.byteLength +
+    64 +
+    (result.status === 'route' ? result.path.length * 32 : 0)
+  const bucket = routeCache.get(hash)
+  if (bucket) {
+    routeCache.delete(hash)
+    bucket.push({ input, result, bytes })
+    routeCache.set(hash, bucket)
+  } else {
+    routeCache.set(hash, [{ input, result, bytes }])
+  }
+  cacheEntries += 1
+  cacheBytes += bytes
+  while (
+    (cacheEntries > ROUTE_CACHE_LIMIT || cacheBytes > ROUTE_CACHE_BYTES) &&
+    routeCache.size > 0
+  ) {
+    const oldest = routeCache.keys().next().value as number
+    for (const entry of routeCache.get(oldest)!) {
+      cacheEntries -= 1
+      cacheBytes -= entry.bytes
+    }
+    routeCache.delete(oldest)
+  }
+}
+
+/** A route made read-only: the cache shares it with every caller. */
+function frozen(path: Array<Point>): ReadonlyArray<Point> {
+  for (const point of path) Object.freeze(point)
+  return Object.freeze(path)
+}
+
+/** One search of `planElbow`, from the cache when its whole input was seen before. */
+function cachedSearch(
+  stage: number,
+  source: EndpointGeometry,
+  target: EndpointGeometry,
+  obstacles: ReadonlyArray<WorldRect>,
+): SearchResult {
+  const input = cacheInput(stage, source, target, obstacles)
+  const hash = hashInput(input)
+  const cached = cacheGet(hash, input)
+  if (cached) return cached
+  const { margin, soft } = STAGES[stage]
+  const outcome = searchOutcome(source, target, obstacles, margin, {
+    soft,
+    shortSegmentCost: ELBOW_SHORT_SEGMENT_COST,
+  })
+  const result: SearchResult =
+    outcome.path && outcome.path.length >= 2
+      ? { status: 'route', path: frozen(outcome.path) }
+      : {
+          status: 'none',
+          cause: outcome.cause === 'found' ? 'no-route' : outcome.cause,
+        }
+  cachePut(hash, input, result)
+  return result
+}
+
+/**
+ * One uncached router search between the two ends, in the box round both ends
+ * grown by `margin`, in which every obstacle blocks. The same search
+ * `planElbow` runs (through its cache) for its clean stages, given here for
+ * tests that compare against other settings. `shortSegmentCost` is
+ * the extra cost of an interior segment shorter than `ELBOW_MIN_SEGMENT`;
+ * Infinity forbids such segments.
+ */
+export function searchElbow(
+  source: EndpointGeometry,
+  target: EndpointGeometry,
+  obstacles: ReadonlyArray<WorldRect>,
+  margin: number,
+  shortSegmentCost: number = ELBOW_SHORT_SEGMENT_COST,
+): Array<Point> | null {
+  const { path } = searchOutcome(source, target, obstacles, margin, {
+    soft: false,
+    shortSegmentCost,
+  })
+  return path && path.length >= 2 ? path : null
+}
+
+function searchOutcome(
+  source: EndpointGeometry,
+  target: EndpointGeometry,
+  obstacles: ReadonlyArray<WorldRect>,
+  margin: number,
+  options: { soft: boolean; shortSegmentCost: number },
+) {
+  const boxes: Array<RouteBox> = obstacles.map((rect) =>
+    padded(rect, ELBOW_CLEARANCE),
+  )
+  const sourceBox = isFree(source)
+    ? -1
+    : boxes.push(padded(source.rect, ELBOW_CLEARANCE)) - 1
+  const targetBox = isFree(target)
+    ? -1
+    : boxes.push(padded(target.rect, ELBOW_CLEARANCE)) - 1
+  return routeOrthogonal({
+    sources: routePorts(source, sourceBox),
+    targets: routePorts(target, targetBox),
+    boxes,
+    region: regionAround(source, target, margin),
+    bendCost: ELBOW_BEND_COST,
+    minSegment: ELBOW_MIN_SEGMENT,
+    shortSegmentCost: options.shortSegmentCost,
+    ...(options.soft ? { softCost: ELBOW_SOFT_COST } : {}),
+  })
+}
+
+/**
+ * A right-angled path that ignores every other element: what an elbow draws
+ * for two overlapping ends, or when neither the clean nor the crossing search
+ * of `planElbow` finds a route.
  *
  * With any anchored or free end, it leaves each end along that end's departure
  * direction, runs an `ANCHOR_STUB` clear before turning, and stays orthogonal
@@ -472,8 +1199,10 @@ function elbowPath(
     return path.length >= 2 ? path : null
   }
 
-  const sourceRect = (source as { rect: WorldRect }).rect
-  const targetRect = (target as { rect: WorldRect }).rect
+  const sourceEnd = source as RectEnd
+  const targetEnd = target as RectEnd
+  const sourceRect = sourceEnd.rect
+  const targetRect = targetEnd.rect
   const a = rectCentre(sourceRect)
   const b = rectCentre(targetRect)
   const dx = b.x - a.x
@@ -483,19 +1212,24 @@ function elbowPath(
   if (Math.abs(dx) >= Math.abs(dy)) {
     const fromX = dx >= 0 ? sourceRect.x + sourceRect.width : sourceRect.x
     const toX = dx >= 0 ? targetRect.x : targetRect.x + targetRect.width
-    const from = { x: fromX, y: a.y }
-    const to = { x: toX, y: b.y }
+    // Clipping slides each end along its own horizontal (the ray from the
+    // centre is horizontal), so the path stays orthogonal.
+    const from = clipToOutline(sourceRect, sourceEnd.shape, {
+      x: fromX,
+      y: a.y,
+    })
+    const to = clipToOutline(targetRect, targetEnd.shape, { x: toX, y: b.y })
     if (from.y === to.y) return [from, to]
-    const midX = (fromX + toX) / 2
+    const midX = (from.x + to.x) / 2
     return [from, { x: midX, y: from.y }, { x: midX, y: to.y }, to]
   }
 
   const fromY = dy >= 0 ? sourceRect.y + sourceRect.height : sourceRect.y
   const toY = dy >= 0 ? targetRect.y : targetRect.y + targetRect.height
-  const from = { x: a.x, y: fromY }
-  const to = { x: b.x, y: toY }
+  const from = clipToOutline(sourceRect, sourceEnd.shape, { x: a.x, y: fromY })
+  const to = clipToOutline(targetRect, targetEnd.shape, { x: b.x, y: toY })
   if (from.x === to.x) return [from, to]
-  const midY = (fromY + toY) / 2
+  const midY = (from.y + to.y) / 2
   return [from, { x: from.x, y: midY }, { x: to.x, y: midY }, to]
 }
 
@@ -708,7 +1442,7 @@ function curveOf(
 
 /**
  * The direction a curve is travelling as it ARRIVES at its target — the exact
- * tangent, which is what the arrowhead is oriented along.
+ * tangent of a curve or a bent tail, which is what the arrowhead is oriented along.
  *
  * `to - c1`, not the last sampled chord. On an un-bowed curve `c1` sits on the
  * target face's outward normal, so this is that normal reversed to
@@ -718,7 +1452,9 @@ function curveOf(
  *
  * Not normalised — `arrowHead` normalises whatever it is handed.
  */
-export function curveEndDirection(curve: ConnectorCurve): Point {
+export function curveEndDirection(
+  curve: Pick<ConnectorCurve, 'c1' | 'to'>,
+): Point {
   return { x: curve.to.x - curve.c1.x, y: curve.to.y - curve.c1.y }
 }
 
@@ -831,6 +1567,203 @@ export function curvatureForPoint(
 }
 
 /**
+ * A bent `straight` connector: the straight segment `from` -> `join`, then the
+ * cubic `join`, `c0`, `c1`, `to`, which approximates a circular arc. `join` is
+ * the tangent point of that circle and `c0` lies on the straight line, so the
+ * two parts meet tangent. `c1` lies on the arrival tangent, so the cubic
+ * arrives at `to` at `ARROW_MIN_INCIDENCE` to the face.
+ */
+export interface ConnectorTail {
+  /** Where the line leaves the source. */
+  from: Point
+  /** Where the straight part ends and the cubic begins. */
+  join: Point
+  /** First control point, on the straight line. */
+  c0: Point
+  /** Second control point, on the arrival tangent. */
+  c1: Point
+  /** Where the line meets the target. */
+  to: Point
+}
+
+/**
+ * The unit normal pointing INTO a rect or rounded rect from the border point
+ * `tip`: the radial normal on a corner arc, the face normal elsewhere.
+ */
+function inwardNormal(end: RectEnd, tip: Point): Point {
+  const { rect } = end
+  const radius = Math.min(
+    end.cornerRadius ?? 0,
+    rect.width / 2,
+    rect.height / 2,
+  )
+  if (radius > 0) {
+    const left = rect.x + radius
+    const right = rect.x + rect.width - radius
+    const top = rect.y + radius
+    const bottom = rect.y + rect.height - radius
+    const dx = Math.max(left - tip.x, tip.x - right, 0)
+    const dy = Math.max(top - tip.y, tip.y - bottom, 0)
+    if (dx > 0 && dy > 0) {
+      const kx = tip.x < left ? left : right
+      const ky = tip.y < top ? top : bottom
+      const length = Math.hypot(tip.x - kx, tip.y - ky)
+      return { x: (kx - tip.x) / length, y: (ky - tip.y) / length }
+    }
+  }
+  const toLeft = Math.abs(tip.x - rect.x)
+  const toRight = Math.abs(tip.x - (rect.x + rect.width))
+  const toTop = Math.abs(tip.y - rect.y)
+  const toBottom = Math.abs(tip.y - (rect.y + rect.height))
+  const nearest = Math.min(toLeft, toRight, toTop, toBottom)
+  if (nearest === toLeft) return { x: 1, y: 0 }
+  if (nearest === toRight) return { x: -1, y: 0 }
+  if (nearest === toTop) return { x: 0, y: 1 }
+  return { x: 0, y: -1 }
+}
+
+/**
+ * The bent tail of the straight line `from` -> `to` into `target`, or null
+ * when the line stays straight.
+ *
+ * A diamond, ellipse or triangle end keeps its line straight, because its
+ * bounding-box normal differs from its outline's. A free end has no face. The
+ * line bends only when it heads into the face at less than
+ * `ARROW_MIN_INCIDENCE`.
+ *
+ * The tail is a circle of radius R through `to` whose tangent there is the
+ * arrival direction `a`, centred on the side of `a` the source lies on. The
+ * straight part is the tangent from `from` to that circle whose centre is on
+ * the same side, so the line turns toward the face once and never back. R is
+ * fitted so the arc is about `TAIL_LENGTH` long, capped at `TAIL_MAX_SHARE` of
+ * the connector, and halved while `from` is too close to the circle for a
+ * tangent that turns less than `TAIL_MAX_TURN`.
+ */
+function tailOf(
+  target: EndpointGeometry,
+  from: Point,
+  to: Point,
+): ConnectorTail | null {
+  if (isFree(target)) return null
+  if (
+    target.shape !== undefined &&
+    target.shape !== 'rectangle' &&
+    isOutlinedShapeKind(target.shape)
+  ) {
+    return null
+  }
+  const length = Math.hypot(to.x - from.x, to.y - from.y)
+  if (length === 0) return null
+  const d = { x: (to.x - from.x) / length, y: (to.y - from.y) / length }
+  const n = inwardNormal(target, to)
+  const into = d.x * n.x + d.y * n.y
+  const sin = Math.sin(ARROW_MIN_INCIDENCE)
+  if (into <= 0 || into >= sin) return null
+
+  // The shaft's component along the face, which the arrival keeps.
+  const tx = d.x - into * n.x
+  const ty = d.y - into * n.y
+  const side = Math.hypot(tx, ty)
+  const cos = Math.cos(ARROW_MIN_INCIDENCE)
+  const arrive = {
+    x: n.x * sin + (tx / side) * cos,
+    y: n.y * sin + (ty / side) * cos,
+  }
+
+  // m: the unit perpendicular to the arrival on the source's side. +1 when it
+  // is the arrival turned a quarter turn clockwise on screen, -1 otherwise.
+  const toFrom = { x: from.x - to.x, y: from.y - to.y }
+  const sigma = arrive.x * toFrom.y - arrive.y * toFrom.x > 0 ? 1 : -1
+  const m = { x: -arrive.y * sigma, y: arrive.x * sigma }
+
+  const arcLength = Math.min(TAIL_LENGTH, length * TAIL_MAX_SHARE)
+
+  // The straight direction and the turn into the arrival for a radius, or
+  // null when `from` is inside the circle or the turn is out of range.
+  const fit = (radius: number): { u: Point; turn: number } | null => {
+    const w = {
+      x: to.x + m.x * radius - from.x,
+      y: to.y + m.y * radius - from.y,
+    }
+    const distance = Math.hypot(w.x, w.y)
+    if (distance <= radius * (1 + 1e-9)) return null
+    const beta = Math.asin(radius / distance)
+    const angle = Math.atan2(w.y, w.x) - sigma * beta
+    const u = { x: Math.cos(angle), y: Math.sin(angle) }
+    const turn =
+      sigma *
+      Math.atan2(
+        u.x * arrive.y - u.y * arrive.x,
+        u.x * arrive.x + u.y * arrive.y,
+      )
+    return turn > 0 && turn < TAIL_MAX_TURN ? { u, turn } : null
+  }
+
+  // The arc is radius * turn long and the turn depends on the radius, so
+  // refine the radius from the turn the last guess gave.
+  let radius =
+    arcLength /
+    Math.acos(Math.max(-1, Math.min(1, d.x * arrive.x + d.y * arrive.y)))
+  let found: { u: Point; turn: number } | null = null
+  for (let step = 0; step < TAIL_FIT_STEPS * 2 && !found; step += 1) {
+    let candidate = fit(radius)
+    for (let refine = 0; candidate && refine < TAIL_FIT_STEPS; refine += 1) {
+      const next = arcLength / candidate.turn
+      const refined = fit(next)
+      if (!refined) break
+      radius = next
+      candidate = refined
+    }
+    if (candidate) found = candidate
+    else radius /= 2
+  }
+  if (!found) return null
+
+  const { u, turn } = found
+  const centre = { x: to.x + m.x * radius, y: to.y + m.y * radius }
+  // P is where the circle's radius is perpendicular to the straight part, on
+  // the side opposite the centre's side of `u`.
+  const join = {
+    x: centre.x + sigma * u.y * radius,
+    y: centre.y - sigma * u.x * radius,
+  }
+  const handle = (4 / 3) * Math.tan(turn / 4) * radius
+  return {
+    from,
+    join,
+    c0: { x: join.x + u.x * handle, y: join.y + u.y * handle },
+    c1: { x: to.x - arrive.x * handle, y: to.y - arrive.y * handle },
+    to,
+  }
+}
+
+/** The polyline of a bent tail: the straight part, then a sample of the arc's cubic. */
+function tailPolyline(tail: ConnectorTail): Array<Point> {
+  const points: Array<Point> = [tail.from]
+  for (let i = 0; i <= TAIL_SAMPLES; i += 1) {
+    points.push(
+      bezierAt(tail.join, tail.c0, tail.c1, tail.to, i / TAIL_SAMPLES),
+    )
+  }
+  return points
+}
+
+/**
+ * The bent tail a connector is STROKED along, or null when it has none:
+ * anything but `straight` routing, or a straight line that arrives steeply
+ * enough, leaves its face, ends free, or lands on a non-rect shape.
+ */
+export function connectorTail(
+  source: EndpointGeometry | null | undefined,
+  target: EndpointGeometry | null | undefined,
+  routing: CanvasConnectorRouting,
+): ConnectorTail | null {
+  if (!source || !target || routing !== 'straight') return null
+  const ends = endpoints(source, target)
+  return ends ? tailOf(target, ends.from, ends.to) : null
+}
+
+/**
  * The polyline a connector is drawn and hit-tested along, or null when there
  * is nothing sensible to draw.
  *
@@ -843,27 +1776,35 @@ export function curvatureForPoint(
  *
  * `curvature` is accepted for EVERY routing and consumed by exactly one, and
  * that asymmetry is deliberate. `straight` and `elbow` have no bow to scale —
- * a straight line with a bend in it is not straight, and an elbow with one is
+ * the bend a straight line takes into a grazing face is fixed, not a bow, and an elbow with one is
  * no longer orthogonal — so they IGNORE the value rather than reinterpreting
  * it, and a connector flipped to one of them and back keeps the bow it had.
  * Callers therefore pass a connector's stored curvature through
  * unconditionally instead of branching on routing at every call site, which is
  * one fewer place to forget.
+ *
+ * `obstacles` is read by `elbow` only: the world rects of the other elements
+ * the route goes round (`planElbow`). `connectorPathOf` builds the list from
+ * the scene. Without it the route still goes round its two end rects. An
+ * elbow route may be shared with the route cache, so the result is read-only.
  */
 export function connectorPath(
   source: EndpointGeometry | null | undefined,
   target: EndpointGeometry | null | undefined,
   routing: CanvasConnectorRouting,
   curvature?: number,
-): Array<Point> | null {
+  obstacles: ReadonlyArray<WorldRect> = [],
+): ReadonlyArray<Point> | null {
   if (!source || !target) return null
   switch (routing) {
     case 'straight': {
       const ends = endpoints(source, target)
-      return ends ? [ends.from, ends.to] : null
+      if (!ends) return null
+      const tail = tailOf(target, ends.from, ends.to)
+      return tail ? tailPolyline(tail) : [ends.from, ends.to]
     }
     case 'elbow':
-      return elbowPath(source, target)
+      return planElbow(source, target, obstacles).path
     case 'curved':
       return curvedPath(source, target, curvature)
   }
@@ -887,7 +1828,7 @@ export function connectorPath(
  * stroked path with it.
  *
  * `direction` overrides that walk with the EXACT arrival tangent, which a
- * `curved` connector has and a sampled polyline can only approach — see
+ * `curved` connector or a bent `straight` tail has and a sampled polyline can only approach — see
  * `curveEndDirection`. It is what sits the head square to the face it points
  * at rather than square to the last 1/24th of the curve. Needs no
  * normalising, and a zero vector falls back to the walk rather than to NaN.

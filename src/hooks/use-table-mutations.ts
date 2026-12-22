@@ -8,10 +8,13 @@
 
 import { useCallback, useRef } from 'react'
 import { toast } from 'sonner'
+import type { TableEditDropToken } from '@/lib/react-flow/table-edit-overlay'
 import type {
   RelationshipEdgeType,
   TableNodeType,
 } from '@/lib/react-flow/types'
+import { useT } from '@/lib/i18n/use-t'
+import { tError } from '@/lib/i18n/t-error'
 import { NOT_CONNECTED_TOAST_MESSAGE } from '@/lib/react-flow/types'
 import { evictTableWidth } from '@/lib/react-flow/canvas-node-metrics'
 
@@ -22,6 +25,8 @@ type SetEdges = React.Dispatch<
 
 interface PendingTableMutation {
   type: 'delete' | 'update'
+  /** Overlay edit id of an 'update' (see TableEditPort). */
+  editId?: number
   rollback: () => void
 }
 
@@ -32,10 +37,12 @@ export interface TableErrorEvent {
   tableId?: string
 }
 
-/** Fields a table:update emit may carry. Currently only `description`
- * (table-comment), but kept as a partial bag so future fields (e.g. `name`)
- * don't require a signature change. */
-export type UpdateTableFields = Partial<{ description: string }>
+/** Fields a table:update emit may carry: `name` (inline rename) `description` (table-comment) and `displayName` (中文名稱). */
+export type UpdateTableFields = Partial<{
+  name: string
+  description: string
+  displayName: string
+}>
 
 type EmitTableUpdate = (
   tableId: string,
@@ -43,17 +50,39 @@ type EmitTableUpdate = (
   ack?: (ok: boolean) => void,
 ) => void
 
+/**
+ * The board's table edit overlay (see table-edit-sync.ts). `begin` keeps an
+ * unsaved value visible over reloads. `settle` reports the server's answer;
+ * `previous` is the display fallback when a failed edit has no other value.
+ */
+export interface TableEditPort {
+  /** The table is deleted: forget its unsaved values. Returns them for `restore`. */
+  drop?: (tableId: string) => TableEditDropToken
+  /** The delete failed and the table is back: put the values `drop` returned back. */
+  restore?: (tableId: string, dropped: TableEditDropToken) => void
+  begin: (tableId: string, fields: UpdateTableFields) => number
+  settle: (
+    editId: number,
+    tableId: string,
+    ok: boolean,
+    fields: UpdateTableFields,
+    previous: UpdateTableFields,
+  ) => void
+}
+
 export function useTableMutations(
   setNodes: SetNodes,
   setEdges: SetEdges,
   emitTableDelete: ((tableId: string) => void) | null,
   isConnected: boolean,
   emitTableUpdate: EmitTableUpdate | null = null,
+  tableEditPort: TableEditPort | null = null,
 ) {
   /**
    * Track optimistic mutations for rollback on server error.
    * Key: tableId
    */
+  const t = useT()
   const pendingMutations = useRef<Map<string, PendingTableMutation>>(new Map())
 
   /**
@@ -62,7 +91,7 @@ export function useTableMutations(
   const deleteTable = useCallback(
     (tableId: string) => {
       if (!isConnected) {
-        toast.error(NOT_CONNECTED_TOAST_MESSAGE)
+        toast.error(tError(t, NOT_CONNECTED_TOAST_MESSAGE))
         return
       }
 
@@ -98,10 +127,14 @@ export function useTableMutations(
       // deletes many tables over time doesn't leak cache entries forever.
       evictTableWidth(tableId)
 
+      // The table's unsaved name/note values go with it; a failed delete brings them back.
+      const dropped = tableEditPort?.drop?.(tableId)
+
       // Store rollback
       pendingMutations.current.set(tableId, {
         type: 'delete',
         rollback: () => {
+          if (dropped) tableEditPort?.restore?.(tableId, dropped)
           if (deletedNode) {
             setNodes((prev) => {
               // Guard: don't re-insert if node already exists (concurrent remote deletion)
@@ -120,24 +153,27 @@ export function useTableMutations(
         emitTableDelete(tableId)
       }
     },
-    [isConnected, setNodes, setEdges, emitTableDelete],
+    [isConnected, setNodes, setEdges, emitTableDelete, tableEditPort, t],
   )
 
   /**
    * Called by useWhiteboardCollaboration when server sends an error event for table:delete.
    * Finds the pending mutation and invokes its rollback.
    */
-  const onTableError = useCallback((data: TableErrorEvent) => {
-    toast.error('Failed to delete table. Please try again.')
+  const onTableError = useCallback(
+    (data: TableErrorEvent) => {
+      toast.error(t('hooks.table.deleteFailed'))
 
-    if (data.tableId) {
-      const pending = pendingMutations.current.get(data.tableId)
-      if (pending) {
-        pending.rollback()
-        pendingMutations.current.delete(data.tableId)
+      if (data.tableId) {
+        const pending = pendingMutations.current.get(data.tableId)
+        if (pending) {
+          pending.rollback()
+          pendingMutations.current.delete(data.tableId)
+        }
       }
-    }
-  }, [])
+    },
+    [t],
+  )
 
   /**
    * Update a table's fields (currently just `description` — table-comment)
@@ -153,7 +189,7 @@ export function useTableMutations(
       prevValues?: UpdateTableFields,
     ) => {
       if (!isConnected) {
-        toast.error(NOT_CONNECTED_TOAST_MESSAGE)
+        toast.error(tError(t, NOT_CONNECTED_TOAST_MESSAGE))
         return
       }
 
@@ -169,7 +205,7 @@ export function useTableMutations(
                 key,
                 current[key as keyof UpdateTableFields],
               ]),
-            ) as UpdateTableFields
+            )
           }
           return {
             ...node,
@@ -184,12 +220,19 @@ export function useTableMutations(
         }),
       )
 
+      const editId = tableEditPort?.begin(tableId, data) ?? 0
+
       // Store rollback
       pendingMutations.current.set(tableId, {
         type: 'update',
+        editId,
         rollback: () => {
           const toRestore = previousValues
           if (!toRestore) return
+          if (tableEditPort) {
+            tableEditPort.settle(editId, tableId, false, data, toRestore)
+            return
+          }
           setNodes((prev) =>
             prev.map((node) =>
               node.id === tableId
@@ -209,18 +252,20 @@ export function useTableMutations(
         },
       })
 
-      // Emit via WebSocket. On ack success, clear the pending entry so a
+      // Emit via WebSocket. On ack, clear this edit's pending entry so a
       // later (unrelated) error event can't roll back a change the server
-      // already accepted.
+      // already accepted. A newer edit of the same table keeps its own entry.
       if (emitTableUpdate) {
         emitTableUpdate(tableId, data, (ok) => {
-          if (ok) {
+          const pending = pendingMutations.current.get(tableId)
+          if (ok && pending?.type === 'update' && pending.editId === editId) {
             pendingMutations.current.delete(tableId)
           }
+          tableEditPort?.settle(editId, tableId, ok, data, previousValues ?? {})
         })
       }
     },
-    [isConnected, setNodes, emitTableUpdate],
+    [isConnected, setNodes, emitTableUpdate, tableEditPort, t],
   )
 
   /**
@@ -228,17 +273,26 @@ export function useTableMutations(
    * table:update (FORBIDDEN / NOT_FOUND / VALIDATION_ERROR, etc.).
    * Finds the pending mutation and invokes its rollback.
    */
-  const onTableUpdateError = useCallback((data: TableErrorEvent) => {
-    toast.error('Failed to save table changes. Please try again.')
+  const onTableUpdateError = useCallback(
+    (data: TableErrorEvent) => {
+      // A rename onto an existing table name names itself; every other
+      // failure keeps the generic text.
+      toast.error(
+        data.error === 'DUPLICATE_NAME' && data.message
+          ? tError(t, data.message)
+          : t('hooks.table.saveFailed'),
+      )
 
-    if (data.tableId) {
-      const pending = pendingMutations.current.get(data.tableId)
-      if (pending) {
-        pending.rollback()
-        pendingMutations.current.delete(data.tableId)
+      if (data.tableId) {
+        const pending = pendingMutations.current.get(data.tableId)
+        if (pending) {
+          pending.rollback()
+          pendingMutations.current.delete(data.tableId)
+        }
       }
-    }
-  }, [])
+    },
+    [t],
+  )
 
   return {
     deleteTable,

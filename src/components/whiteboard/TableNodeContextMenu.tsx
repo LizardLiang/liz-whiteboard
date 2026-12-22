@@ -3,8 +3,9 @@
  * Uses Radix ContextMenu (via shadcn) for accessibility and portal-based positioning
  */
 
-import { MessageCircle, StickyNote } from 'lucide-react'
+import { History, MessageCircle, StickyNote } from 'lucide-react'
 import { useWhiteboardPermissions } from './whiteboard-permissions-context'
+import { useOpenTableHistory } from './table-history-context'
 import type { Dialect } from '@/lib/ddl-generator'
 import {
   ContextMenu,
@@ -17,6 +18,7 @@ import {
   ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from '@/components/ui/context-menu'
+import { useT } from '@/lib/i18n/use-t'
 
 export interface TableNodeContextMenuProps {
   children: React.ReactNode
@@ -29,6 +31,8 @@ export interface TableNodeContextMenuProps {
   areas?: Array<{ id: string; name: string; memberTableIds: Array<string> }>
   /** This table's id — used to compute + toggle area membership */
   tableId?: string
+  /** This table's name — the filter "View history" opens the Changes tab on */
+  tableName?: string
   /** Add this table to an area */
   onAddToArea?: (tableId: string, areaId: string) => void
   /** Remove this table from an area */
@@ -58,12 +62,15 @@ export function TableNodeContextMenu({
   disabled,
   areas,
   tableId,
+  tableName,
   onAddToArea,
   onRemoveFromArea,
   onOpenNote,
   onOpenComment,
 }: TableNodeContextMenuProps) {
+  const t = useT()
   const { canEdit } = useWhiteboardPermissions()
+  const openTableHistory = useOpenTableHistory()
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
@@ -74,7 +81,7 @@ export function TableNodeContextMenu({
           }}
           disabled={disabled}
         >
-          Focus view
+          {t('whiteboard.contextMenu.focusView')}
           <ContextMenuShortcut>F</ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuItem
@@ -83,7 +90,7 @@ export function TableNodeContextMenu({
           }}
           disabled={disabled}
         >
-          Show relations
+          {t('whiteboard.contextMenu.showRelations')}
           <ContextMenuShortcut>R</ContextMenuShortcut>
         </ContextMenuItem>
         {/* Comment — viewer+ (canComment), opens the same CommentThreadPopover
@@ -97,7 +104,7 @@ export function TableNodeContextMenu({
             disabled={disabled}
           >
             <MessageCircle className="mr-2 h-4 w-4" />
-            Comment
+            {t('whiteboard.contextMenu.comment')}
           </ContextMenuItem>
         )}
         {/* Note — editor-only (canEdit), opens the same TableNotePopover the
@@ -111,12 +118,25 @@ export function TableNodeContextMenu({
             disabled={disabled}
           >
             <StickyNote className="mr-2 h-4 w-4" />
-            Note
+            {t('whiteboard.contextMenu.note')}
+          </ContextMenuItem>
+        )}
+        {/* View history — viewer+ (the route only provides the opener to a
+            signed-in member), opens the Changes tab filtered to this table. */}
+        {openTableHistory && tableName && (
+          <ContextMenuItem
+            onSelect={() => {
+              openTableHistory(tableName)
+            }}
+            disabled={disabled}
+          >
+            <History className="mr-2 h-4 w-4" />
+            {t('whiteboard.contextMenu.viewHistory')}
           </ContextMenuItem>
         )}
         <ContextMenuSub>
           <ContextMenuSubTrigger disabled={disabled}>
-            Export DDL
+            {t('whiteboard.contextMenu.exportDdl')}
           </ContextMenuSubTrigger>
           <ContextMenuSubContent>
             <ContextMenuItem
@@ -147,11 +167,13 @@ export function TableNodeContextMenu({
         {canEdit && tableId && (
           <ContextMenuSub>
             <ContextMenuSubTrigger disabled={disabled}>
-              Add to area
+              {t('whiteboard.contextMenu.addToArea')}
             </ContextMenuSubTrigger>
             <ContextMenuSubContent>
               {!areas || areas.length === 0 ? (
-                <ContextMenuItem disabled>No areas yet</ContextMenuItem>
+                <ContextMenuItem disabled>
+                  {t('whiteboard.contextMenu.noAreas')}
+                </ContextMenuItem>
               ) : (
                 areas.map((area) => {
                   const isMember = area.memberTableIds.includes(tableId)
@@ -189,7 +211,7 @@ export function TableNodeContextMenu({
               }}
               disabled={disabled}
             >
-              Delete table
+              {t('whiteboard.contextMenu.deleteTable')}
               <ContextMenuShortcut>Del</ContextMenuShortcut>
             </ContextMenuItem>
           </>

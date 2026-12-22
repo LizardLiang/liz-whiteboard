@@ -33,6 +33,7 @@ import type {
 } from '@/data/schema'
 import type { InviteDenialReason } from '@/lib/invite/denial-reasons'
 import { hasMinimumRole } from '@/lib/auth/permissions'
+import { checkAdminRoleChange } from '@/lib/auth/admin-role-guard'
 import { findEffectiveRole } from '@/data/permission'
 import { findProjectById } from '@/data/project'
 import {
@@ -41,7 +42,7 @@ import {
   findProjectInvites,
   revokeProjectInvite,
 } from '@/data/project-invite'
-import { generateInviteToken, hashInviteToken } from '@/lib/auth/invite-token'
+import { generateOpaqueToken, hashOpaqueToken } from '@/lib/auth/opaque-token'
 import { INVITE_DENIAL_MESSAGES } from '@/lib/invite/denial-reasons'
 import { db, genId, nowMs, transaction } from '@/db'
 
@@ -116,8 +117,16 @@ export async function createProjectInviteHandler(
   )
   if (denial) return denial
 
-  const rawToken = generateInviteToken()
-  const tokenHash = hashInviteToken(rawToken)
+  // Inviting at the ADMIN role needs OWNER, same as granting it directly.
+  const callerRole = await findEffectiveRole(user.id, data.projectId)
+  const adminDenial = checkAdminRoleChange(callerRole, {
+    newRole: data.role,
+    targetRole: null,
+  })
+  if (adminDenial) return adminDenial
+
+  const rawToken = generateOpaqueToken()
+  const tokenHash = hashOpaqueToken(rawToken)
 
   const invite = await createProjectInviteRow({
     projectId: data.projectId,
@@ -227,7 +236,7 @@ export async function redeemInviteHandler(
   { user }: AuthContext,
   data: RedeemInvite,
 ) {
-  const tokenHash = hashInviteToken(data.token)
+  const tokenHash = hashOpaqueToken(data.token)
 
   return transaction(() => {
     const row = db
@@ -315,7 +324,7 @@ export async function redeemInviteHandler(
  * disclosed pre-auth is the target project's display name and offered role.
  */
 export async function getInvitePreviewHandler(token: string) {
-  const tokenHash = hashInviteToken(token)
+  const tokenHash = hashOpaqueToken(token)
   const invite = await findActiveInviteByTokenHash(tokenHash)
 
   if (!invite) {

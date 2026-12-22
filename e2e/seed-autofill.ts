@@ -16,6 +16,8 @@ const DB_PATH =
   process.env.E2E_DB_PATH ?? new URL('../data/app.db', import.meta.url).pathname
 
 const db = new Database(DB_PATH)
+// Retry on a held write lock instead of throwing SQLITE_BUSY (the live server writes concurrently).
+db.exec('PRAGMA busy_timeout = 30000')
 db.exec('PRAGMA foreign_keys = ON')
 
 const owned = db
@@ -29,6 +31,11 @@ for (const user of owned) {
   db.query('DELETE FROM "Project" WHERE ownerId = ?').run(user.id)
   db.query('DELETE FROM "User" WHERE id = ?').run(user.id)
 }
+
+// A prior run's signup rows would trip the per-email resend cooldown.
+db.query('DELETE FROM "SignupToken" WHERE email = ?').run(
+  E2E_AUTOFILL_USER.email,
+)
 
 db.close()
 

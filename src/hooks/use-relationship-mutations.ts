@@ -9,6 +9,18 @@
 import { useCallback, useRef } from 'react'
 import { toast } from 'sonner'
 import type { RelationshipEdgeType } from '@/lib/react-flow/types'
+import type {
+  ColumnLookup,
+  RelationshipEndpointPatch,
+  RelationshipUpdateAck,
+  RelationshipUpdatePatch,
+} from '@/lib/react-flow/relationship-endpoints'
+import {
+  applyEndpointPatch,
+  rollbackEndpointPatch,
+} from '@/lib/react-flow/relationship-endpoints'
+import { useT } from '@/lib/i18n/use-t'
+import { tError } from '@/lib/i18n/t-error'
 import { NOT_CONNECTED_TOAST_MESSAGE } from '@/lib/react-flow/types'
 
 type SetEdges = React.Dispatch<
@@ -16,7 +28,7 @@ type SetEdges = React.Dispatch<
 >
 
 interface PendingRelationshipMutation {
-  type: 'delete' | 'update'
+  type: 'delete'
   rollback: () => void
 }
 
@@ -32,13 +44,19 @@ export function useRelationshipMutations(
   emitRelationshipDelete: ((relationshipId: string) => void) | null,
   isConnected: boolean,
   emitRelationshipUpdate?:
-    | ((relationshipId: string, label: string) => void)
+    | ((
+        relationshipId: string,
+        patch: RelationshipUpdatePatch,
+        ack?: (res: RelationshipUpdateAck) => void,
+      ) => void)
     | null,
+  findColumn?: ColumnLookup,
 ) {
   /**
    * Track optimistic mutations for rollback on server error.
    * Key: relationshipId
    */
+  const t = useT()
   const pendingMutations = useRef<Map<string, PendingRelationshipMutation>>(
     new Map(),
   )
@@ -49,7 +67,7 @@ export function useRelationshipMutations(
   const deleteRelationship = useCallback(
     (relationshipId: string) => {
       if (!isConnected) {
-        toast.error(NOT_CONNECTED_TOAST_MESSAGE)
+        toast.error(tError(t, NOT_CONNECTED_TOAST_MESSAGE))
         return
       }
 
@@ -80,7 +98,7 @@ export function useRelationshipMutations(
         emitRelationshipDelete(relationshipId)
       }
     },
-    [isConnected, setEdges, emitRelationshipDelete],
+    [isConnected, setEdges, emitRelationshipDelete, t],
   )
 
   /**
@@ -89,7 +107,7 @@ export function useRelationshipMutations(
   const updateRelationshipLabel = useCallback(
     (relationshipId: string, label: string) => {
       if (!isConnected) {
-        toast.error(NOT_CONNECTED_TOAST_MESSAGE)
+        toast.error(tError(t, NOT_CONNECTED_TOAST_MESSAGE))
         return
       }
 
@@ -105,10 +123,11 @@ export function useRelationshipMutations(
         )
       })
 
-      // Store rollback closure that restores the previous label value
-      pendingMutations.current.set(relationshipId, {
-        type: 'update',
-        rollback: () => {
+      // The ack ties a failure to THIS request, so a failed label edit can
+      // never roll back a later change to the same relationship.
+      if (emitRelationshipUpdate) {
+        emitRelationshipUpdate(relationshipId, { label }, (res) => {
+          if (res.ok) return
           setEdges((prev) =>
             prev.map((e) =>
               e.id === relationshipId
@@ -116,41 +135,77 @@ export function useRelationshipMutations(
                 : e,
             ),
           )
-        },
-      })
-
-      // Emit via WebSocket
-      if (emitRelationshipUpdate) {
-        emitRelationshipUpdate(relationshipId, label)
+          toast.error(t('hooks.relationship.labelFailed'))
+        })
       }
     },
-    [isConnected, setEdges, emitRelationshipUpdate],
+    [isConnected, setEdges, emitRelationshipUpdate, t],
   )
 
   /**
-   * Called by useWhiteboardCollaboration when server sends an error event for
-   * relationship:delete or relationship:update.
-   * Finds the pending mutation and invokes its rollback.
+   * Move one or both ends of a relationship to other columns: apply the new
+   * endpoints optimistically, emit only the changed fields, and — if the
+   * server rejects the change — undo just those endpoint fields.
    */
-  const onRelationshipError = useCallback((data: RelationshipErrorEvent) => {
-    if (data.event === 'relationship:update') {
-      toast.error('Failed to update relationship label. Please try again.')
-    } else {
-      toast.error('Failed to delete relationship. Please try again.')
-    }
-
-    if (data.relationshipId) {
-      const pending = pendingMutations.current.get(data.relationshipId)
-      if (pending) {
-        pending.rollback()
-        pendingMutations.current.delete(data.relationshipId)
+  const reconnectRelationship = useCallback(
+    (relationshipId: string, patch: RelationshipEndpointPatch) => {
+      if (!isConnected) {
+        toast.error(tError(t, NOT_CONNECTED_TOAST_MESSAGE))
+        return
       }
-    }
-  }, [])
+
+      let previousEdge: RelationshipEdgeType | undefined
+      const lookup: ColumnLookup = findColumn ?? (() => undefined)
+
+      setEdges((prev) => {
+        previousEdge = prev.find((e) => e.id === relationshipId)
+        return prev.map((e) =>
+          e.id === relationshipId ? applyEndpointPatch(e, patch, lookup) : e,
+        )
+      })
+
+      if (emitRelationshipUpdate) {
+        emitRelationshipUpdate(relationshipId, patch, (res) => {
+          if (res.ok || !previousEdge) return
+          const before = previousEdge
+          setEdges((prev) =>
+            prev.map((e) =>
+              e.id === relationshipId
+                ? rollbackEndpointPatch(e, before, patch, lookup)
+                : e,
+            ),
+          )
+          toast.error(t('hooks.relationship.reconnectFailed'))
+        })
+      }
+    },
+    [isConnected, setEdges, emitRelationshipUpdate, findColumn, t],
+  )
+
+  /**
+   * Called by useWhiteboardCollaboration when the server sends an error event
+   * for relationship:delete. Finds the pending mutation and invokes its
+   * rollback. (relationship:update failures come back on the request's own ack.)
+   */
+  const onRelationshipError = useCallback(
+    (data: RelationshipErrorEvent) => {
+      toast.error(t('hooks.relationship.deleteFailed'))
+
+      if (data.relationshipId) {
+        const pending = pendingMutations.current.get(data.relationshipId)
+        if (pending) {
+          pending.rollback()
+          pendingMutations.current.delete(data.relationshipId)
+        }
+      }
+    },
+    [t],
+  )
 
   return {
     deleteRelationship,
     updateRelationshipLabel,
+    reconnectRelationship,
     onRelationshipError,
   }
 }

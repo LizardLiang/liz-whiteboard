@@ -144,7 +144,7 @@ export async function approveConsentHandler(
     }
   }
 
-  // Grant key is origin-scoped for CIMD clients (see grants.ts grantKeyFor);
+  // Grant key is client_id origin + normalized redirect_uris hash for CIMD clients (see grants.ts grantKeyFor);
   // clientName is captured here so /settings/connections never has to resolve
   // the client over the network.
   // A DCR client may have been removed while the user read the screen (see
@@ -164,7 +164,13 @@ export async function approveConsentHandler(
     ) {
       return false
     }
-    upsertGrant(user.id, pending.clientId, pending.scope, pending.clientName)
+    upsertGrant(
+      user.id,
+      pending.clientId,
+      pending.scope,
+      pending.clientName,
+      pending.redirectUris,
+    )
     markAuthorized(pending.clientId)
     return true
   })

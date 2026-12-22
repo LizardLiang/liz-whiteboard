@@ -16,8 +16,10 @@
 // them undefined and edits stay local.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCanvasTableInput } from './use-canvas-table-input'
 import type {
   Dispatch,
+  ClipboardEvent as ReactClipboardEvent,
   KeyboardEvent as ReactKeyboardEvent,
   PointerEvent as ReactPointerEvent,
   RefObject,
@@ -28,22 +30,33 @@ import type { WorldRect } from '@/lib/canvas-engine/hit-test'
 import type {
   CanvasElement,
   CanvasShapeKind,
+  CanvasTextRun,
   ConnectorAnchor,
   ConnectorAttach,
   Scene,
 } from '@/lib/canvas-engine/scene'
 import type {
+  CanvasTable,
+  TableOp,
+  tableScaleForDrag,
+} from '@/lib/canvas-engine/table'
+import type {
+  CardLook,
   ConnectorEnd,
   CreationHandleDirection,
   ResizeHandle,
   ScreenRect,
 } from '@/lib/canvas-engine/render'
 import type { TextMeasurer } from '@/lib/canvas-engine/text-layout'
+import type { CanvasStyleChange } from './SelectionToolbar'
+import type { CanvasFontSpec } from '@/lib/canvas-engine/render-target'
 import type {
   AlignEdge,
   AlignmentGuide,
   ResizeAlignment,
 } from '@/lib/canvas-engine/alignment'
+import type { TextRunAttrs } from '@/lib/canvas-engine/text-runs'
+import { useSpaceHeld } from '@/hooks/use-space-held'
 import {
   panByScreenDelta,
   screenToWorld,
@@ -63,6 +76,13 @@ import {
   resolveDropTarget,
 } from '@/lib/canvas-engine/hit-test'
 import { snapPoint, snapRect } from '@/lib/canvas-engine/grid'
+import { clampGroupFrame, membersFrame } from '@/lib/canvas-engine/group-fit'
+import {
+  TABLE_DEFAULT_STYLE,
+  createTable,
+  tableDimsForDrag,
+  tableSize,
+} from '@/lib/canvas-engine/table'
 import {
   alignMovedRect,
   alignResizedRect,
@@ -82,6 +102,7 @@ import {
   freeEndpoint,
   groupDescendants,
   groupOwning,
+  isOutlinedShapeKind,
   nextZIndex,
   outermostGroup,
   remapConnectorEndpoints,
@@ -94,37 +115,66 @@ import {
 import {
   CONNECTOR_ENDS,
   CREATION_HANDLE_DIRECTIONS,
-  RESIZE_HANDLES,
   connectorBendRect,
   connectorEndpointRects,
   creationHandleRects,
   creationHandleTarget,
+  fittedTextHeight,
+  fontSpecOf,
   handleRects,
   layoutElementText,
+  resizeHandlesOf,
   textFrame,
   textOriginY,
+  todoBoxAt,
   withinCreationHandleReach,
 } from '@/lib/canvas-engine/render'
+import {
+  aspectLockedResize,
+  imageAspect,
+  relockImageRect,
+} from '@/lib/canvas-engine/image-resize'
 import { quickCreatePlacement } from '@/lib/canvas-engine/quick-create'
 import { cloneTargets, planClone } from '@/lib/canvas-engine/clone'
-import { Z_MAX, Z_MIN } from '@/lib/canvas-engine/z-order'
+import { Z_MAX, Z_MIN, zOrderTargets } from '@/lib/canvas-engine/z-order'
 import {
   ANCHOR_ATTACH,
   anchorPoint,
   curvatureForPoint,
   nearestAnchor,
   nearestAttach,
+  radialAttach,
+  rectCentre,
 } from '@/lib/canvas-engine/connector-geometry'
 import {
   caretFromPoint,
   clampCaret,
   deleteBackward,
   deleteForward,
-  insertAt,
   pointFromCaret,
+  replaceRange,
   stepCaret,
+  wordRangeAt,
 } from '@/lib/canvas-engine/text-layout'
+import {
+  MAX_TEXT_RUNS,
+  applyRunStyle,
+  dropBaseAttrs,
+  editRuns,
+  normalizeRuns,
+  resolveRuns,
+  sameRuns,
+} from '@/lib/canvas-engine/text-runs'
+import {
+  TODO_OPEN,
+  todoMarkerAt,
+  todoShortcut,
+  toggleChecklistLines,
+  toggleTodoAt,
+} from '@/lib/canvas-engine/text-todo'
 import { uuid } from '@/lib/uuid'
+
+export type { TableMenuAction, TableMenuState } from './use-canvas-table-input'
 
 /**
  * The toolset. One tool per shape kind, plus the two non-shape tools and the
@@ -134,7 +184,7 @@ import { uuid } from '@/lib/uuid'
  * the draw gesture carry the kind it will create without a lookup table, and
  * it means adding a shape kind to the engine adds its tool for free.
  */
-export type CanvasTool = 'select' | 'pan' | CanvasShapeKind | 'text'
+export type CanvasTool = 'select' | 'pan' | CanvasShapeKind | 'text' | 'table'
 
 /** Is this tool one that draws a shape — and if so, which kind does it draw? */
 export function shapeKindForTool(tool: CanvasTool): CanvasShapeKind | null {
@@ -389,6 +439,10 @@ export interface CanvasEditCallbacks {
     // gesture kind irrelevant to what it asserts. use-canvas-undo.ts's own
     // `recordUpdate` defaults a missing one to 'move'.
     gesture?: CanvasUpdateGesture,
+    // Ids of group frames added to the call only because the edit grew them
+    // (`group-fit-callbacks.ts`). They are written and undone with the edit
+    // and are not counted as elements the gesture touched.
+    fittedFrameIds?: ReadonlyArray<string>,
   ) => void
   /**
    * `gesture` names WHY the elements are going away (canvas
@@ -454,17 +508,52 @@ export interface CanvasEditCallbacks {
     groupElement: CanvasElement,
     groupUpdates?: Array<MembershipUpdate>,
   ) => void
+  /**
+   * One table op — a cell's text committed, a row appended by Tab. The
+   * consumer sends it as an `element:table-op`, which the server applies to the
+   * latest stored table, and records it as one undo entry. `table` is the
+   * table as it stood before the op. `groupUpdates` are group frames the
+   * op's new table size grew, folded into the same entry. `before` is the
+   * table element as it stood before the gesture, passed by a gesture whose
+   * live preview moved the table (a scale from a left or top handle); the
+   * op's position shift applies to it.
+   */
+  onTableOp?: (
+    elementId: string,
+    op: TableOp,
+    table: CanvasTable,
+    groupUpdates?: Array<MembershipUpdate>,
+    before?: CanvasElement,
+  ) => void
 }
 
 export interface EditingState {
   elementId: string
+  /** The moving end of the selection: where the caret is drawn and typing lands. */
   caret: number
+  /**
+   * The fixed end of the selection. Equal to `caret` when nothing is
+   * selected; the selected range is `[min(anchor, caret), max(anchor, caret))`.
+   */
+  anchor: number
   /**
    * In-flight IME composition text. It is NOT part of the element's stored
    * text until `compositionend`, but it must be visible while typing, so the
    * renderer is handed a scene with it spliced in at the caret.
    */
   composition: string
+  /**
+   * Style picked at a collapsed caret, waiting for the next insert. Cleared
+   * by that insert and by any caret move, so it never outlives the spot it
+   * was chosen at.
+   */
+  pending?: TextRunAttrs | null
+  /**
+   * Set while a table cell is being edited. The edit runs on a virtual `text`
+   * element (`cellTextElement`, id `elementId`) added to the scene for the
+   * edit's duration; commit removes it and sends one `setCellText` table op.
+   */
+  cell?: { tableId: string; rowId: string; colId: string } | null
   /** True while the element has never been persisted (created by this edit). */
   isNew: boolean
   /**
@@ -478,6 +567,19 @@ export interface EditingState {
 
 interface UseCanvasInputArgs {
   canvasRef: RefObject<HTMLCanvasElement | null>
+  /**
+   * The board's outermost element — the focusable container the canvas sits
+   * in. Only `useSpaceHeld` reads it, to decide whether a space press
+   * anywhere in the window belongs to this board.
+   */
+  containerRef: RefObject<HTMLElement | null>
+  /**
+   * The off-screen text input. Focused in the same synchronous step that
+   * starts a text edit, so the first keystroke after the edit opens already
+   * has a focused target instead of landing on the page body while React
+   * mounts the edit.
+   */
+  textInputRef?: RefObject<HTMLTextAreaElement | null>
   scene: Scene
   setScene: Dispatch<SetStateAction<Scene>>
   camera: Camera
@@ -490,13 +592,36 @@ interface UseCanvasInputArgs {
    * the canvas has mounted, which is why every caller here bails on null
    * rather than guessing a width.
    */
-  getMeasurer: (fontSize: number) => TextMeasurer | null
+  getMeasurer: (spec: CanvasFontSpec) => TextMeasurer | null
   callbacks?: CanvasEditCallbacks
+  /**
+   * The board's diagram style and theme, so caret, click-to-caret and todo
+   * hit positions use the same text frame the card render draws.
+   */
+  cardLook?: CardLook
+  /**
+   * Applies a whole-label text style change to `targets` (the Ctrl/Cmd+B/I/U
+   * and Ctrl/Cmd+Shift+X shortcuts). The same handler the selection toolbar
+   * uses, so a shortcut and a click share one write path and one undo entry.
+   */
+  onStyleChange?: (
+    targets: Array<CanvasElement>,
+    change: CanvasStyleChange,
+  ) => void
 }
 
-type Gesture =
+export type Gesture =
   | { kind: 'none' }
   | { kind: 'pan'; lastScreen: Point }
+  | {
+      /**
+       * A mouse drag selecting text inside the element being edited. `anchor`
+       * is the text index the press landed on; the pointer moves the caret.
+       */
+      kind: 'text-select'
+      elementId: string
+      anchor: number
+    }
   | {
       kind: 'marquee'
       originWorld: Point
@@ -511,7 +636,7 @@ type Gesture =
        * mid-drag (a keyboard shortcut still fires while the pointer is
        * down), and a drag that started as an ellipse must finish as one.
        */
-      shape: CanvasShapeKind
+      shape: CanvasShapeKind | 'table'
       originWorld: Point
       currentWorld: Point
     }
@@ -604,6 +729,37 @@ type Gesture =
     }
   | {
       /**
+       * A drag of an inner column or row border of the selected table. The
+       * grid follows the pointer live; the release sends ONE `resizeCol` or
+       * `resizeRow` op. `before` is the element as it stood at pointerdown.
+       */
+      kind: 'table-border'
+      tableId: string
+      axis: 'col' | 'row'
+      /** The column left of, or the row above, the border. */
+      id: string
+      startWorld: Point
+      startSize: number
+      /** The smallest the column or row may get: the minimum width, or the row's text height. */
+      minSize: number
+      before: CanvasElement
+    }
+  | {
+      /**
+       * A drag of a resize handle of the selected table: every row and column
+       * scales together, and the release sends ONE `scaleTable` op.
+       */
+      kind: 'table-scale'
+      handle: ResizeHandle
+      tableId: string
+      startBounds: WorldRect
+      before: CanvasElement
+      /** Each row's text height, the floor its scale is clamped to. */
+      rowMinHeights: ReadonlyArray<number>
+      scale: ReturnType<typeof tableScaleForDrag>
+    }
+  | {
+      /**
        * A press on one of the four creation handles (canvas
        * quick-create-handles tactical plan, Wave 4, step 10). Nothing is
        * created until release: which of the three outcomes happens depends
@@ -677,6 +833,43 @@ function makeElement(
     text: kind === 'text' ? '' : null,
     style: { ...DEFAULT_ELEMENT_STYLE },
   }
+}
+
+/**
+ * The table a Table-tool gesture produces: a click gives 3 x 3 at the nearest
+ * dot, a drag gives one cell per 120 x 40 world px of drag in each direction
+ * (min 1 x 1, at most 500 cells), anchored at the drag's top-left corner.
+ */
+function makeTableElement(
+  origin: Point,
+  current: Point,
+  zIndex: number,
+  makeId: () => string,
+): { element: CanvasElement; rows: number; cols: number } {
+  const dx = Math.abs(current.x - origin.x)
+  const dy = Math.abs(current.y - origin.y)
+  const clicked = dx < MIN_ELEMENT_SIZE && dy < MIN_ELEMENT_SIZE
+  const { rows, cols } = clicked
+    ? { rows: 3, cols: 3 }
+    : tableDimsForDrag(dx, dy)
+  const corner = snapPoint({
+    x: Math.min(origin.x, current.x),
+    y: Math.min(origin.y, current.y),
+  })
+  const table = createTable(rows, cols, makeId)
+  const element: CanvasElement = {
+    id: makeId(),
+    kind: 'table',
+    x: corner.x,
+    y: corner.y,
+    ...tableSize(table),
+    rotation: 0,
+    zIndex,
+    text: null,
+    style: { ...DEFAULT_ELEMENT_STYLE, ...TABLE_DEFAULT_STYLE },
+    table,
+  }
+  return { element, rows, cols }
 }
 
 /**
@@ -785,8 +978,35 @@ function attachCandidateAt(
   if (!dropped || dropped.id === otherElementId) return null
   return {
     elementId: dropped.id,
-    attach: nearestAttach(bounds(dropped), world),
+    attach: dropAttach(dropped, world),
   }
+}
+
+/**
+ * The stored attachment for an end dropped at `world` on `element`.
+ *
+ * A rectangle keeps `nearestAttach`. An ellipse, diamond or triangle draws its
+ * line to the outline along the ray from the centre, so the attachment is the
+ * radial projection of the drop point onto the bounding box border: after the
+ * outline clip the end lands on the ray through the point the user let go at.
+ */
+function dropAttach(element: CanvasElement, world: Point): ConnectorAttach {
+  const rect = bounds(element)
+  const centre = rectCentre(rect)
+  const dx = world.x - centre.x
+  const dy = world.y - centre.y
+  // A drop exactly on the centre has no ray to project along (`borderPoint`
+  // returns the centre for a zero vector), so it falls back to `nearestAttach`
+  // on purpose: that always yields a valid face.
+  if (
+    !isOutlinedShapeKind(element.kind) ||
+    (dx === 0 && dy === 0) ||
+    rect.width <= 0 ||
+    rect.height <= 0
+  ) {
+    return nearestAttach(rect, world)
+  }
+  return radialAttach(rect, world)
 }
 
 /**
@@ -1140,6 +1360,375 @@ function applyMembershipUpdates(
 }
 
 /**
+ * A text edit waiting for React to render the editing session it belongs to.
+ * `produce` receives the text and caret as left by the earlier queued edits,
+ * plus the element carrying that text, so layout-dependent moves (arrow up and
+ * down, Home, End) measure the text they will land in.
+ */
+export interface PendingTextEdit {
+  elementId: string
+  /**
+   * `anchor` is the fixed end of the selection as the earlier queued edits
+   * left it. A result that omits `anchor` collapses the selection onto its
+   * caret.
+   */
+  produce: (
+    text: string,
+    caret: number,
+    element: CanvasElement,
+    anchor: number,
+    pending: TextRunAttrs | null,
+  ) => TextEditResult
+}
+
+/**
+ * What one queued edit leaves behind. A result that changes `text` names the
+ * stretch it replaced in `edit`, so the runs follow the characters instead of
+ * the offsets; a style pick sets `runs` (or `pending` at a collapsed caret)
+ * and leaves the text alone.
+ */
+export interface TextEditResult {
+  text: string
+  caret: number
+  anchor?: number
+  edit?: { from: number; to: number; insertLength: number }
+  runs?: Array<CanvasTextRun>
+  /** `undefined` keeps the pending style unless the caret moved; `null` clears it. */
+  pending?: TextRunAttrs | null
+  /** A range style pick: a `text` element grows to fit the restyled text. */
+  fit?: boolean
+}
+
+/** Replace `[a, b)` with `insertion`, naming the edited stretch for the runs. */
+function replaceEdit(
+  text: string,
+  a: number,
+  b: number,
+  insertion: string,
+): TextEditResult {
+  const from = clampCaret(text, Math.min(a, b))
+  const to = clampCaret(text, Math.max(a, b))
+  return {
+    ...replaceRange(text, a, b, insertion),
+    edit: { from, to, insertLength: insertion.length },
+  }
+}
+
+/** The attributes a toggle flips, with the value that means "on". */
+const TOGGLE_ON = {
+  fontWeight: 'bold',
+  fontStyle: 'italic',
+  underline: true,
+  strikethrough: true,
+} as const
+const TOGGLE_OFF = {
+  fontWeight: 'normal',
+  fontStyle: 'normal',
+  underline: false,
+  strikethrough: false,
+} as const
+
+export type TextToggleKey = keyof typeof TOGGLE_ON
+
+/** One style pick made while editing a label. */
+export type TextEditStyleChange =
+  | { kind: 'toggle'; key: TextToggleKey }
+  | { kind: 'set'; key: 'fontSize'; value: number }
+  | { kind: 'set'; key: 'color'; value: string }
+
+/**
+ * The queued edit for a style pick. A range pick re-writes the runs inside the
+ * selection; at a collapsed caret it stores a pending style for the next
+ * insert. A toggle follows the mixed rule over the selected characters: on
+ * for all if any is off, else off for all.
+ *
+ * A pick that would leave more than `MAX_TEXT_RUNS` runs is refused: the
+ * result keeps the runs it had, so nothing is written (the server would reject
+ * the write, and trimming a user's styling silently is worse than ignoring
+ * the click).
+ */
+function styleEditProduce(
+  change: TextEditStyleChange,
+): PendingTextEdit['produce'] {
+  return (text, caret, element, anchor, pending) => {
+    const style = element.style
+    const start = Math.min(anchor, caret)
+    const end = Math.max(anchor, caret)
+    const keep = { text, caret, anchor }
+    let patch: TextRunAttrs
+    if (change.kind === 'set') {
+      patch = { [change.key]: change.value }
+    } else {
+      const key = change.key
+      const segments = resolveRuns(text, style)
+      const isOn = (segment: { [k in TextToggleKey]: unknown }) =>
+        segment[key] === TOGGLE_ON[key]
+      if (start === end) {
+        const segment = segments.find(
+          (candidate) =>
+            candidate.start < Math.max(start, 1) &&
+            Math.max(start, 1) <= candidate.end,
+        )
+        const here = { ...(segment ?? style), ...pending }
+        patch = {
+          [key]: isOn(here) ? TOGGLE_OFF[key] : TOGGLE_ON[key],
+        }
+      } else {
+        const covered = segments.filter(
+          (segment) => segment.end > start && segment.start < end,
+        )
+        patch = {
+          [key]: covered.every(isOn) ? TOGGLE_OFF[key] : TOGGLE_ON[key],
+        }
+      }
+    }
+    if (start === end) return { ...keep, pending: { ...pending, ...patch } }
+    const applied = applyRunStyle(
+      style.textRuns,
+      start,
+      end,
+      patch,
+      text.length,
+    )
+    const runs = dropBaseAttrs(applied, style, text.length)
+    if (runs.length > MAX_TEXT_RUNS) return keep
+    return { ...keep, runs, fit: true }
+  }
+}
+
+/** Backspace or Delete of one character, naming the edited stretch. */
+function deleteEdit(
+  text: string,
+  caret: number,
+  direction: 'backward' | 'forward',
+): TextEditResult {
+  const result =
+    direction === 'backward'
+      ? deleteBackward(text, caret)
+      : deleteForward(text, caret)
+  const from = result.caret
+  return {
+    ...result,
+    edit: {
+      from,
+      to: from + (text.length - result.text.length),
+      insertLength: 0,
+    },
+  }
+}
+
+/** How far past a todo box a press still counts as on it, in screen pixels. */
+const TODO_BOX_HIT_PAD_PX = 4
+
+/** Where a position lands after one todo edit; inserts at the position push it right. */
+function mapThroughTodoEdit(
+  position: number,
+  edit: { at: number; deleteCount: number; insertLength: number },
+): number {
+  const { at, deleteCount, insertLength } = edit
+  if (position < at) return position
+  if (deleteCount === 0) return position + insertLength
+  if (position >= at + deleteCount) return position + insertLength - deleteCount
+  return at + insertLength
+}
+
+/**
+ * The text, runs and selection after turning the lines under `[start, end]`
+ * into todo lines (or back into plain lines). Every edit goes through
+ * `editRuns`, so styled runs follow their characters.
+ */
+export function checklistEdit(
+  text: string,
+  runs: Array<CanvasTextRun>,
+  start: number,
+  end: number,
+): {
+  text: string
+  runs: Array<CanvasTextRun>
+  map: (position: number) => number
+} {
+  const toggled = toggleChecklistLines(text, start, end)
+  let length = text.length
+  let nextRuns = runs
+  for (const edit of toggled.edits) {
+    nextRuns = editRuns(
+      nextRuns,
+      length,
+      edit.at,
+      edit.at + edit.deleteCount,
+      edit.insertLength,
+      null,
+    )
+    length += edit.insertLength - edit.deleteCount
+  }
+  return {
+    text: toggled.text,
+    runs: nextRuns,
+    map: (position) =>
+      toggled.edits.reduce(
+        (mapped, edit) => mapThroughTodoEdit(mapped, edit),
+        position,
+      ),
+  }
+}
+
+/** The queued edit for the checklist button over the caret or selection. */
+function checklistProduce(): PendingTextEdit['produce'] {
+  return (text, caret, element, anchor) => {
+    const start = Math.min(anchor, caret)
+    const end = Math.max(anchor, caret)
+    const result = checklistEdit(text, element.style.textRuns, start, end)
+    if (result.text === text) return { text, caret, anchor }
+    return {
+      text: result.text,
+      caret: result.map(caret),
+      anchor: result.map(anchor),
+      runs: result.runs,
+      fit: true,
+    }
+  }
+}
+
+/**
+ * The queued edit for Enter. On a todo line a new line starts open; an Enter
+ * on a line that holds only its marker removes the marker and ends the list.
+ */
+function enterProduce(): PendingTextEdit['produce'] {
+  return (text, caret, _element, anchor) => {
+    const start = Math.min(anchor, caret)
+    if (anchor === caret && start > 0) {
+      const lineStart = text.lastIndexOf('\n', start - 1) + 1
+      if (start > lineStart && todoMarkerAt(text, lineStart) !== null) {
+        const newline = text.indexOf('\n', lineStart)
+        const lineEnd = newline === -1 ? text.length : newline
+        const rest = text.slice(lineStart + 1, lineEnd)
+        if (rest === '' || rest === ' ') {
+          return replaceEdit(text, lineStart, lineEnd, '')
+        }
+        return replaceEdit(text, anchor, caret, `\n${TODO_OPEN} `)
+      }
+    }
+    return replaceEdit(text, anchor, caret, '\n')
+  }
+}
+
+/** Convert a just-typed "[] " or "[x] " at a line start into a marker. */
+function shortcutProduce(): PendingTextEdit['produce'] {
+  return (text, caret, _element, anchor) => {
+    const unchanged = { text, caret, anchor }
+    if (anchor !== caret) return unchanged
+    const converted = todoShortcut(text, caret)
+    if (!converted) return unchanged
+    const { at, deleteCount, insertLength } = converted.edit
+    return {
+      text: converted.text,
+      caret: converted.caret,
+      edit: { from: at, to: at + deleteCount, insertLength },
+    }
+  }
+}
+
+/** Apply queued edits in order, starting from the element's text and the session caret. */
+export function foldPendingTextEdits(
+  pending: ReadonlyArray<PendingTextEdit>,
+  element: CanvasElement,
+  session: {
+    elementId: string
+    caret: number
+    anchor?: number
+    pending?: TextRunAttrs | null
+  },
+): {
+  text: string
+  caret: number
+  anchor: number
+  runs: Array<CanvasTextRun>
+  pending: TextRunAttrs | null
+  fit: boolean
+} {
+  let text = element.text ?? ''
+  let caret = session.caret
+  let anchor = session.anchor ?? session.caret
+  let runs = element.style.textRuns
+  let pendingStyle = session.pending ?? null
+  let fit = false
+  for (const { elementId, produce } of pending) {
+    if (elementId !== session.elementId) continue
+    const result = produce(
+      text,
+      caret,
+      { ...element, text, style: { ...element.style, textRuns: runs } },
+      anchor,
+      pendingStyle,
+    )
+    const nextAnchor = result.anchor ?? result.caret
+    if (result.fit) fit = true
+    if (result.runs) {
+      runs = result.runs
+    } else if (result.edit) {
+      runs = editRuns(
+        runs,
+        text.length,
+        result.edit.from,
+        result.edit.to,
+        result.edit.insertLength,
+        pendingStyle,
+      )
+    } else if (result.text !== text) {
+      runs = normalizeRuns(runs, result.text.length)
+    }
+    pendingStyle =
+      result.pending !== undefined
+        ? result.pending
+        : result.text !== text ||
+            result.caret !== caret ||
+            nextAnchor !== anchor
+          ? null
+          : pendingStyle
+    text = result.text
+    caret = result.caret
+    anchor = nextAnchor
+  }
+  return { text, caret, anchor, runs, pending: pendingStyle, fit }
+}
+
+/**
+ * The element patch a fold produces, or null when it changes nothing. Text and
+ * runs travel in one patch so the scene, the persisted write and the undo
+ * entry never see runs that disagree with the text beside them.
+ */
+function textEditPatch(
+  element: CanvasElement,
+  folded: { text: string; runs: Array<CanvasTextRun>; fit?: boolean },
+  getMeasurer: UseCanvasInputArgs['getMeasurer'],
+): Partial<Pick<CanvasElement, 'text' | 'style' | 'height'>> | null {
+  const textChanged = folded.text !== (element.text ?? '')
+  const runsChanged = !sameRuns(element.style.textRuns, folded.runs)
+  if (!textChanged && !runsChanged) return null
+  const style = { ...element.style, textRuns: folded.runs }
+  const patch: Partial<Pick<CanvasElement, 'text' | 'style' | 'height'>> =
+    textChanged && runsChanged
+      ? { text: folded.text, style }
+      : textChanged
+        ? { text: folded.text }
+        : { style }
+  // Typing and range style picks grow a `text` element to fit (never shrink
+  // it); shapes keep their size. Height rides in the same patch, so the scene,
+  // the write and the undo entry agree.
+  if ((textChanged || (folded.fit && runsChanged)) && element.kind === 'text') {
+    const measure = getMeasurer(fontSpecOf(style))
+    if (measure) {
+      const fitted = fittedTextHeight(
+        { ...element, text: folded.text, style },
+        measure,
+      )
+      if (fitted > element.height) patch.height = fitted
+    }
+  }
+  return patch
+}
+
+/**
  * Every one of `members`'s own `zIndex` bumped one step up, subtree-
  * inclusive (`bumpZIndexSubtree`) — `groupSelection`'s floor renormalization
  * when `Z_MIN` would otherwise tie the new group's frame with its lowest
@@ -1168,6 +1757,8 @@ function renormalizeMembersAboveFloor(
 
 export function useCanvasInput({
   canvasRef,
+  containerRef,
+  textInputRef,
   scene,
   setScene,
   camera,
@@ -1177,13 +1768,14 @@ export function useCanvasInput({
   readOnly,
   getMeasurer,
   callbacks,
+  onStyleChange,
+  cardLook,
 }: UseCanvasInputArgs) {
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(
     () => new Set<string>(),
   )
   const [gesture, setGestureState] = useState<Gesture>({ kind: 'none' })
   const [editing, setEditingState] = useState<EditingState | null>(null)
-
   /**
    * Synchronous mirrors of `gesture` and `editing`.
    *
@@ -1285,8 +1877,27 @@ export function useCanvasInput({
     },
     [],
   )
-  const [spaceHeld, setSpaceHeld] = useState(false)
+  /**
+   * The space-to-pan modifier, tracked on `window` rather than on the board
+   * (see `useSpaceHeld`). It used to be a `keydown` case on the container's
+   * own handler, which meant space only panned while the board held DOM
+   * focus — after clicking a toolbar button or closing the search panel it
+   * silently stopped working until the next click on the canvas.
+   *
+   * Disabled while a text edit is open: the caret lives in an off-screen
+   * proxy, and space there is a character, not a modifier.
+   */
+  const spaceHeld = useSpaceHeld(containerRef, editing !== null)
   const [caretVisible, setCaretVisible] = useState(true)
+
+  /**
+   * Text edits that arrived after `editingRef` changed but before React
+   * rendered the change. `latest` (scene, editing) only catches up after a
+   * render, so applying such an edit straight away would read a scene that
+   * lacks the new element, or a caret that predates the previous keystroke.
+   * They wait here and are applied, in order, by the effect below.
+   */
+  const pendingTextEditsRef = useRef<Array<PendingTextEdit>>([])
 
   // Latest-value refs. Window-level listeners (wheel, keydown) are attached
   // once and would otherwise close over the first render's scene and camera.
@@ -1294,6 +1905,111 @@ export function useCanvasInput({
   useEffect(() => {
     latest.current = { scene, camera, tool, readOnly, selectedIds, editing }
   })
+
+  /**
+   * Write the scene now and mirror it into `latest`, so a release in the same
+   * frame commits what this wrote. A touch pointerup can arrive right after
+   * the last pointermove with no render between them, and `endGesture` reads
+   * `latest.current.scene`. `produce` must be pure: React may call it again
+   * on the queued state. It runs once here, and again only when other writes
+   * changed the queued scene since `latest` was read, so a later functional
+   * `setScene` still sees this write.
+   */
+  const writeScene = useCallback(
+    (produce: (current: Scene) => Scene) => {
+      const base = latest.current.scene
+      const next = produce(base)
+      latest.current.scene = next
+      setScene((queued) => (queued === base ? next : produce(queued)))
+    },
+    [setScene],
+  )
+
+  const {
+    tableSelection,
+    tableSelectionRef,
+    tableAffordance,
+    tableGrips,
+    setTableAffordance,
+    tableMenu,
+    onTableMenuAction,
+    issueTableOp,
+    setRowHeight,
+    finishCellEdit,
+    moveCellEditing,
+    hoverAtPoint,
+    deleteTableSelection,
+    pressTableMenu,
+    beginTableScale,
+    pressTableChrome,
+    pressTableCell,
+    dragTableBorder,
+    dragTableScale,
+    finishTableBorder,
+    finishTableScale,
+    editTableCellAt,
+    onTableKeyDown,
+    remapTableId,
+    tableCursorFor,
+  } = useCanvasTableInput({
+    latest,
+    scene,
+    setScene,
+    writeScene,
+    selectedIds,
+    setSelectedIds,
+    setGesture,
+    editingRef,
+    setEditing,
+    setCaretVisible,
+    pendingTextEditsRef,
+    textInputRef,
+    getMeasurer,
+    callbacks,
+    replaceEdit,
+  })
+
+  useEffect(() => {
+    const pending = pendingTextEditsRef.current
+    if (pending.length === 0) return
+    const current = editingRef.current
+    if (!current) {
+      pendingTextEditsRef.current = []
+      return
+    }
+    if (latest.current.editing !== current) return
+    pendingTextEditsRef.current = []
+    const element = latest.current.scene.byId.get(current.elementId)
+    if (!element) return
+    const folded = foldPendingTextEdits(pending, element, current)
+    const patch = textEditPatch(element, folded, getMeasurer)
+    if (patch) {
+      setScene((prev) => updateElement(prev, current.elementId, patch))
+      // Mirrored into `latest` for the reason `applyTextEdit` gives: a commit
+      // before the next render would otherwise fold its queued keys onto the
+      // text this drain just replaced, and the drained keys would be lost.
+      latest.current.scene = updateElement(
+        latest.current.scene,
+        current.elementId,
+        patch,
+      )
+      if (current.cell && patch.height !== undefined) {
+        setRowHeight(
+          current.cell.tableId,
+          current.cell.rowId,
+          patch.height,
+          true,
+        )
+      }
+    }
+    setEditing({
+      ...current,
+      caret: folded.caret,
+      anchor: folded.anchor,
+      pending: folded.pending,
+    })
+    setCaretVisible(true)
+  }, [editing, scene, setScene, setEditing, setRowHeight, getMeasurer])
 
   const screenFromEvent = useCallback(
     (event: { clientX: number; clientY: number }): Point | null => {
@@ -1381,6 +2097,58 @@ export function useCanvasInput({
     [viewportSize],
   )
 
+  /**
+   * An image's resize frame: the aspect-locked rect for the pointer, snapped
+   * on the driving axis only. The other side follows the ratio again after
+   * the snap, so alignment can never bend the picture.
+   */
+  const alignedImageResize = useCallback(
+    (
+      resizeGesture: Extract<Gesture, { kind: 'resize' }>,
+      world: Point,
+      disabled: boolean,
+    ): ResizeAlignment => {
+      const image = resizeGesture.beforeElement.image
+      const aspect = image ? imageAspect(image) : 1
+      const { startBounds, handle } = resizeGesture
+      const locked = aspectLockedResize(
+        handle,
+        startBounds,
+        world,
+        aspect,
+        MIN_ELEMENT_SIZE,
+      )
+      if (disabled) return { rect: locked.rect, guides: NO_GUIDES }
+      const current = latest.current
+      const candidates = alignmentCandidates(
+        current.scene,
+        current.camera,
+        viewportSize(),
+        new Set([resizeGesture.elementId]),
+      )
+      const edges = resizeAlignEdges(handle)
+      const snapped = alignResizedRect(
+        locked.rect,
+        candidates,
+        alignmentTolerance(current.camera),
+        locked.axis === 'x' ? { x: edges.x, y: null } : { x: null, y: edges.y },
+        MIN_ELEMENT_SIZE,
+      )
+      return {
+        rect: relockImageRect(
+          handle,
+          startBounds,
+          snapped.rect,
+          locked.axis,
+          aspect,
+          MIN_ELEMENT_SIZE,
+        ),
+        guides: snapped.guides,
+      }
+    },
+    [viewportSize],
+  )
+
   /** The resize's aligned bounds and guides — `alignedMoveOffset`'s sibling. */
   const alignedResizeBounds = useCallback(
     (
@@ -1394,9 +2162,9 @@ export function useCanvasInput({
         current.scene,
         current.camera,
         viewportSize(),
-        // Resizing a GROUP leaves its members where they are (FR-003's frame
-        // is stored, not derived), so without the subtree here the frame
-        // would snap to the children it is being dragged across.
+        // Resizing a GROUP leaves its members where they are (the frame is
+        // stored, not scaled with them), so without the subtree here the
+        // frame would snap to the children it is being dragged across.
         new Set(withGroupMembers(current.scene, [resizeGesture.elementId])),
       )
       return alignResizedRect(
@@ -1420,11 +2188,11 @@ export function useCanvasInput({
    */
   const layoutFor = useCallback(
     (element: CanvasElement) => {
-      const measure = getMeasurer(element.style.fontSize)
+      const measure = getMeasurer(fontSpecOf(element.style))
       if (!measure) return null
-      return layoutElementText(element, measure)
+      return layoutElementText(element, measure, cardLook)
     },
-    [getMeasurer],
+    [getMeasurer, cardLook],
   )
 
   /**
@@ -1450,8 +2218,32 @@ export function useCanvasInput({
     editingRef.current = null
     setEditingState(null)
 
-    const element = latest.current.scene.byId.get(current.elementId)
+    // Keys typed in the same frame as the commit are still queued; apply them
+    // first so the empty check and the persisted text both include them. The
+    // queue is dropped even when the element is gone, so it cannot replay
+    // into the next edit session.
+    const queued = pendingTextEditsRef.current
+    pendingTextEditsRef.current = []
+
+    let element = latest.current.scene.byId.get(current.elementId)
     if (!element) return
+
+    if (queued.length > 0) {
+      const patch = textEditPatch(
+        element,
+        foldPendingTextEdits(queued, element, current),
+        getMeasurer,
+      )
+      if (patch) {
+        element = { ...element, ...patch }
+        setScene((prev) => updateElement(prev, current.elementId, patch))
+      }
+    }
+
+    if (current.cell) {
+      finishCellEdit(current, current.cell, element)
+      return
+    }
 
     const isEmpty = (element.text ?? '').length === 0
     if (isEmpty && element.kind === 'text') {
@@ -1509,18 +2301,28 @@ export function useCanvasInput({
     // new element for typing, and a user who clicks away without typing then
     // has to press Ctrl+Z twice to undo the thing they just created.
     //
-    // Text is the whole comparison because text is all an edit session can
-    // touch — `applyTextEdit` patches `text` and nothing else.
+    // Text, the style runs and the height a range style pick grew are the
+    // whole comparison: they are all an edit session can touch.
     const before = current.before ?? element
-    if ((before.text ?? '') === (element.text ?? '')) return
+    if (
+      (before.text ?? '') === (element.text ?? '') &&
+      sameRuns(before.style.textRuns, element.style.textRuns) &&
+      before.height === element.height
+    ) {
+      return
+    }
     callbacks?.onUpdate?.([element], [before], 'text-edit')
-  }, [callbacks, setScene])
+  }, [callbacks, finishCellEdit, getMeasurer, setScene])
 
   const beginEditing = useCallback(
     (element: CanvasElement, caret: number, isNew: boolean) => {
+      // A picture carries no label, so there is nothing to type into.
+      if (element.kind === 'image') return
+      textInputRef?.current?.focus({ preventScroll: true })
       setEditing({
         elementId: element.id,
         caret,
+        anchor: caret,
         composition: '',
         isNew,
         // Nothing existed before a brand-new element — there is no "before"
@@ -1539,7 +2341,7 @@ export function useCanvasInput({
       setSelectedIds(new Set([element.id]))
       setCaretVisible(true)
     },
-    [setEditing],
+    [setEditing, textInputRef],
   )
 
   /** Caret index nearest a world point inside an element's text block. */
@@ -1547,17 +2349,17 @@ export function useCanvasInput({
     (element: CanvasElement, world: Point): number => {
       const layout = layoutFor(element)
       if (!layout) return (element.text ?? '').length
-      const frame = textFrame(element)
+      const frame = textFrame(element, cardLook)
       // `textOriginY`, not `frame.y`: the block may be pushed down its box by
       // `verticalAlign`, and subtracting the frame's top instead would map the
       // click onto the wrong line. The x side needs no such adjustment —
       // horizontal alignment is already inside the layout's caret offsets.
       return caretFromPoint(layout, {
         x: world.x - frame.x,
-        y: world.y - textOriginY(element, layout),
+        y: world.y - textOriginY(element, layout, cardLook),
       })
     },
-    [layoutFor],
+    [layoutFor, cardLook],
   )
 
   // ── quick create (creation handles) ──────────────────────────────────────
@@ -1683,6 +2485,40 @@ export function useCanvasInput({
 
   // ── pointer ──────────────────────────────────────────────────────────────
 
+  /**
+   * True when a primary-button press lands on the element being edited, so
+   * the board must keep focus in the text proxy instead of moving it (which
+   * would blur the proxy and end the edit).
+   */
+  const isPointerOnEditedText = useCallback(
+    (event: { button: number; clientX: number; clientY: number }): boolean => {
+      const current = editingRef.current
+      if (!current || event.button !== 0) return false
+      const screen = screenFromEvent(event)
+      if (!screen) return false
+      const world = screenToWorld(latest.current.camera, screen)
+      return hitTest(latest.current.scene, world)?.id === current.elementId
+    },
+    [screenFromEvent],
+  )
+
+  /** The marker index of the todo box under `world` on `element`, or null. */
+  const todoBoxIndexAt = useCallback(
+    (element: CanvasElement, world: Point): number | null => {
+      if (element.connector || (element.text ?? '').length === 0) return null
+      const measure = getMeasurer(fontSpecOf(element.style))
+      if (!measure) return null
+      return todoBoxAt(
+        element,
+        world,
+        measure,
+        TODO_BOX_HIT_PAD_PX / latest.current.camera.zoom,
+        cardLook,
+      )
+    },
+    [getMeasurer, cardLook],
+  )
+
   const onPointerDown = useCallback(
     (event: ReactPointerEvent<HTMLCanvasElement>) => {
       const canvas = canvasRef.current
@@ -1700,11 +2536,45 @@ export function useCanvasInput({
         setGesture({ kind: 'pan', lastScreen: screen })
         return
       }
+      if (event.button === 2) {
+        // The first canvas context menu: a table cell's. A right-click picks
+        // the cell under it (unless it is already in the picked range) and
+        // hands the menu its target; anywhere else clears the target, which
+        // leaves the browser's own menu alone.
+        if (latest.current.tool !== 'select') return
+        if (editingRef.current) commitEditing()
+        pressTableMenu(world)
+        return
+      }
       if (event.button !== 0) return
+
+      // A press inside the element being edited belongs to its text: it
+      // places the caret, or starts a drag-selection (Shift extends the
+      // existing one). Only a press anywhere else ends the edit.
+      const editingNow = editingRef.current
+      const editedElement = editingNow
+        ? latest.current.scene.byId.get(editingNow.elementId)
+        : undefined
+      if (
+        editingNow &&
+        editedElement &&
+        hitTest(latest.current.scene, world)?.id === editedElement.id
+      ) {
+        const caret = caretAtWorldPoint(editedElement, world)
+        const anchor = event.shiftKey ? editingNow.anchor : caret
+        setEditing({ ...editingNow, caret, anchor, pending: null })
+        setGesture({ kind: 'text-select', elementId: editedElement.id, anchor })
+        textInputRef?.current?.focus({ preventScroll: true })
+        setCaretVisible(true)
+        return
+      }
 
       if (editing) commitEditing()
 
-      const drawnShape = shapeKindForTool(latest.current.tool)
+      const drawnShape =
+        latest.current.tool === 'table'
+          ? 'table'
+          : shapeKindForTool(latest.current.tool)
       if (drawnShape) {
         setGesture({
           kind: 'draw',
@@ -1834,9 +2704,10 @@ export function useCanvasInput({
         // multi-selection should do anyway.
         if (only && !only.connector) {
           const grips = handleRects(latest.current.camera, only)
-          const grabbed = RESIZE_HANDLES.find((handle) =>
+          const grabbed = resizeHandlesOf(only).find((handle) =>
             screenRectContains(grips[handle], screen),
           )
+          if (grabbed && beginTableScale(only, grabbed)) return
           if (grabbed) {
             setGesture({
               kind: 'resize',
@@ -1858,6 +2729,16 @@ export function useCanvasInput({
         }
       }
 
+      // A selected table's "+" buttons, append bars and inner borders, then
+      // its row and column grabbers: all sit on or just OUTSIDE its rect, so
+      // `hitTest` below would see empty canvas there.
+      if (
+        currentSelection.size === 1 &&
+        pressTableChrome(world, currentSelection)
+      ) {
+        return
+      }
+
       const hit = hitTest(latest.current.scene, world)
       if (!hit) {
         // Leaving the structure entirely — same "exit whatever depth was
@@ -1871,6 +2752,23 @@ export function useCanvasInput({
           currentWorld: world,
           baseIds,
         })
+        return
+      }
+
+      // A press on a todo box ticks or unticks it and nothing else: no
+      // selection change, no drag, and no editor on a double-click. The press
+      // that reaches here is never on the element being edited (that press
+      // placed the caret above).
+      const boxIndex = todoBoxIndexAt(hit, world)
+      if (boxIndex !== null) {
+        const nextText = toggleTodoAt(hit.text ?? '', boxIndex)
+        const updated: CanvasElement = { ...hit, text: nextText }
+        setScene((prev) =>
+          prev.byId.has(hit.id)
+            ? updateElement(prev, hit.id, { text: nextText })
+            : prev,
+        )
+        callbacks?.onUpdate?.([updated], [hit], 'text-edit')
         return
       }
 
@@ -1910,19 +2808,33 @@ export function useCanvasInput({
           world.y - lastPointerDown.world.y,
         ) <= REPEAT_CLICK_DISTANCE
       const elapsedSincePointerDown =
-        lastPointerDown === null ? Infinity : Date.now() - lastPointerDown.time
+        lastPointerDown === null
+          ? Infinity
+          : performance.now() - lastPointerDown.time
       const preservesEnteredPath =
         withinRepeatDistance &&
         elapsedSincePointerDown <= REPEAT_CLICK_WINDOW_MS
       const targetsRawHit =
         withinRepeatDistance &&
         elapsedSincePointerDown <= RAW_HIT_TARGET_WINDOW_MS
-      lastPointerDownRef.current = { time: Date.now(), world }
+      // Monotonic clock: a wall-clock step (NTP, suspend) must not lapse or
+      // extend the repeat-click window.
+      lastPointerDownRef.current = { time: performance.now(), world }
 
       const target = targetsRawHit
         ? hit
         : (outermostGroup(latest.current.scene, hit.id) ?? hit)
       if (!preservesEnteredPath) setEnteredPath([])
+
+      // A press on a cell of the table that is already the one selection picks
+      // that cell (Shift extends a range). Anything else selects the table
+      // first. A plain press still falls through to the move gesture, so a
+      // drag from a cell moves the table.
+      if (
+        pressTableCell(hit, target, currentSelection, world, event.shiftKey)
+      ) {
+        return
+      }
 
       let nextSelection: Set<string>
       if (event.shiftKey) {
@@ -1966,6 +2878,9 @@ export function useCanvasInput({
     },
     [
       beginEditing,
+      caretAtWorldPoint,
+      setEditing,
+      textInputRef,
       canvasRef,
       commitEditing,
       creationHandleAt,
@@ -1977,6 +2892,12 @@ export function useCanvasInput({
       setScene,
       setTool,
       spaceHeld,
+      callbacks,
+      todoBoxIndexAt,
+      beginTableScale,
+      pressTableCell,
+      pressTableChrome,
+      pressTableMenu,
     ],
   )
 
@@ -1996,8 +2917,10 @@ export function useCanvasInput({
           // owns the next press, so handles there would be decoration that
           // does nothing.
           setHoveredId(null)
+          setTableAffordance(null)
           return
         }
+        setTableAffordance(hoverAtPoint(world))
         const previous = hoveredIdRef.current
           ? latest.current.scene.byId.get(hoveredIdRef.current)
           : undefined
@@ -2051,6 +2974,18 @@ export function useCanvasInput({
           setGesture({ kind: 'pan', lastScreen: screen })
           break
         }
+        case 'text-select': {
+          const element = latest.current.scene.byId.get(gesture.elementId)
+          if (!element) break
+          const caret = caretAtWorldPoint(element, world)
+          setEditing((current) =>
+            current && current.elementId === gesture.elementId
+              ? { ...current, caret, anchor: gesture.anchor }
+              : current,
+          )
+          setCaretVisible(true)
+          break
+        }
         case 'marquee': {
           setGesture({ ...gesture, currentWorld: world })
           const rect = rectFromPoints(gesture.originWorld, world)
@@ -2073,7 +3008,7 @@ export function useCanvasInput({
           const travelled =
             Math.abs(screen.x - gesture.startScreen.x) +
             Math.abs(screen.y - gesture.startScreen.y)
-          setScene((prev) => {
+          writeScene((prev) => {
             let next = prev
             // Positions come from the pointerdown SNAPSHOT, not from the
             // element's live position: re-reading the live position and
@@ -2098,14 +3033,33 @@ export function useCanvasInput({
           break
         }
         case 'resize': {
-          const raw = resizedBounds(gesture.handle, gesture.startBounds, world)
-          const aligned = alignedResizeBounds(gesture, raw, event.altKey)
-          setScene((prev) =>
-            updateElement(prev, gesture.elementId, aligned.rect),
+          const aligned = gesture.beforeElement.image
+            ? alignedImageResize(gesture, world, event.altKey)
+            : alignedResizeBounds(
+                gesture,
+                resizedBounds(gesture.handle, gesture.startBounds, world),
+                event.altKey,
+              )
+          // A group's frame stops at the smallest size that still holds its
+          // members.
+          writeScene((prev) =>
+            updateElement(
+              prev,
+              gesture.elementId,
+              prev.byId.get(gesture.elementId)?.group
+                ? clampGroupFrame(prev, gesture.elementId, aligned.rect)
+                : aligned.rect,
+            ),
           )
           setGesture({ ...gesture, guides: aligned.guides })
           break
         }
+        case 'table-border':
+          dragTableBorder(gesture, world)
+          break
+        case 'table-scale':
+          dragTableScale(gesture, world)
+          break
         case 'connector-endpoint': {
           // The end becomes a FREE point for the duration of the drag, so the
           // line follows the pointer with no extra renderer state — the same
@@ -2144,7 +3098,7 @@ export function useCanvasInput({
           // bend point exactly here" against the current chord, so a drag that
           // is clamped at the limit and dragged back does not come back
           // offset by however long it spent pinned there.
-          setScene((prev) => {
+          writeScene((prev) => {
             const element = prev.byId.get(gesture.connectorId)
             const link = element?.connector
             if (!link) return prev
@@ -2188,14 +3142,22 @@ export function useCanvasInput({
       }
     },
     [
+      caretAtWorldPoint,
+      setEditing,
       alignedMoveOffset,
       alignedResizeBounds,
+      alignedImageResize,
       gesture,
       screenFromEvent,
       setCamera,
       setGesture,
       setHoveredId,
       setScene,
+      setTableAffordance,
+      hoverAtPoint,
+      writeScene,
+      dragTableBorder,
+      dragTableScale,
     ],
   )
 
@@ -2206,7 +3168,8 @@ export function useCanvasInput({
    */
   const onPointerLeave = useCallback(() => {
     setHoveredId(null)
-  }, [setHoveredId])
+    setTableAffordance(null)
+  }, [setHoveredId, setTableAffordance])
 
   const endGesture = useCallback(
     (event: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -2225,6 +3188,19 @@ export function useCanvasInput({
 
       switch (finished.kind) {
         case 'draw': {
+          if (finished.shape === 'table') {
+            const { element } = makeTableElement(
+              finished.originWorld,
+              finished.currentWorld,
+              nextZIndex(latest.current.scene),
+              uuid,
+            )
+            setScene((prev) => addElement(prev, element))
+            setSelectedIds(new Set([element.id]))
+            setTool('select')
+            callbacks?.onCreate?.(element)
+            break
+          }
           // Snapped to the dot grid, and by the same function the draft
           // preview used — see `drawnRect`. A click (rather than a drag)
           // creates a default-sized element at the click point, which is what
@@ -2315,6 +3291,12 @@ export function useCanvasInput({
           }
           break
         }
+        case 'table-border':
+          finishTableBorder(finished)
+          break
+        case 'table-scale':
+          finishTableScale(finished)
+          break
         case 'connector-endpoint': {
           const element = latest.current.scene.byId.get(finished.connectorId)
           const link = element?.connector
@@ -2462,6 +3444,8 @@ export function useCanvasInput({
       setGesture,
       setScene,
       setTool,
+      finishTableBorder,
+      finishTableScale,
     ],
   )
 
@@ -2474,6 +3458,30 @@ export function useCanvasInput({
       const hit = hitTest(latest.current.scene, world)
       if (!hit) return
 
+      // The press pair of a double-click on a todo box already toggled it;
+      // the editor stays closed.
+      if (
+        editingRef.current?.elementId !== hit.id &&
+        todoBoxIndexAt(hit, world) !== null
+      ) {
+        return
+      }
+
+      // Already editing this element: the double-click selects the word under
+      // the pointer instead of restarting the edit.
+      const editingNow = editingRef.current
+      if (editingNow && editingNow.elementId === hit.id) {
+        const range = wordRangeAt(hit.text ?? '', caretAtWorldPoint(hit, world))
+        setEditing({
+          ...editingNow,
+          anchor: range.start,
+          caret: range.end,
+          pending: null,
+        })
+        setCaretVisible(true)
+        return
+      }
+
       // Group-aware descent (canvas-element-grouping tactical plan, Wave 2).
       // `enteredPathRef` (not the `enteredPath` closure variable) because
       // this handler fires as its own, later browser event — the
@@ -2485,6 +3493,11 @@ export function useCanvasInput({
         hit.id,
         enteredPathRef.current,
       )
+      if (resolution.editable && hit.kind === 'table') {
+        // A table is edited one cell at a time.
+        editTableCellAt(hit, world, caretAtWorldPoint)
+        return
+      }
       if (resolution.editable) {
         // A group is never `editable` by construction (it has no text), so
         // this is unchanged from today: `hit` here is always a genuine leaf.
@@ -2496,7 +3509,15 @@ export function useCanvasInput({
       setEnteredPath(resolution.enteredPath)
       setSelectedIds(new Set([target.id]))
     },
-    [beginEditing, caretAtWorldPoint, screenFromEvent, setEnteredPath],
+    [
+      editTableCellAt,
+      beginEditing,
+      caretAtWorldPoint,
+      screenFromEvent,
+      setEditing,
+      setEnteredPath,
+      todoBoxIndexAt,
+    ],
   )
 
   // ── wheel ────────────────────────────────────────────────────────────────
@@ -2540,12 +3561,65 @@ export function useCanvasInput({
     return () => clearInterval(timer)
   }, [editing])
 
+  /**
+   * The checklist button on a selection: every line of each element that
+   * already holds text becomes a todo, or stops being one when every line already is.
+   * One `onUpdate` call, so one undo step for the whole selection.
+   */
+  const toggleChecklist = useCallback(
+    (targets: Array<CanvasElement>) => {
+      if (latest.current.readOnly) return
+      const before: Array<CanvasElement> = []
+      const after: Array<CanvasElement> = []
+      for (const target of targets) {
+        const current = latest.current.scene.byId.get(target.id)
+        if (!current || current.connector) continue
+        const text = current.text ?? ''
+        if (text.length === 0) continue
+        const result = checklistEdit(
+          text,
+          current.style.textRuns,
+          0,
+          text.length,
+        )
+        if (result.text === text) continue
+        const patch = textEditPatch(
+          current,
+          { text: result.text, runs: result.runs, fit: true },
+          getMeasurer,
+        )
+        if (!patch) continue
+        before.push(current)
+        after.push({ ...current, ...patch })
+      }
+      if (after.length === 0) return
+      setScene((base) =>
+        after.reduce(
+          (next, element) =>
+            next.byId.has(element.id)
+              ? updateElement(next, element.id, {
+                  text: element.text,
+                  style: element.style,
+                  height: element.height,
+                })
+              : next,
+          base,
+        ),
+      )
+      callbacks?.onUpdate?.(after, before, 'text-edit')
+    },
+    [callbacks, getMeasurer, setScene],
+  )
+
   // ── board-level keyboard (NOT editing) ───────────────────────────────────
 
   const deleteSelection = useCallback(
-    (gesture: 'delete' | 'cut' = 'delete') => {
+    (deleteGesture: 'delete' | 'cut' = 'delete') => {
       const selected = [...latest.current.selectedIds]
       if (selected.length === 0) return
+      // A picked row, column or run of cells is what Delete means when one is
+      // picked; only a whole-table selection removes the element.
+      if (deleteGesture === 'delete' && deleteTableSelection()) return
       // Expanded to include every connector attached to anything doomed (step
       // 12): a connector whose endpoint is gone can never be drawn or clicked
       // again, so leaving it behind means an invisible row nothing can ever
@@ -2587,9 +3661,9 @@ export function useCanvasInput({
       // Leaving the structure, the same "exit whatever depth was entered"
       // rule the pointerdown `!hit` branch and Escape apply.
       setEnteredPath([])
-      callbacks?.onDelete?.(elements, gesture, groupCleanup)
+      callbacks?.onDelete?.(elements, deleteGesture, groupCleanup)
     },
-    [callbacks, setEnteredPath, setScene],
+    [callbacks, deleteTableSelection, setEnteredPath, setScene],
   )
 
   // ── copy, cut, paste, duplicate ──────────────────────────────────────────
@@ -2651,7 +3725,7 @@ export function useCanvasInput({
 
       setScene((prev) =>
         plan.elements.reduce(
-          (scene, element) => addElement(scene, element),
+          (nextScene, element) => addElement(nextScene, element),
           prev,
         ),
       )
@@ -2675,12 +3749,22 @@ export function useCanvasInput({
    */
   const cutSelection = useCallback(() => {
     if (latest.current.readOnly) return
+    // Cells are not cut in v1: cutting with part of a table picked must not
+    // take the whole table with it.
+    if (tableSelectionRef.current) return
     if (captureSelection().length === 0) return
     deleteSelection('cut')
-  }, [captureSelection, deleteSelection])
+  }, [captureSelection, deleteSelection, tableSelectionRef])
 
-  const pasteClipboard = useCallback(() => {
+  /**
+   * Paste the copy buffer. Called from the board's DOM `paste` event when no
+   * image file is on the clipboard. Nothing happens while a label is being
+   * edited (the text proxy owns that paste). A held chord never gets here: its
+   * repeat keydowns are cancelled, so the browser fires no `paste` for them.
+   */
+  const pasteElements = useCallback(() => {
     if (latest.current.readOnly) return
+    if (editingRef.current) return
     const buffer = clipboardRef.current
     if (!buffer) return
     cloneInto(buffer.elements, 'paste', buffer.pasteCount)
@@ -2712,9 +3796,11 @@ export function useCanvasInput({
    * Ctrl+G must be an equally honest no-op, not a silent single-element
    * group.
    *
-   * The frame is the tightest bounding box of the selection at this moment
-   * (A8, `boundsOfMany`) — explicit and stored, never re-derived from
-   * members afterwards (FR-003). `childIds` is the selection AS GIVEN: a
+   * The frame is the members' padded fit (`membersFrame`, group-fit.ts) —
+   * the same frame every later edit keeps the group grown to. A selection
+   * with nothing that frame can measure (connectors with free ends only)
+   * falls back to the selection's bounding box. `childIds` is the selection
+   * AS GIVEN: a
    * selection that already contains one or more groups nests them with no
    * extra work (FR-009), since a group is just an element whose id can
    * appear in another group's `childIds`.
@@ -2757,7 +3843,11 @@ export function useCanvasInput({
       .map((id) => currentScene.byId.get(id))
       .filter((element): element is CanvasElement => Boolean(element))
     if (members.length < 2) return
-    const frame = boundsOfMany(members)
+    const frame =
+      membersFrame(
+        currentScene,
+        members.map((element) => element.id),
+      ) ?? boundsOfMany(members)
     if (!frame) return
 
     const minMemberZ = Math.min(...members.map((element) => element.zIndex))
@@ -2850,7 +3940,8 @@ export function useCanvasInput({
   }, [callbacks, setEnteredPath, setScene])
 
   /**
-   * The four clipboard shortcuts, by key.
+   * The three keyboard clipboard shortcuts, by key. Paste is the DOM `paste`
+   * event, see `pasteElements`.
    *
    * Consulted from `onBoardKeyDown` ABOVE its modifier guard: that guard
    * returns on any ctrl/meta press before the key switch is reached, so a
@@ -2861,11 +3952,57 @@ export function useCanvasInput({
       () => ({
         c: copySelection,
         x: cutSelection,
-        v: pasteClipboard,
         d: duplicateSelection,
       }),
-      [copySelection, cutSelection, duplicateSelection, pasteClipboard],
+      [copySelection, cutSelection, duplicateSelection],
     )
+
+  /**
+   * Ctrl/Cmd+B, I, U and Ctrl/Cmd+Shift+X on the whole label of the selection.
+   *
+   * Returns whether the chord is one of these, so the caller can swallow the
+   * browser default (bookmarks, italics, view-source) even when nothing
+   * changes. The mixed-selection rule matches the toolbar: ON for every
+   * target when any is off, OFF for every target when all are on.
+   */
+  const applyStyleShortcut = useCallback(
+    (event: ReactKeyboardEvent<HTMLElement>): boolean => {
+      const key = event.key.toLowerCase()
+      const kind = event.shiftKey
+        ? key === 'x'
+          ? 'strikethrough'
+          : null
+        : key === 'b'
+          ? 'fontWeight'
+          : key === 'i'
+            ? 'fontStyle'
+            : key === 'u'
+              ? 'underline'
+              : null
+      if (!kind) return false
+      event.preventDefault()
+      if (!onStyleChange) return true
+      const { scene: current, selectedIds: selected } = latest.current
+      const targets = zOrderTargets(current, selected)
+      const isOn = (element: CanvasElement) =>
+        kind === 'fontWeight'
+          ? element.style.fontWeight === 'bold'
+          : kind === 'fontStyle'
+            ? element.style.fontStyle === 'italic'
+            : element.style[kind]
+      const turnOn = !targets.every(isOn)
+      const change: CanvasStyleChange =
+        kind === 'fontWeight'
+          ? { target: kind, value: turnOn ? 'bold' : 'normal' }
+          : kind === 'fontStyle'
+            ? { target: kind, value: turnOn ? 'italic' : 'normal' }
+            : { target: kind, value: turnOn }
+      const changed = targets.filter((element) => isOn(element) !== turnOn)
+      if (changed.length > 0) onStyleChange(changed, change)
+      return true
+    },
+    [onStyleChange],
+  )
 
   const onBoardKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLElement>) => {
@@ -2879,14 +4016,21 @@ export function useCanvasInput({
       // the keys an edit needs.
       if (editingRef.current) return
 
-      if (event.key === ' ') {
-        // Space pans. preventDefault stops the page scrolling under the
-        // board, which is the default action for space on a focusable div.
-        event.preventDefault()
-        setSpaceHeld(true)
+      // Space belongs to `useSpaceHeld`'s window listener, which owns both
+      // the modifier state and the `preventDefault` that stops the page
+      // scrolling. Returning here keeps it from falling through to the tool
+      // shortcuts below.
+      if (event.key === ' ') return
+      if (latest.current.readOnly) return
+
+      // Ctrl/Cmd+V is no longer acted on here: the browser follows the keydown
+      // with a `paste` event, which `CanvasBoard` routes to an image insert or
+      // to `pasteElements`. A repeat tick is cancelled, so no `paste` follows
+      // it and a held chord cannot storm the board with copies.
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'v') {
+        if (event.repeat) event.preventDefault()
         return
       }
-      if (latest.current.readOnly) return
 
       // Everything on the platform's primary chord: the pointerless
       // quick-create arrows, group/ungroup, and the clipboard table. Checked
@@ -2925,7 +4069,14 @@ export function useCanvasInput({
           const source = latest.current.scene.byId.get(ids[0])
           // A connector has no "same shape one gap to the right" — the same
           // exclusion `creationHandleTarget` applies to the pointer path.
-          if (!source || source.connector) return
+          if (
+            !source ||
+            source.connector ||
+            source.kind === 'table' ||
+            source.kind === 'image'
+          ) {
+            return
+          }
           quickCreateInDirection(source, direction)
           return
         }
@@ -2942,6 +4093,7 @@ export function useCanvasInput({
           else groupSelection()
           return
         }
+        if (applyStyleShortcut(event)) return
         const action = CLIPBOARD_ACTIONS[event.key.toLowerCase()]
         if (action) {
           event.preventDefault()
@@ -2950,6 +4102,10 @@ export function useCanvasInput({
         }
       }
       if (event.ctrlKey || event.metaKey || event.altKey) return
+
+      // A selected table cell, row or column owns the keys that would
+      // otherwise switch tools.
+      if (onTableKeyDown(event)) return
 
       // Every shape tool's shortcut, from the one table that also labels the
       // palette buttons — checked before the switch so adding a shape kind
@@ -2974,6 +4130,11 @@ export function useCanvasInput({
           break
         case 't':
           setTool('text')
+          setEnteredPath([])
+          break
+        case 'T':
+          // Shift+T: the Table tool.
+          setTool('table')
           setEnteredPath([])
           break
         case 'Delete':
@@ -3003,6 +4164,8 @@ export function useCanvasInput({
     },
     [
       CLIPBOARD_ACTIONS,
+      applyStyleShortcut,
+      onTableKeyDown,
       beginEditing,
       deleteSelection,
       groupSelection,
@@ -3013,43 +4176,70 @@ export function useCanvasInput({
     ],
   )
 
-  const onBoardKeyUp = useCallback((event: ReactKeyboardEvent<HTMLElement>) => {
-    if (event.key === ' ') setSpaceHeld(false)
-  }, [])
-
-  // Space released while the board did not have focus (alt-tab, a dialog)
-  // would otherwise leave the board stuck in pan mode forever.
-  useEffect(() => {
-    const clear = () => setSpaceHeld(false)
-    window.addEventListener('blur', clear)
-    return () => window.removeEventListener('blur', clear)
-  }, [])
-
   // ── text-editing input (from TextInputProxy) ─────────────────────────────
 
   const applyTextEdit = useCallback(
-    (
-      produce: (text: string, caret: number) => { text: string; caret: number },
-    ) => {
-      const current = latest.current.editing
-      if (!current) return
+    (produce: PendingTextEdit['produce']) => {
+      const pendingRender = editingRef.current
+      if (!pendingRender) return
+      if (
+        latest.current.editing !== pendingRender ||
+        pendingTextEditsRef.current.length > 0
+      ) {
+        pendingTextEditsRef.current.push({
+          elementId: pendingRender.elementId,
+          produce,
+        })
+        return
+      }
+      const current = pendingRender
       const element = latest.current.scene.byId.get(current.elementId)
       if (!element) return
-      const result = produce(element.text ?? '', current.caret)
-      setScene((prev) =>
-        updateElement(prev, current.elementId, { text: result.text }),
+      const folded = foldPendingTextEdits(
+        [{ elementId: current.elementId, produce }],
+        element,
+        current,
       )
-      setEditing({ ...current, caret: result.caret })
+      const patch = textEditPatch(element, folded, getMeasurer)
+      if (patch) {
+        setScene((prev) => updateElement(prev, current.elementId, patch))
+        // Mirror the new text into `latest` now: a commit in the same frame
+        // reads the scene from there and would otherwise miss this keystroke.
+        latest.current.scene = updateElement(
+          latest.current.scene,
+          current.elementId,
+          patch,
+        )
+        if (current.cell && patch.height !== undefined) {
+          setRowHeight(
+            current.cell.tableId,
+            current.cell.rowId,
+            patch.height,
+            true,
+          )
+        }
+      }
+      setEditing({
+        ...current,
+        caret: folded.caret,
+        anchor: folded.anchor,
+        pending: folded.pending,
+      })
       setCaretVisible(true)
     },
-    [setEditing, setScene],
+    [getMeasurer, setEditing, setRowHeight, setScene],
   )
 
-  /** Commit typed or composed text at the caret. */
+  /** Commit typed or composed text, replacing the selected range if any. */
   const insertText = useCallback(
     (text: string) => {
       if (text.length === 0) return
-      applyTextEdit((value, caret) => insertAt(value, caret, text))
+      applyTextEdit((value, caret, _element, anchor) =>
+        replaceEdit(value, anchor, caret, text),
+      )
+      // A space may finish "[] " or "[x] " at a line start; the conversion
+      // reads the text the insert left behind, so it rides in the same queue.
+      if (text === ' ') applyTextEdit(shortcutProduce())
     },
     [applyTextEdit],
   )
@@ -3066,43 +4256,118 @@ export function useCanvasInput({
   /**
    * Move the caret vertically, which needs the laid-out lines — arrow up on
    * wrapped text must land on the visual line above, not `caret - lineLength`.
+   * Queued like every other text edit, so it lands on the caret the earlier
+   * keystrokes produced. `extend` keeps the anchor (Shift held).
    */
   const moveCaretVertically = useCallback(
-    (direction: 1 | -1) => {
-      const current = latest.current.editing
-      if (!current) return
-      const element = latest.current.scene.byId.get(current.elementId)
-      if (!element) return
-      const layout = layoutFor(element)
-      if (!layout) return
-      const here = pointFromCaret(layout, current.caret)
-      const target = caretFromPoint(layout, {
-        x: here.x,
-        y: here.y + direction * layout.lineHeight,
+    (direction: 1 | -1, extend: boolean) => {
+      applyTextEdit((text, caret, element, anchor) => {
+        const layout = layoutFor({ ...element, text })
+        if (!layout) return { text, caret, anchor: extend ? anchor : caret }
+        const here = pointFromCaret(layout, caret)
+        const next = caretFromPoint(layout, {
+          x: here.x,
+          // The neighbouring row, whatever its height: the next line starts
+          // where this one ends; one unit above this line's top is in the
+          // previous row.
+          y: direction === 1 ? here.y + here.height : here.y - 1,
+        })
+        return { text, caret: next, anchor: extend ? anchor : next }
       })
-      setEditing({ ...current, caret: target })
-      setCaretVisible(true)
     },
-    [layoutFor, setEditing],
+    [applyTextEdit, layoutFor],
   )
 
   const moveCaretToLineEdge = useCallback(
-    (edge: 'start' | 'end') => {
-      const current = latest.current.editing
-      if (!current) return
-      const element = latest.current.scene.byId.get(current.elementId)
-      if (!element) return
-      const layout = layoutFor(element)
-      if (!layout) return
-      const here = pointFromCaret(layout, current.caret)
-      const target = caretFromPoint(layout, {
-        x: edge === 'start' ? 0 : Number.MAX_SAFE_INTEGER,
-        y: here.y,
+    (edge: 'start' | 'end', extend: boolean) => {
+      applyTextEdit((text, caret, element, anchor) => {
+        const layout = layoutFor({ ...element, text })
+        if (!layout) return { text, caret, anchor: extend ? anchor : caret }
+        const here = pointFromCaret(layout, caret)
+        const next = caretFromPoint(layout, {
+          x: edge === 'start' ? 0 : Number.MAX_SAFE_INTEGER,
+          y: here.y,
+        })
+        return { text, caret: next, anchor: extend ? anchor : next }
       })
-      setEditing({ ...current, caret: target })
-      setCaretVisible(true)
     },
-    [layoutFor, setEditing],
+    [applyTextEdit, layoutFor],
+  )
+
+  /** Step the caret one character; a plain step collapses a selection to its near side. */
+  const moveCaretHorizontally = useCallback(
+    (direction: 1 | -1, extend: boolean) => {
+      applyTextEdit((text, caret, _element, anchor) => {
+        if (extend) {
+          return { text, caret: stepCaret(text, caret, direction), anchor }
+        }
+        if (anchor !== caret) {
+          const edge =
+            direction === -1 ? Math.min(anchor, caret) : Math.max(anchor, caret)
+          return { text, caret: edge }
+        }
+        return { text, caret: stepCaret(text, caret, direction) }
+      })
+    },
+    [applyTextEdit],
+  )
+
+  /** A style pick from the edit bar, queued like a keystroke. */
+  const applyEditStyle = useCallback(
+    (change: TextEditStyleChange) => applyTextEdit(styleEditProduce(change)),
+    [applyTextEdit],
+  )
+
+  /** The checklist button in the edit bar: todo lines under the caret or selection. */
+  const applyEditChecklist = useCallback(
+    () => applyTextEdit(checklistProduce()),
+    [applyTextEdit],
+  )
+
+  /** The text currently selected, as the queued edits leave it. */
+  const selectedText = useCallback((): string => {
+    const current = editingRef.current
+    if (!current) return ''
+    const element = latest.current.scene.byId.get(current.elementId)
+    if (!element) return ''
+    const state = foldPendingTextEdits(
+      pendingTextEditsRef.current,
+      element,
+      current,
+    )
+    return state.text.slice(
+      Math.min(state.anchor, state.caret),
+      Math.max(state.anchor, state.caret),
+    )
+  }, [])
+
+  /**
+   * Copy event on the text proxy: put the selected text on the clipboard.
+   * Done through the event's own `clipboardData` because
+   * `navigator.clipboard` does not exist over plain-HTTP LAN origins.
+   */
+  const onEditingCopy = useCallback(
+    (event: ReactClipboardEvent<HTMLTextAreaElement>) => {
+      const selected = selectedText()
+      if (selected.length === 0) return
+      event.clipboardData.setData('text/plain', selected)
+      event.preventDefault()
+    },
+    [selectedText],
+  )
+
+  /** Cut event on the text proxy: copy the selection, then remove it. */
+  const onEditingCut = useCallback(
+    (event: ReactClipboardEvent<HTMLTextAreaElement>) => {
+      const selected = selectedText()
+      if (selected.length === 0) return
+      event.clipboardData.setData('text/plain', selected)
+      event.preventDefault()
+      applyTextEdit((text, caret, _element, anchor) =>
+        replaceEdit(text, anchor, caret, ''),
+      )
+    },
+    [applyTextEdit, selectedText],
   )
 
   /**
@@ -3113,52 +4378,94 @@ export function useCanvasInput({
    */
   const onEditingKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLTextAreaElement>): boolean => {
-      const current = latest.current.editing
-      if (!current) return false
+      if (!editingRef.current) return false
+
+      const extend = event.shiftKey
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+        applyTextEdit((text) => ({
+          text,
+          caret: text.length,
+          anchor: 0,
+        }))
+        return true
+      }
+
+      if (event.ctrlKey || event.metaKey) {
+        const key = event.key.toLowerCase()
+        const toggle: TextToggleKey | null =
+          !event.shiftKey && key === 'b'
+            ? 'fontWeight'
+            : !event.shiftKey && key === 'i'
+              ? 'fontStyle'
+              : !event.shiftKey && key === 'u'
+                ? 'underline'
+                : event.shiftKey && key === 'x'
+                  ? 'strikethrough'
+                  : null
+        if (toggle) {
+          applyTextEdit(styleEditProduce({ kind: 'toggle', key: toggle }))
+          return true
+        }
+      }
 
       switch (event.key) {
         case 'ArrowLeft':
-          applyTextEdit((text, caret) => ({
-            text,
-            caret: stepCaret(text, caret, -1),
-          }))
+          moveCaretHorizontally(-1, extend)
           return true
         case 'ArrowRight':
-          applyTextEdit((text, caret) => ({
-            text,
-            caret: stepCaret(text, caret, 1),
-          }))
+          moveCaretHorizontally(1, extend)
           return true
         case 'ArrowUp':
-          moveCaretVertically(-1)
+          moveCaretVertically(-1, extend)
           return true
         case 'ArrowDown':
-          moveCaretVertically(1)
+          moveCaretVertically(1, extend)
           return true
         case 'Home':
-          moveCaretToLineEdge('start')
+          moveCaretToLineEdge('start', extend)
           return true
         case 'End':
-          moveCaretToLineEdge('end')
+          moveCaretToLineEdge('end', extend)
           return true
         case 'Backspace':
-          applyTextEdit(deleteBackward)
+          applyTextEdit((text, caret, _element, anchor) =>
+            anchor !== caret
+              ? replaceEdit(text, anchor, caret, '')
+              : deleteEdit(text, caret, 'backward'),
+          )
           return true
         case 'Delete':
-          applyTextEdit(deleteForward)
+          applyTextEdit((text, caret, _element, anchor) =>
+            anchor !== caret
+              ? replaceEdit(text, anchor, caret, '')
+              : deleteEdit(text, caret, 'forward'),
+          )
           return true
         case 'Enter':
-          applyTextEdit((text, caret) => insertAt(text, caret, '\n'))
+          applyTextEdit(enterProduce())
           return true
         case 'Escape':
-        case 'Tab':
           commitEditing()
-          return event.key === 'Escape'
+          return true
+        case 'Tab':
+          if (editingRef.current.cell) {
+            moveCellEditing(event.shiftKey ? -1 : 1, commitEditing)
+            return true
+          }
+          commitEditing()
+          return false
         default:
           return false
       }
     },
-    [applyTextEdit, commitEditing, moveCaretToLineEdge, moveCaretVertically],
+    [
+      applyTextEdit,
+      commitEditing,
+      moveCaretHorizontally,
+      moveCaretToLineEdge,
+      moveCaretVertically,
+      moveCellEditing,
+    ],
   )
 
   // ── derived render inputs ────────────────────────────────────────────────
@@ -3219,6 +4526,15 @@ export function useCanvasInput({
 
   const draft = useMemo<CanvasElement | null>(() => {
     if (gesture.kind !== 'draw') return null
+    if (gesture.shape === 'table') {
+      let n = 0
+      return makeTableElement(
+        gesture.originWorld,
+        gesture.currentWorld,
+        nextZIndex(scene),
+        () => `draft-${n++}`,
+      ).element
+    }
     // `drawnRect`, not the raw drag: the ghost has to show the snapped
     // rectangle the release will actually commit, including the default-sized
     // one a press-without-drag would produce.
@@ -3238,20 +4554,41 @@ export function useCanvasInput({
     if (!editing || editing.composition.length === 0) return scene
     const element = scene.byId.get(editing.elementId)
     if (!element) return scene
-    const spliced = insertAt(
+    // The composition replaces the selected range, as committing it will.
+    const spliced = replaceRange(
       element.text ?? '',
+      editing.anchor,
       editing.caret,
       editing.composition,
     )
-    return updateElement(scene, editing.elementId, { text: spliced.text })
+    // The composed characters take the style typing them would, and the runs
+    // after them shift, so the preview matches what commit will store.
+    const runs = editRuns(
+      element.style.textRuns,
+      (element.text ?? '').length,
+      Math.min(editing.anchor, editing.caret),
+      Math.max(editing.anchor, editing.caret),
+      editing.composition.length,
+      editing.pending,
+    )
+    return updateElement(scene, editing.elementId, {
+      text: spliced.text,
+      style: { ...element.style, textRuns: runs },
+    })
   }, [editing, scene])
 
   const displayCaret = editing
     ? clampCaret(
         (scene.byId.get(editing.elementId)?.text ?? '') + editing.composition,
-        editing.caret + editing.composition.length,
+        editing.composition.length > 0
+          ? Math.min(editing.anchor, editing.caret) + editing.composition.length
+          : editing.caret,
       )
     : 0
+  // The selection's fixed end as drawn: collapsed onto the caret while an IME
+  // composition is replacing the range, so no stale highlight shows.
+  const displayAnchor =
+    editing && editing.composition.length === 0 ? editing.anchor : displayCaret
 
   /**
    * Where the caret is on screen. The IME candidate window is positioned
@@ -3265,13 +4602,13 @@ export function useCanvasInput({
     const layout = layoutFor(element)
     if (!layout) return null
     const local = pointFromCaret(layout, displayCaret)
-    const frame = textFrame(element)
-    const originY = textOriginY(element, layout)
+    const frame = textFrame(element, cardLook)
+    const originY = textOriginY(element, layout, cardLook)
     return worldToScreen(camera, {
       x: frame.x + local.x,
       y: originY + local.y + local.height,
     })
-  }, [camera, displayCaret, displayScene, editing, layoutFor])
+  }, [camera, cardLook, displayCaret, displayScene, editing, layoutFor])
 
   /**
    * Point every local reference at an element's new id.
@@ -3291,6 +4628,7 @@ export function useCanvasInput({
         next.add(to)
         return next
       })
+      remapTableId(from, to)
       setEditing((current) =>
         current && current.elementId === from
           ? {
@@ -3313,9 +4651,10 @@ export function useCanvasInput({
       // renamed it.
       setScene((prev) => remapConnectorEndpoints(prev, from, to))
     },
-    [setEditing, setScene],
+    [remapTableId, setEditing, setScene],
   )
 
+  const tableCursor = tableCursorFor(gesture)
   const cursor = readOnly
     ? gesture.kind === 'pan'
       ? 'grabbing'
@@ -3326,9 +4665,9 @@ export function useCanvasInput({
         : 'grab'
       : tool === 'text'
         ? 'text'
-        : shapeKindForTool(tool)
+        : shapeKindForTool(tool) || tool === 'table'
           ? 'crosshair'
-          : 'default'
+          : (tableCursor ?? 'default')
 
   return {
     selectedIds,
@@ -3339,12 +4678,19 @@ export function useCanvasInput({
     // be a second chance to get the offset, the selection hand-off or the
     // undo label wrong.
     duplicateSelection,
+    pasteElements,
     // Exposed for the same reason: `SelectionToolbar`'s Group/Ungroup
     // buttons reach the SAME gestures Ctrl+G/Ctrl+Shift+G do (canvas-
     // element-grouping tactical plan, Wave 6).
     groupSelection,
     ungroupSelection,
     editing,
+    tableSelection,
+    issueTableOp,
+    tableAffordance,
+    tableGrips,
+    tableMenu,
+    onTableMenuAction,
     marquee,
     draft,
     hoveredId,
@@ -3361,10 +4707,14 @@ export function useCanvasInput({
     alignmentGuides,
     displayScene,
     displayCaret,
+    displayAnchor,
     caretVisible,
     caretScreenPoint,
     cursor,
     isPanning: gesture.kind === 'pan',
+    // A pointer gesture (move, resize, pan, draw...) is in flight. The flow
+    // path highlight stays off while it is.
+    gestureActive: gesture.kind !== 'none',
     canvasHandlers: {
       onPointerDown,
       onPointerMove,
@@ -3382,15 +4732,20 @@ export function useCanvasInput({
       onPointerLeave,
       onDoubleClick,
     },
+    isPointerOnEditedText,
     boardHandlers: {
       onKeyDown: onBoardKeyDown,
-      onKeyUp: onBoardKeyUp,
     },
     textInput: {
       insertText,
       setComposition,
       onEditingKeyDown,
+      onEditingCopy,
+      onEditingCut,
       commitEditing,
     },
+    applyEditStyle,
+    applyEditChecklist,
+    toggleChecklist,
   }
 }

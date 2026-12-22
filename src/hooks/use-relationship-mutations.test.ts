@@ -7,6 +7,7 @@ import { toast } from 'sonner'
 import { useRelationshipMutations } from './use-relationship-mutations'
 import type { Mock } from 'vitest'
 import type { RelationshipEdgeType } from '@/lib/react-flow/types'
+import { wouldDuplicateEndpointPair } from '@/lib/react-flow/relationship-endpoints'
 
 vi.mock('sonner', () => ({
   toast: {
@@ -41,8 +42,8 @@ const makeEdge = (id = 'rel-001'): RelationshipEdgeType => ({
 })
 
 describe('useRelationshipMutations', () => {
-  let setEdges: Mock<(...args: Array<any>) => any>
-  let emitRelationshipDelete: Mock<(...args: Array<any>) => any>
+  let setEdges: Mock
+  let emitRelationshipDelete: Mock
   let edges: Array<RelationshipEdgeType>
 
   beforeEach(() => {
@@ -156,8 +157,7 @@ describe('useRelationshipMutations', () => {
     })
 
     expect(toast.error).toHaveBeenCalledWith(expect.any(String))
-    const message = (toast.error as Mock<(...args: Array<any>) => any>).mock
-      .calls[0][0]
+    const message = (toast.error as Mock).mock.calls[0][0]
     expect(message.length).toBeGreaterThan(0)
   })
 
@@ -236,5 +236,170 @@ describe('useRelationshipMutations', () => {
     }).not.toThrow()
 
     expect(toast.error).toHaveBeenCalled()
+  })
+})
+
+describe('useRelationshipMutations — reconnectRelationship', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  const buildHarness = () => {
+    let edges = [makeEdge('rel-001')]
+    const setEdges = vi.fn((updater: any) => {
+      edges = typeof updater === 'function' ? updater(edges) : updater
+    })
+    const emitUpdate = vi.fn()
+    const { result } = renderHook(() =>
+      useRelationshipMutations(setEdges, vi.fn(), true, emitUpdate),
+    )
+    return { result, emitUpdate, getEdges: () => edges }
+  }
+
+  it('applies endpoints optimistically and emits only the changed fields', () => {
+    const { result, emitUpdate, getEdges } = buildHarness()
+    act(() => {
+      result.current.reconnectRelationship('rel-001', {
+        targetTableId: 'tbl-003',
+        targetColumnId: 'col-x',
+      })
+    })
+    expect(getEdges()[0].target).toBe('tbl-003')
+    expect(emitUpdate).toHaveBeenCalledWith(
+      'rel-001',
+      { targetTableId: 'tbl-003', targetColumnId: 'col-x' },
+      expect.any(Function),
+    )
+  })
+
+  it('an ack ok:false rolls back only the endpoint fields and keeps a newer label', () => {
+    let ack: ((res: any) => void) | undefined
+    let edges = [makeEdge('rel-001')]
+    const setEdges = vi.fn((updater: any) => {
+      edges = typeof updater === 'function' ? updater(edges) : updater
+    })
+    const emitUpdate = vi.fn((_id, _patch, cb) => {
+      ack = cb
+    })
+    const { result } = renderHook(() =>
+      useRelationshipMutations(setEdges, vi.fn(), true, emitUpdate),
+    )
+    const before = edges[0]
+    act(() => {
+      result.current.reconnectRelationship('rel-001', {
+        targetTableId: 'tbl-003',
+        targetColumnId: 'col-x',
+      })
+    })
+    expect(edges[0].target).toBe('tbl-003')
+
+    // A peer relabels the line while the reconnect is in flight.
+    edges = edges.map((e) => ({ ...e, data: { ...e.data!, label: 'newer' } }))
+
+    act(() => ack!({ ok: false, code: 'VALIDATION_ERROR' }))
+
+    expect(edges[0].target).toBe(before.target)
+    expect(edges[0].targetHandle).toBe(
+      before.targetHandle ?? edges[0].targetHandle,
+    )
+    expect(edges[0].data!.relationship.targetTableId).toBe('tbl-002')
+    expect(edges[0].data!.relationship.targetColumnId).toBe('col-pk')
+    expect(edges[0].data!.relationship.sourceTableId).toBe('tbl-001')
+    expect(edges[0].data!.label).toBe('newer')
+    expect(toast.error).toHaveBeenLastCalledWith(
+      'Failed to move the relationship end. Please try again.',
+    )
+  })
+
+  it('an ack ok:true keeps the new endpoints and shows no toast', () => {
+    let ack: ((res: any) => void) | undefined
+    let edges = [makeEdge('rel-001')]
+    const setEdges = vi.fn((updater: any) => {
+      edges = typeof updater === 'function' ? updater(edges) : updater
+    })
+    const { result } = renderHook(() =>
+      useRelationshipMutations(
+        setEdges,
+        vi.fn(),
+        true,
+        vi.fn((_id, _patch, cb) => {
+          ack = cb
+        }),
+      ),
+    )
+    act(() => {
+      result.current.reconnectRelationship('rel-001', { targetColumnId: 'c' })
+    })
+    act(() => ack!({ ok: true }))
+    expect(edges[0].data!.relationship.targetColumnId).toBe('c')
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it('a failed label edit rolls back the label and toasts the label error', () => {
+    let ack: ((res: any) => void) | undefined
+    let edges = [makeEdge('rel-001')]
+    edges[0] = { ...edges[0], data: { ...edges[0].data!, label: 'old' } }
+    const setEdges = vi.fn((updater: any) => {
+      edges = typeof updater === 'function' ? updater(edges) : updater
+    })
+    const { result } = renderHook(() =>
+      useRelationshipMutations(
+        setEdges,
+        vi.fn(),
+        true,
+        vi.fn((_id, _patch, cb) => {
+          ack = cb
+        }),
+      ),
+    )
+    act(() => {
+      result.current.updateRelationshipLabel('rel-001', 'new')
+    })
+    expect(edges[0].data!.label).toBe('new')
+    act(() => ack!({ ok: false }))
+    expect(edges[0].data!.label).toBe('old')
+    expect(toast.error).toHaveBeenLastCalledWith(
+      'Failed to update relationship label. Please try again.',
+    )
+  })
+
+  it('refuses and emits nothing when offline', () => {
+    const setEdges = vi.fn()
+    const emitUpdate = vi.fn()
+    const { result } = renderHook(() =>
+      useRelationshipMutations(setEdges, vi.fn(), false, emitUpdate),
+    )
+    act(() => {
+      result.current.reconnectRelationship('rel-001', { targetColumnId: 'c' })
+    })
+    expect(setEdges).not.toHaveBeenCalled()
+    expect(emitUpdate).not.toHaveBeenCalled()
+  })
+})
+
+describe('wouldDuplicateEndpointPair', () => {
+  const other = makeEdge('rel-002')
+  other.data!.relationship = {
+    ...other.data!.relationship,
+    sourceColumnId: 'col-fk2',
+    targetColumnId: 'col-pk2',
+  }
+
+  it('is true when the merged pair equals another relationship', () => {
+    const mine = makeEdge('rel-001')
+    expect(
+      wouldDuplicateEndpointPair([mine, other], mine, {
+        sourceColumnId: 'col-fk2',
+        targetColumnId: 'col-pk2',
+      }),
+    ).toBe(true)
+  })
+
+  it('is false for a free pair and ignores the edge itself', () => {
+    const mine = makeEdge('rel-001')
+    expect(
+      wouldDuplicateEndpointPair([mine, other], mine, { targetColumnId: 'z' }),
+    ).toBe(false)
+    expect(wouldDuplicateEndpointPair([mine, other], mine, {})).toBe(false)
   })
 })

@@ -6,26 +6,43 @@
 
 import { useCallback, useState } from 'react'
 import type {
+  ExternalTableNodeType,
   RelationshipEdgeType,
   TableNodeType,
 } from '@/lib/react-flow/types'
+import type { LayoutOutputPosition } from '@/lib/auto-layout/d3-force-layout'
 import type {
-  LayoutOutputEdge,
-  LayoutOutputPosition,
-} from '@/lib/auto-layout/d3-force-layout'
-import {
-  assignLayersBFS,
-  computeD3ForceLayout,
-  computeEdgeBundleOffsets,
-} from '@/lib/auto-layout/d3-force-layout'
+  AreaLayoutInputArea,
+  AreaLayoutOutputArea,
+} from '@/lib/auto-layout/area-aware-layout'
+import { computeAreaAwareLayout } from '@/lib/auto-layout/area-aware-layout'
 import { getCachedTableWidth } from '@/lib/react-flow/canvas-node-metrics'
 import { calculateTableHeight } from '@/lib/react-flow/layout-adapter'
+
+/** Nodes the layout accepts: real tables and reference (external) tables. */
+export type LayoutableNodeType = TableNodeType | ExternalTableNodeType
+
+/**
+ * Index of a column within a node's rendered rows, or undefined when the node
+ * is missing or the column is not found. Reference nodes render their own
+ * `data.columns` in array order, so that order is the row order.
+ */
+function findColumnRow(
+  node: LayoutableNodeType | undefined,
+  columnId: string | null | undefined,
+): number | undefined {
+  if (!node || !columnId) return undefined
+  const columns =
+    node.type === 'externalTable' ? node.data.columns : node.data.table.columns
+  const index = columns.findIndex((c) => c.id === columnId)
+  return index >= 0 ? index : undefined
+}
 
 export interface LayoutResult {
   /** Node positions to apply via applyBulkPositions */
   positions: Array<LayoutOutputPosition>
-  /** Per-edge bundle offsets to apply to edge data */
-  edgeOffsets: Array<LayoutOutputEdge>
+  /** New bounds for every area, in absolute coordinates (empty without areas) */
+  areas: Array<AreaLayoutOutputArea>
 }
 
 export interface UseD3ForceLayoutOptions {
@@ -36,11 +53,12 @@ export interface UseD3ForceLayoutOptions {
 export interface UseD3ForceLayoutResult {
   /**
    * Run the layout computation.
-   * Resolves to { positions, edgeOffsets } or null if an error occurred.
+   * Resolves to { positions } or null if an error occurred.
    */
   runLayout: (
-    nodes: Array<TableNodeType>,
+    nodes: Array<LayoutableNodeType>,
     edges: Array<RelationshipEdgeType>,
+    areas?: ReadonlyArray<AreaLayoutInputArea>,
   ) => Promise<LayoutResult | null>
   /** True while the layout is computing */
   isRunning: boolean
@@ -71,8 +89,9 @@ export function useD3ForceLayout(
 
   const runLayout = useCallback(
     async (
-      nodes: Array<TableNodeType>,
+      nodes: Array<LayoutableNodeType>,
       edges: Array<RelationshipEdgeType>,
+      areas: ReadonlyArray<AreaLayoutInputArea> = [],
     ): Promise<LayoutResult | null> => {
       setIsRunning(true)
       setError(null)
@@ -104,8 +123,7 @@ export function useD3ForceLayout(
         // Non-table nodes (areas): keep the existing measured/width fallback
         // — they have no `data.table` to size against.
         const layoutNodes = nodes.map((n) => {
-          const table = n.data.table
-          // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- `table` is non-nullable per TableNodeData, but this guards against a non-table node reaching this path at runtime (e.g. a future caller passing area nodes cast as TableNodeType).
+          const table = n.type === 'externalTable' ? undefined : n.data.table
           if (table) {
             return {
               id: n.id,
@@ -129,26 +147,35 @@ export function useD3ForceLayout(
         })
 
         // Convert React Flow edges to layout input.
-        // Pass id so computeEdgeBundleOffsets can emit per-edge offsets keyed by id.
+        // Pass id so the layout can key edges deterministically.
         // Pass label and cardinality so the layout engine can compute per-edge
         // label pill sizes from actual content (not a fixed constant).
+        // sourceRow/targetRow place each edge's port on the FK / referenced row.
+        const nodesById = new Map(nodes.map((n) => [n.id, n]))
         const layoutEdges = edges.map((e) => ({
           id: e.id,
           source: e.source,
           target: e.target,
           label: e.data?.label ?? undefined,
           cardinality: e.data?.cardinality ?? undefined,
+          sourceRow: findColumnRow(
+            nodesById.get(e.source),
+            e.data?.relationship.sourceColumnId,
+          ),
+          targetRow: findColumnRow(
+            nodesById.get(e.target),
+            e.data?.relationship.targetColumnId,
+          ),
         }))
 
-        const positions = await computeD3ForceLayout(layoutNodes, layoutEdges)
+        const { tables: positions, areas: areaBounds } =
+          await computeAreaAwareLayout({
+            tables: layoutNodes,
+            edges: layoutEdges,
+            areas,
+          })
 
-        // Compute per-edge bundle offsets (O(n+e), negligible cost).
-        // Re-runs assignLayersBFS over all layout nodes — isolated nodes have
-        // degree 0 so they don't affect the connected cluster's corridor keys.
-        const layers = assignLayersBFS(layoutNodes, layoutEdges)
-        const edgeOffsets = computeEdgeBundleOffsets(layoutEdges, layers)
-
-        const result: LayoutResult = { positions, edgeOffsets }
+        const result: LayoutResult = { positions, areas: areaBounds }
         onLayoutComplete?.(result)
         return result
       } catch (err) {

@@ -19,6 +19,7 @@ import {
   SERVER_ERROR_HANDSHAKE,
   UNAUTHORIZED_HANDSHAKE,
 } from '@/lib/socket-protocol'
+import { isCookieHandshakeOriginOk } from '@/lib/net/origins'
 
 /** The minimum socket surface this middleware touches. */
 export interface HandshakeSocket {
@@ -30,6 +31,7 @@ export interface HandshakeSocket {
       cookie?: string
       host?: string
       origin?: string
+      'sec-fetch-site'?: string
       'x-forwarded-proto'?: string
     }
   }
@@ -80,6 +82,7 @@ export async function authenticateSocketHandshake(
         const payload = await validateCollabToken(authToken)
         socket.data.userId = payload.sub
         socket.data.sessionId = '' // no DB session for JWT auth path
+        socket.data.viaAgent = true // MCP agent: the change log marks its edits
         socket.data.sessionExpiresAt = payload.exp * 1000
         return next()
       } catch (jwtErr) {
@@ -93,6 +96,11 @@ export async function authenticateSocketHandshake(
 
     // --- Cookie path (browser app) ---
     const headers: Record<string, string | undefined> = socket.handshake.headers
+    // A cookie handshake must prove it came from one of our own pages. The
+    // bearer path above is exempt: it carries no ambient credential.
+    if (!isCookieHandshakeOriginOk(headers)) {
+      return next(new Error(UNAUTHORIZED_HANDSHAKE))
+    }
     const token = parseSessionCookie(
       headers.cookie,
       requestSchemeOf(
@@ -122,6 +130,7 @@ export async function authenticateSocketHandshake(
     // Attach auth data to socket for use in event handlers
     socket.data.userId = authResult.user.id
     socket.data.sessionId = authResult.session.id
+    socket.data.viaAgent = false
     socket.data.sessionExpiresAt = authResult.session.expiresAt.getTime()
     next()
   } catch {

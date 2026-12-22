@@ -1,12 +1,13 @@
 // e2e/seed.ts
 // Deterministic seed for the version-history Playwright suite. Run under BUN
-// (needs bun:sqlite): `bun run e2e/seed.ts`. Idempotent — wipes and recreates
-// the e2e user + its project/whiteboard so every run starts from a known
+// (needs bun:sqlite): `bun run e2e/seed.ts`. Idempotent — keeps the e2e user row
+// (and its sessions) and recreates its project/whiteboard so every run starts from a known
 // 2-table diagram (users + orders + a relationship + an area).
 //
 // Password hashing is replicated inline from src/lib/auth/password.ts
 // (SHA-256 pre-hash → bcrypt cost 12) rather than imported, to keep this
 // script free of app path-alias resolution.
+import './busy-report'
 import { createHash } from 'node:crypto'
 import { Database } from 'bun:sqlite'
 import bcrypt from 'bcryptjs'
@@ -29,36 +30,35 @@ db.exec('PRAGMA foreign_keys = ON')
 // so a seed run concurrent with it hits SQLITE_BUSY immediately without
 // this. busy_timeout makes SQLite retry internally instead of throwing —
 // seed-shapes.ts already documents the identical failure.
-db.exec('PRAGMA busy_timeout = 5000')
+db.exec('PRAGMA busy_timeout = 30000')
 const now = Date.now()
 
-// Wipe any prior e2e user (cascades project → whiteboard → tables/…)
-const prior = db
-  .query('SELECT id FROM "User" WHERE username = ?')
-  .get(E2E_USER.username) as { id: string } | null
-if (prior) {
-  db.query('DELETE FROM "Project" WHERE ownerId = ?').run(prior.id)
-  db.query('DELETE FROM "User" WHERE id = ?').run(prior.id)
-}
-// Also clear any leftover rows on the fixed ids (defensive; explicit child
-// deletes in case a prior run left rows behind with foreign_keys OFF).
+// Keep the fixed e2e user row (IDS.user): deleting it cascades its Session rows
+// and kills the shared storageState login for every spec that runs afterwards.
+// A stale user with the same username/email but another id is removed instead.
+db.query(
+  'DELETE FROM "User" WHERE (username = ? OR email = ?) AND id <> ?',
+).run(E2E_USER.username, E2E_USER.email, IDS.user)
+// Reset the e2e user's data: its projects cascade to whiteboards/tables/….
+db.query('DELETE FROM "Project" WHERE ownerId = ?').run(IDS.user)
+// Defensive: leftover rows on the fixed ids with foreign_keys OFF.
 db.query('DELETE FROM "ProjectMember" WHERE projectId = ? OR userId = ?').run(
   IDS.project,
   IDS.user,
 )
 db.query('DELETE FROM "Project" WHERE id = ?').run(IDS.project)
-db.query('DELETE FROM "User" WHERE id = ?').run(IDS.user)
 
-db.query(
-  'INSERT INTO "User" (id, username, email, passwordHash, createdAt, updatedAt) VALUES (?,?,?,?,?,?)',
-).run(
-  IDS.user,
-  E2E_USER.username,
-  E2E_USER.email,
-  await hashPassword(E2E_USER.password),
-  now,
-  now,
-)
+const passwordHash = await hashPassword(E2E_USER.password)
+const hasUser = db.query('SELECT id FROM "User" WHERE id = ?').get(IDS.user)
+if (hasUser) {
+  db.query(
+    'UPDATE "User" SET username = ?, email = ?, passwordHash = ?, updatedAt = ? WHERE id = ?',
+  ).run(E2E_USER.username, E2E_USER.email, passwordHash, now, IDS.user)
+} else {
+  db.query(
+    'INSERT INTO "User" (id, username, email, passwordHash, createdAt, updatedAt) VALUES (?,?,?,?,?,?)',
+  ).run(IDS.user, E2E_USER.username, E2E_USER.email, passwordHash, now, now)
+}
 
 db.query(
   'INSERT INTO "Project" (id, name, description, createdAt, updatedAt, ownerId) VALUES (?,?,?,?,?,?)',
@@ -109,14 +109,24 @@ const col = (
   pk: number,
   fk: number,
   ord: number,
+  description: string | null = null,
 ) =>
   db
     .query(
-      'INSERT INTO "Column" (id, tableId, name, dataType, isPrimaryKey, isForeignKey, isUnique, isNullable, "order", createdAt, updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+      'INSERT INTO "Column" (id, tableId, name, dataType, isPrimaryKey, isForeignKey, isUnique, isNullable, description, "order", createdAt, updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
     )
-    .run(cid, tid, name, type, pk, fk, 0, 0, ord, now, now)
+    .run(cid, tid, name, type, pk, fk, 0, 0, description, ord, now, now)
 col(IDS.usersId, IDS.usersTable, 'id', 'UUID', 1, 0, 0)
-col(IDS.usersEmail, IDS.usersTable, 'email', 'VARCHAR', 0, 0, 1)
+col(
+  IDS.usersEmail,
+  IDS.usersTable,
+  'email',
+  'VARCHAR',
+  0,
+  0,
+  1,
+  'Login email address',
+)
 col(IDS.ordersId, IDS.ordersTable, 'id', 'UUID', 1, 0, 0)
 col(IDS.ordersUserId, IDS.ordersTable, 'user_id', 'UUID', 0, 1, 1)
 

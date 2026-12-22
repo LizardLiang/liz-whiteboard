@@ -10,17 +10,26 @@ import {
   bendMidpoint,
   borderPoint,
   clampCurvature,
+  clipToOutline,
   connectorBounds,
   connectorCurve,
   connectorPath,
+  connectorTail,
   curvatureForPoint,
   curveEndDirection,
   endpoints,
   nearestAnchor,
   nearestAttach,
   pathMidpoint,
+  radialAttach,
   rectCentre,
 } from './connector-geometry'
+import {
+  diamondContainsPoint,
+  ellipseContainsPoint,
+  roundedRectContainsPoint,
+  triangleContainsPoint,
+} from './hit-test'
 import type { WorldRect } from './hit-test'
 import type { Point } from './camera'
 import type { EndpointGeometry } from './connector-geometry'
@@ -138,25 +147,21 @@ describe('connectorPath — elbow', () => {
     ])
   })
 
-  it('turns at the midpoint of the gap when offset horizontally', () => {
+  it('takes a one-bend route between face midpoints when offset on both axes', () => {
     const offset: WorldRect = { x: 300, y: 200, width: 100, height: 100 }
-    // Horizontal dominates (300 vs 200): exit right edge, enter left edge,
-    // turn halfway across the 100..300 gap.
+    // Out of the right face, one bend, down into the top face.
     expect(connectorPath(rectEnd(LEFT), rectEnd(offset), 'elbow')).toEqual([
       { x: 100, y: 50 },
-      { x: 200, y: 50 },
-      { x: 200, y: 250 },
-      { x: 300, y: 250 },
+      { x: 350, y: 50 },
+      { x: 350, y: 200 },
     ])
   })
 
-  it('turns on the other axis when vertical dominates', () => {
+  it('takes a one-bend route when the target is mostly below', () => {
     const offset: WorldRect = { x: 200, y: 300, width: 100, height: 100 }
-    // Vertical dominates (300 vs 200): exit bottom edge, enter top edge.
     expect(connectorPath(rectEnd(LEFT), rectEnd(offset), 'elbow')).toEqual([
-      { x: 50, y: 100 },
-      { x: 50, y: 200 },
-      { x: 250, y: 200 },
+      { x: 100, y: 50 },
+      { x: 250, y: 50 },
       { x: 250, y: 300 },
     ])
   })
@@ -165,9 +170,9 @@ describe('connectorPath — elbow', () => {
     const upLeft: WorldRect = { x: -400, y: -200, width: 100, height: 100 }
     const path = connectorPath(rectEnd(LEFT), rectEnd(upLeft), 'elbow')
     expect(path).not.toBeNull()
-    // Horizontal dominates (-400 vs -200) — leaves the LEFT edge of LEFT.
-    expect(path?.[0]).toEqual({ x: 0, y: 50 })
-    // and enters the RIGHT edge of the target.
+    // Leaves the TOP edge of LEFT, towards the target...
+    expect(path?.[0]).toEqual({ x: 50, y: 0 })
+    // ...and enters the RIGHT edge of the target.
     expect(path?.[path.length - 1]).toEqual({ x: -300, y: -150 })
   })
 
@@ -692,7 +697,7 @@ describe('continuous attachment — anywhere along an edge', () => {
 
 describe('curvature — the hand-dragged bow on a `curved` connector', () => {
   /** The sample at t = 0.5 — the point `curvature` is defined against. */
-  function midSample(path: Array<Point>): Point {
+  function midSample(path: ReadonlyArray<Point>): Point {
     return bendMidpoint(path)!
   }
 
@@ -787,7 +792,7 @@ describe('bowed curves never double back (the cusp a free end drew round itself)
    * walk over the polyline because "it draws a loop" is not something a test
    * can assert, and the failure arrived as a screenshot.
    */
-  function alongChordSteps(path: Array<Point>): Array<number> {
+  function alongChordSteps(path: ReadonlyArray<Point>): Array<number> {
     const from = path[0]
     const to = path[path.length - 1]
     const chord = Math.hypot(to.x - from.x, to.y - from.y)
@@ -803,19 +808,19 @@ describe('bowed curves never double back (the cusp a free end drew round itself)
   }
 
   /** The smallest along-chord step, in world units. Negative means a cusp. */
-  function worstStep(path: Array<Point>): number {
+  function worstStep(path: ReadonlyArray<Point>): number {
     return Math.min(...alongChordSteps(path))
   }
 
   /** The unit vector a curvature is measured along — see `chordNormal`. */
-  function normalOf(path: Array<Point>): Point {
+  function normalOf(path: ReadonlyArray<Point>): Point {
     const from = path[0]
     const to = path[path.length - 1]
     const length = Math.hypot(to.x - from.x, to.y - from.y)
     return { x: (to.y - from.y) / length, y: -(to.x - from.x) / length }
   }
 
-  function chordOf(path: Array<Point>): number {
+  function chordOf(path: ReadonlyArray<Point>): number {
     return Math.hypot(
       path[path.length - 1].x - path[0].x,
       path[path.length - 1].y - path[0].y,
@@ -1169,7 +1174,7 @@ describe('short connectors do not tie themselves in a knot', () => {
    * angle. A curve whose control points have crossed over each other turns
    * through nearly half a circle: out, back, and out again.
    */
-  function turning(path: Array<Point>): number {
+  function turning(path: ReadonlyArray<Point>): number {
     let total = 0
     for (let i = 2; i < path.length; i += 1) {
       const ax = path[i - 1].x - path[i - 2].x
@@ -1247,5 +1252,435 @@ describe('short connectors do not tie themselves in a knot', () => {
     }
     // At ordinary board spacing it reads as one sweep, not a detour.
     expect(measured[measured.length - 1]).toBeLessThan(45)
+  })
+})
+
+describe('connector ends land on the drawn outline', () => {
+  const BOX: WorldRect = { x: 0, y: 0, width: 200, height: 100 }
+  const FAR: WorldRect = { x: 600, y: 300, width: 100, height: 100 }
+  const EPS = 1e-6
+
+  /** True when `p` is inside the shape but a hair outward is not. */
+  function onOutline(
+    contains: (r: WorldRect, p: Point) => boolean,
+    rect: WorldRect,
+    p: Point,
+  ): boolean {
+    const c = rectCentre(rect)
+    const out = { x: p.x + (p.x - c.x) * 1e-4, y: p.y + (p.y - c.y) * 1e-4 }
+    const inn = { x: p.x - (p.x - c.x) * 1e-4, y: p.y - (p.y - c.y) * 1e-4 }
+    return contains(rect, inn) && !contains(rect, out)
+  }
+
+  const shapes = [
+    ['diamond', diamondContainsPoint],
+    ['ellipse', ellipseContainsPoint],
+    ['triangle', triangleContainsPoint],
+  ] as const
+
+  for (const [shape, contains] of shapes) {
+    it(`${shape}: every bbox border point clips onto the outline`, () => {
+      for (let i = 0; i <= 40; i++) {
+        const t = i / 40
+        const border = [
+          { x: BOX.x + BOX.width * t, y: BOX.y },
+          { x: BOX.x + BOX.width * t, y: BOX.y + BOX.height },
+          { x: BOX.x, y: BOX.y + BOX.height * t },
+          { x: BOX.x + BOX.width, y: BOX.y + BOX.height * t },
+        ]
+        for (const p of border) {
+          const q = clipToOutline(BOX, shape, p)
+          expect(onOutline(contains, BOX, q)).toBe(true)
+        }
+      }
+    })
+
+    it(`${shape}: unattached and attached ends of a connector sit on the outline`, () => {
+      const unattached = endpoints({ rect: BOX, shape }, { rect: FAR }) as {
+        from: Point
+        to: Point
+      }
+      expect(onOutline(contains, BOX, unattached.from)).toBe(true)
+      const attached = endpoints(
+        { rect: BOX, shape, attach: { x: 1, y: 0.5 } },
+        { rect: FAR },
+      ) as { from: Point; to: Point }
+      expect(onOutline(contains, BOX, attached.from)).toBe(true)
+      const legacy = endpoints({ rect: FAR, shape }, { rect: BOX, shape }) as {
+        from: Point
+        to: Point
+      }
+      expect(onOutline(contains, FAR, legacy.from)).toBe(true)
+      expect(onOutline(contains, BOX, legacy.to)).toBe(true)
+    })
+
+    it(`${shape}: legacy elbow ends sit on the outline and stay orthogonal`, () => {
+      const path = connectorPath(
+        { rect: BOX, shape },
+        { rect: FAR, shape },
+        'elbow',
+      ) as Array<Point>
+      expect(onOutline(contains, BOX, path[0])).toBe(true)
+      expect(onOutline(contains, FAR, path[path.length - 1])).toBe(true)
+      for (let i = 1; i < path.length; i++) {
+        const dx = Math.abs(path[i].x - path[i - 1].x)
+        const dy = Math.abs(path[i].y - path[i - 1].y)
+        expect(Math.min(dx, dy)).toBeLessThan(EPS)
+      }
+    })
+  }
+
+  it('diamond right-midpoint attach lands on the right vertex', () => {
+    const p = endpoints(
+      { rect: BOX, shape: 'diamond', attach: { x: 1, y: 0.5 } },
+      { rect: FAR },
+    )
+    expect(p?.from.x).toBeCloseTo(200)
+    expect(p?.from.y).toBeCloseTo(50)
+  })
+
+  it('diamond corner attach lands on the edge midpoint, inside the bbox', () => {
+    const q = clipToOutline(BOX, 'diamond', { x: 200, y: 100 })
+    expect(q.x).toBeCloseTo(150)
+    expect(q.y).toBeCloseTo(75)
+  })
+
+  it('rectangle, text, group and absent shapes are returned bit-for-bit', () => {
+    const p = { x: 123.456, y: 100 }
+    for (const kind of ['rectangle', 'text', 'group', undefined] as const) {
+      expect(clipToOutline(BOX, kind, p)).toBe(p)
+    }
+    expect(endpoints({ rect: BOX, shape: 'rectangle' }, { rect: FAR })).toEqual(
+      endpoints({ rect: BOX }, { rect: FAR }),
+    )
+  })
+})
+
+describe('radialAttach', () => {
+  it('stays in [0, 1] and exactly on a face despite float rounding', () => {
+    const rect = { x: 915, y: -251, width: 397, height: 424 }
+    const attach = radialAttach(rect, { x: 1153.45, y: -223.28 })
+    expect(attach.x).toBeGreaterThanOrEqual(0)
+    expect(attach.x).toBeLessThanOrEqual(1)
+    expect(attach.y).toBe(0)
+  })
+})
+
+describe('rounded rectangle corners', () => {
+  const BOX: WorldRect = { x: 0, y: 0, width: 200, height: 100 }
+  /** On the rounded outline: inside by a hair inward, outside by a hair outward. */
+  function onRounded(radius: number, p: Point): boolean {
+    const c = rectCentre(BOX)
+    const out = { x: p.x + (p.x - c.x) * 1e-4, y: p.y + (p.y - c.y) * 1e-4 }
+    const inn = { x: p.x - (p.x - c.x) * 1e-4, y: p.y - (p.y - c.y) * 1e-4 }
+    return (
+      roundedRectContainsPoint(BOX, radius, inn) &&
+      !roundedRectContainsPoint(BOX, radius, out)
+    )
+  }
+
+  const corners: Array<Point> = [
+    { x: 0, y: 0 },
+    { x: 200, y: 0 },
+    { x: 0, y: 100 },
+    { x: 200, y: 100 },
+  ]
+
+  for (const radius of [8, 20, 50]) {
+    it(`radius ${radius}: every corner attach lands on the arc`, () => {
+      for (const corner of corners) {
+        const q = clipToOutline(BOX, 'rectangle', corner, radius)
+        expect(q).not.toBe(corner)
+        expect(onRounded(radius, q)).toBe(true)
+      }
+    })
+
+    it(`radius ${radius}: border points near a corner land on the arc`, () => {
+      for (let i = 0; i <= 40; i++) {
+        const t = i / 40
+        const border = [
+          { x: 200 * t, y: 0 },
+          { x: 200 * t, y: 100 },
+          { x: 0, y: 100 * t },
+          { x: 200, y: 100 * t },
+        ]
+        for (const p of border) {
+          expect(
+            onRounded(radius, clipToOutline(BOX, 'rectangle', p, radius)),
+          ).toBe(true)
+        }
+      }
+    })
+  }
+
+  it('points on the straight part of an edge are returned as the same object', () => {
+    for (const p of [
+      { x: 100, y: 0 },
+      { x: 100, y: 100 },
+      { x: 0, y: 50 },
+      { x: 200, y: 50 },
+      { x: 8, y: 0 },
+      { x: 192, y: 100 },
+    ]) {
+      expect(clipToOutline(BOX, 'rectangle', p, 8)).toBe(p)
+    }
+  })
+
+  it('radius 0 leaves a sharp corner untouched', () => {
+    for (const corner of corners) {
+      expect(clipToOutline(BOX, 'rectangle', corner, 0)).toBe(corner)
+      expect(clipToOutline(BOX, 'rectangle', corner)).toBe(corner)
+    }
+  })
+
+  it('a corner attach on a rounded end lands on the arc through endpoints()', () => {
+    const p = endpoints(
+      {
+        rect: BOX,
+        shape: 'rectangle',
+        cornerRadius: 20,
+        attach: { x: 1, y: 1 },
+      },
+      { rect: { x: 600, y: 300, width: 100, height: 100 } },
+    )
+    expect(p).not.toBeNull()
+    expect(onRounded(20, p!.from)).toBe(true)
+    expect(Math.hypot(p!.from.x - 180, p!.from.y - 80)).toBeCloseTo(20, 5)
+  })
+
+  it('a plain rectangle end without a radius does not move', () => {
+    const plain = endpoints(
+      { rect: BOX, attach: { x: 1, y: 1 } },
+      { rect: { x: 600, y: 300, width: 100, height: 100 } },
+    )
+    expect(plain?.from).toEqual({ x: 200, y: 100 })
+  })
+})
+
+describe('straight connectors bend their last stretch into a grazing rect face', () => {
+  const BOX: WorldRect = { x: 0, y: 200, width: 200, height: 100 }
+  const TIP: Point = { x: 160, y: 200 }
+  const DEG = Math.PI / 180
+
+  function target(
+    shape: 'rectangle' | 'diamond' = 'rectangle',
+    attach = { x: 0.8, y: 0 },
+  ): EndpointGeometry {
+    return { rect: BOX, shape, cornerRadius: 12, attach }
+  }
+
+  /** A free source `distance` back from `TIP`, along a shaft `degrees` off the top face. */
+  function grazing(degrees: number, distance = 300): EndpointGeometry {
+    const a = degrees * DEG
+    return {
+      point: {
+        x: TIP.x - Math.cos(a) * distance,
+        y: TIP.y - Math.sin(a) * distance,
+      },
+    }
+  }
+
+  function unit(v: Point): Point {
+    const l = Math.hypot(v.x, v.y)
+    return { x: v.x / l, y: v.y / l }
+  }
+
+  function cross(a: Point, b: Point): number {
+    return a.x * b.y - a.y * b.x
+  }
+
+  /** The tail's polyline, built the way `connectorPath` builds it. */
+  function polylineOf(source: EndpointGeometry): ReadonlyArray<Point> {
+    const path = connectorPath(source, target(), 'straight')
+    if (!path) throw new Error('expected a path')
+    return path
+  }
+
+  function lengthOf(points: ReadonlyArray<Point>): number {
+    let total = 0
+    for (let i = 1; i < points.length; i += 1) {
+      total += Math.hypot(
+        points[i].x - points[i - 1].x,
+        points[i].y - points[i - 1].y,
+      )
+    }
+    return total
+  }
+
+  it('keeps the straight part straight and the tip where it was', () => {
+    const source = grazing(25)
+    const tail = connectorTail(source, target(), 'straight')
+    expect(tail).not.toBeNull()
+    if (!tail) return
+
+    expect(tail.to).toEqual(TIP)
+    expect(tail.from).toEqual((source as { point: Point }).point)
+
+    // The first control point lies on the straight part S -> P.
+    const u = unit({
+      x: tail.join.x - tail.from.x,
+      y: tail.join.y - tail.from.y,
+    })
+    const c0 = { x: tail.c0.x - tail.join.x, y: tail.c0.y - tail.join.y }
+    expect(Math.abs(cross(u, c0))).toBeLessThan(1e-9)
+    expect(c0.x * u.x + c0.y * u.y).toBeGreaterThan(0)
+
+    // The arc takes about the old tail length.
+    const arc = polylineOf(source).slice(1)
+    expect(lengthOf(arc)).toBeGreaterThan(33)
+    expect(lengthOf(arc)).toBeLessThan(39)
+  })
+
+  it('ends the tail at 60 degrees to the face, turned toward its normal', () => {
+    const tail = connectorTail(grazing(25), target(), 'straight')
+    if (!tail) throw new Error('expected a bent tail')
+    const e = unit(curveEndDirection(tail))
+    expect(e.y).toBeCloseTo(Math.sin(60 * DEG), 9)
+    expect(e.x).toBeCloseTo(Math.cos(60 * DEG), 9)
+  })
+
+  it('leaves P tangent to the straight part and turns less than 90 degrees', () => {
+    const source = grazing(25)
+    const tail = connectorTail(source, target(), 'straight')
+    const path = polylineOf(source)
+    if (!tail) throw new Error('expected a bent tail')
+    const u = unit({
+      x: tail.join.x - tail.from.x,
+      y: tail.join.y - tail.from.y,
+    })
+    const e = unit(curveEndDirection(tail))
+    const turn = Math.atan2(Math.abs(cross(u, e)), u.x * e.x + u.y * e.y)
+    expect(turn).toBeGreaterThan(0)
+    expect(turn).toBeLessThan(90 * DEG)
+
+    // The first arc chord departs the straight line by less than two sample steps.
+    const first = unit({ x: path[2].x - path[1].x, y: path[2].y - path[1].y })
+    expect(Math.abs(Math.asin(cross(u, first)))).toBeLessThan(turn / 6)
+
+    // Every arc sample sits on the circle through the tip with tangent `e`
+    // and the radius the cubic's handles imply.
+    const k = (4 / 3) * Math.tan(turn / 4)
+    const radius = Math.hypot(TIP.x - tail.c1.x, TIP.y - tail.c1.y) / k
+    const side = Math.sign(
+      cross(e, { x: tail.from.x - TIP.x, y: tail.from.y - TIP.y }),
+    )
+    const centre = {
+      x: TIP.x + -e.y * side * radius,
+      y: TIP.y + e.x * side * radius,
+    }
+    for (const p of path.slice(1)) {
+      expect(Math.hypot(p.x - centre.x, p.y - centre.y)).toBeCloseTo(radius, 1)
+    }
+  })
+
+  it('turns one way only along the whole polyline', () => {
+    for (const degrees of [10, 25, 40]) {
+      const path = polylineOf(grazing(degrees))
+      const signs = new Set<number>()
+      for (let i = 2; i < path.length; i += 1) {
+        const before = {
+          x: path[i - 1].x - path[i - 2].x,
+          y: path[i - 1].y - path[i - 2].y,
+        }
+        const after = {
+          x: path[i].x - path[i - 1].x,
+          y: path[i].y - path[i - 1].y,
+        }
+        signs.add(Math.sign(cross(before, after)))
+      }
+      expect(signs.size).toBe(1)
+      expect(signs.has(0)).toBe(false)
+    }
+  })
+
+  it('draws a polyline of the straight part plus the sampled tail', () => {
+    const source = grazing(25)
+    const tail = connectorTail(source, target(), 'straight')
+    const path = connectorPath(source, target(), 'straight')
+    expect(tail && path).toBeTruthy()
+    if (!tail || !path) return
+    expect(path[0]).toEqual(tail.from)
+    expect(path[1]).toEqual(tail.join)
+    expect(path[path.length - 1]).toEqual(TIP)
+    expect(path.length).toBeGreaterThan(2)
+  })
+
+  it('leaves both arrowhead barbs clear of the border', () => {
+    const source = grazing(25)
+    const tail = connectorTail(source, target(), 'straight')
+    const path = connectorPath(source, target(), 'straight')
+    if (!tail || !path) throw new Error('expected a bent tail')
+    const head = arrowHead(path, 14, curveEndDirection(tail))
+    if (!head) throw new Error('expected a head')
+    expect(head[1].y).toBeLessThan(TIP.y - 3)
+    expect(head[2].y).toBeLessThan(TIP.y - 3)
+    // Symmetric about the arrival tangent.
+    const e = unit(curveEndDirection(tail))
+    const side = (p: Point): number =>
+      (p.x - TIP.x) * -e.y + (p.y - TIP.y) * e.x
+    expect(side(head[1])).toBeCloseTo(-side(head[2]))
+  })
+
+  it('arrives at 60 degrees to the radial normal on a rounded corner', () => {
+    const attach = { x: 1, y: 0 }
+    const tip = clipToOutline(BOX, 'rectangle', { x: 200, y: 200 }, 12)
+    const n = unit({ x: 188 - tip.x, y: 212 - tip.y })
+    const t = { x: -n.y, y: n.x }
+    const a = 20 * DEG
+    const source: EndpointGeometry = {
+      point: {
+        x: tip.x - (n.x * Math.sin(a) + t.x * Math.cos(a)) * 300,
+        y: tip.y - (n.y * Math.sin(a) + t.y * Math.cos(a)) * 300,
+      },
+    }
+    const tail = connectorTail(source, target('rectangle', attach), 'straight')
+    expect(tail).not.toBeNull()
+    if (!tail) return
+    const e = unit(curveEndDirection(tail))
+    expect(e.x * n.x + e.y * n.y).toBeCloseTo(Math.sin(60 * DEG))
+    // Same side of the normal the shaft came from.
+    expect(e.x * t.x + e.y * t.y).toBeGreaterThan(0)
+  })
+
+  it('stays straight (two points) for a steep arrival', () => {
+    const source = grazing(70)
+    expect(connectorTail(source, target(), 'straight')).toBeNull()
+    expect(connectorPath(source, target(), 'straight')).toHaveLength(2)
+  })
+
+  it('stays straight for a shaft leaving the face from inside the shape', () => {
+    const source: EndpointGeometry = { point: { x: 100, y: 260 } }
+    expect(connectorTail(source, target(), 'straight')).toBeNull()
+    expect(connectorPath(source, target(), 'straight')).toHaveLength(2)
+  })
+
+  it('stays straight for a free target end', () => {
+    const source: EndpointGeometry = { rect: BOX, attach: { x: 0.8, y: 0 } }
+    const free: EndpointGeometry = { point: { x: 460, y: 220 } }
+    expect(connectorTail(source, free, 'straight')).toBeNull()
+    expect(connectorPath(source, free, 'straight')).toHaveLength(2)
+  })
+
+  it('stays straight for a diamond target', () => {
+    const source = grazing(25)
+    const diamond = target('diamond', { x: 0.5, y: 0 })
+    expect(connectorTail(source, diamond, 'straight')).toBeNull()
+    expect(connectorPath(source, diamond, 'straight')).toHaveLength(2)
+  })
+
+  it('does not bend elbow or curved routing', () => {
+    const source = grazing(25)
+    expect(connectorTail(source, target(), 'elbow')).toBeNull()
+    expect(connectorTail(source, target(), 'curved')).toBeNull()
+  })
+
+  it('caps the bent length at 40% of a short connector', () => {
+    const source = grazing(25, 50)
+    const tail = connectorTail(source, target(), 'straight')
+    expect(tail).not.toBeNull()
+    if (!tail) return
+    const arc = polylineOf(source).slice(1)
+    expect(lengthOf(arc)).toBeGreaterThan(18)
+    expect(lengthOf(arc)).toBeLessThan(22)
   })
 })

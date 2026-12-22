@@ -20,7 +20,12 @@
 // This is the only place a client IP is derived.
 
 import { ipv4ToInt } from '@/lib/net/ipv4'
-import { clientKey, requestPeer, trustedClientIp } from '@/lib/net/proxy'
+import {
+  clientKey,
+  parseAddress,
+  requestPeer,
+  trustedClientIp,
+} from '@/lib/net/proxy'
 
 let warnedSharedEdgeAddress = false
 let warnedUnusableSubnet = false
@@ -114,18 +119,50 @@ export interface RateLimiter {
   size: () => number
 }
 
-/** Most keys one limiter holds before it drops the oldest. */
-const DEFAULT_MAX_KEYS = 10_000
+/** Default cap on tracked keys per limiter, sized well above normal traffic. */
+export const RATE_LIMIT_MAX_KEYS = 10_000
+
+/** Overflow shards used when no tracked key may be evicted. */
+export const RATE_LIMIT_OVERFLOW_SHARDS = 64
+
+/** Entries examined from the least-recently-used end per new key at the cap. */
+const EVICTION_SCAN_LIMIT = 256
+
+/**
+ * Collapse an IPv6 address to its /64 prefix so one host (which controls a
+ * whole /64) cannot mint unlimited keys. IPv4, IPv4-mapped IPv6 and any
+ * non-address key (an email, 'unknown') are returned unchanged.
+ */
+export function normalizeRateLimitKey(key: string): string {
+  const value = key.includes(':') ? parseAddress(key) : null
+  if (value === null || value >> 32n === 0xffffn) return key
+  return `v6/64:${(value >> 64n).toString(16)}`
+}
+
+/** Stable shard index (FNV-1a) for a normalized key. */
+export function overflowShardIndex(key: string): number {
+  let h = 0x811c9dc5
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return (h >>> 0) % RATE_LIMIT_OVERFLOW_SHARDS
+}
 
 /**
  * Create an in-process fixed-window rate limiter (resets on restart).
- * Each call to check() with the same `ip` within `windowMs` of the first
+ * Each call to check() with the same key within `windowMs` of the first
  * call increments a counter; once the counter exceeds `max`, check()
- * returns false until the window rolls over.
+ * returns false until the window rolls over. IPv6 keys share a window per /64.
  *
  * Memory is bounded: expired windows are swept at most once per window, and the
- * map never holds more than `maxKeys` keys (the oldest is dropped for a new
- * one), so a client that invents keys cannot grow it without limit.
+ * map never holds more than `maxKeys` keys. Entries are re-inserted on every
+ * touch, so Map order is least-recently-used first. For a new key at the cap, a
+ * bounded scan from the LRU end deletes expired windows and picks the first live
+ * entry with count === 1 (and below max) to evict. An entry with count >= 2 is
+ * never evicted before its window ends, so a flood of new keys cannot reset a
+ * key that has spent budget. If no entry may go, the key falls into one of 64
+ * overflow shards that each apply the normal max and window.
  */
 export function createFixedWindowRateLimiter(opts: {
   max: number
@@ -133,7 +170,10 @@ export function createFixedWindowRateLimiter(opts: {
   maxKeys?: number
 }): RateLimiter {
   const map = new Map<string, RateLimitEntry>()
-  const maxKeys = opts.maxKeys ?? DEFAULT_MAX_KEYS
+  const maxKeys = opts.maxKeys ?? RATE_LIMIT_MAX_KEYS
+  const shards: Array<RateLimitEntry | null> = new Array<RateLimitEntry | null>(
+    RATE_LIMIT_OVERFLOW_SHARDS,
+  ).fill(null)
   let lastSweep = Date.now()
 
   // A clock stepped backwards puts windowStart in the future; treat that window as over.
@@ -149,28 +189,55 @@ export function createFixedWindowRateLimiter(opts: {
     }
   }
 
+  /** Free one slot. Returns false when no entry may be evicted. */
+  function makeRoom(now: number): boolean {
+    let candidate: string | null = null
+    let scanned = 0
+    for (const [key, entry] of map) {
+      if (scanned++ >= EVICTION_SCAN_LIMIT) break
+      if (windowOver(entry, now)) {
+        map.delete(key)
+      } else if (candidate === null && entry.count === 1 && opts.max > 1) {
+        candidate = key
+      }
+    }
+    if (map.size < maxKeys) return true
+    if (candidate === null) return false
+    map.delete(candidate)
+    return true
+  }
+
+  function checkShard(key: string, now: number): boolean {
+    const i = overflowShardIndex(key)
+    const shard = shards[i]
+    if (!shard || windowOver(shard, now)) {
+      shards[i] = { count: 1, windowStart: now }
+      return true
+    }
+    shard.count += 1
+    return shard.count <= opts.max
+  }
+
   return {
-    check(ip: string): boolean {
+    check(rawKey: string): boolean {
+      const key = normalizeRateLimitKey(rawKey)
       const now = Date.now()
-      const entry = map.get(ip)
+      const entry = map.get(key)
       if (!entry || windowOver(entry, now)) {
         if (now - lastSweep >= opts.windowMs) sweep(now)
-        map.delete(ip)
-        if (map.size >= maxKeys) {
-          const oldest = map.keys().next()
-          if (!oldest.done) map.delete(oldest.value)
-        }
-        map.set(ip, { count: 1, windowStart: now })
+        map.delete(key)
+        if (map.size >= maxKeys && !makeRoom(now)) return checkShard(key, now)
+        map.set(key, { count: 1, windowStart: now })
         return true
       }
+      map.delete(key)
       entry.count += 1
-      // A key that is active stays young, so a flood of new keys drops idle ones first.
-      map.delete(ip)
-      map.set(ip, entry)
+      map.set(key, entry)
       return entry.count <= opts.max
     },
-    retryAfterSeconds(ip: string): number {
-      const entry = map.get(ip)
+    retryAfterSeconds(rawKey: string): number {
+      const key = normalizeRateLimitKey(rawKey)
+      const entry = map.get(key) ?? shards[overflowShardIndex(key)]
       if (!entry) return 1
       const left = entry.windowStart + opts.windowMs - Date.now()
       return Math.min(
@@ -180,6 +247,7 @@ export function createFixedWindowRateLimiter(opts: {
     },
     reset(): void {
       map.clear()
+      shards.fill(null)
     },
     size(): number {
       return map.size
@@ -201,7 +269,9 @@ interface BucketEntry {
  *
  * Memory is bounded like the fixed-window limiter's: a full bucket is the same as
  * no bucket, so those are swept at most once per full refill, and the map never
- * holds more than `maxKeys` keys (the oldest is dropped for a new one).
+ * holds more than `maxKeys` keys. A bucket that has spent more than one token is
+ * never evicted; when no bucket may go, a new key shares one of 64 overflow
+ * buckets.
  */
 export function createTokenBucketRateLimiter(opts: {
   capacity: number
@@ -209,7 +279,8 @@ export function createTokenBucketRateLimiter(opts: {
   maxKeys?: number
 }): RateLimiter {
   const map = new Map<string, BucketEntry>()
-  const maxKeys = opts.maxKeys ?? DEFAULT_MAX_KEYS
+  const shards = new Map<number, BucketEntry>()
+  const maxKeys = opts.maxKeys ?? RATE_LIMIT_MAX_KEYS
   const fullAfterMs = opts.capacity * opts.refillMs
   let lastSweep = Date.now()
 
@@ -227,27 +298,48 @@ export function createTokenBucketRateLimiter(opts: {
     }
   }
 
+  /** Free one slot. Returns false when no bucket may be evicted. */
+  function makeRoom(now: number): boolean {
+    let scanned = 0
+    for (const [key, entry] of map) {
+      if (scanned++ >= EVICTION_SCAN_LIMIT) break
+      const tokens = tokensAt(entry, now)
+      if (opts.capacity > 1 && tokens >= opts.capacity - 1) {
+        map.delete(key)
+        return true
+      }
+    }
+    return false
+  }
+
+  /** The bucket that answers for a key: its own, or the overflow one it shares. */
+  function entryOf(key: string): BucketEntry | undefined {
+    return map.get(key) ?? shards.get(overflowShardIndex(key))
+  }
+
   return {
-    check(key: string): boolean {
+    check(rawKey: string): boolean {
+      const key = normalizeRateLimitKey(rawKey)
       const now = Date.now()
       if (now - lastSweep >= fullAfterMs) sweep(now)
-      const entry = map.get(key)
+      const own = map.get(key)
+      const shared = !own && map.size >= maxKeys && !makeRoom(now)
+      const shard = overflowShardIndex(key)
+      const entry = shared ? shards.get(shard) : own
       const tokens = entry ? tokensAt(entry, now) : opts.capacity
-      if (!entry && map.size >= maxKeys) {
-        const oldest = map.keys().next()
-        if (!oldest.done) map.delete(oldest.value)
+      const passed = tokens >= 1
+      const next = { tokens: passed ? tokens - 1 : tokens, updatedAt: now }
+      if (shared) {
+        shards.set(shard, next)
+      } else {
+        // Re-inserted, so Map order stays least-recently-used first.
+        map.delete(key)
+        map.set(key, next)
       }
-      // A key that is active stays young, so a flood of new keys drops idle ones first.
-      map.delete(key)
-      if (tokens < 1) {
-        map.set(key, { tokens, updatedAt: now })
-        return false
-      }
-      map.set(key, { tokens: tokens - 1, updatedAt: now })
-      return true
+      return passed
     },
-    retryAfterSeconds(key: string): number {
-      const entry = map.get(key)
+    retryAfterSeconds(rawKey: string): number {
+      const entry = entryOf(normalizeRateLimitKey(rawKey))
       if (!entry) return 1
       const missing = 1 - tokensAt(entry, Date.now())
       return Math.min(
@@ -257,6 +349,7 @@ export function createTokenBucketRateLimiter(opts: {
     },
     reset(): void {
       map.clear()
+      shards.clear()
     },
     size(): number {
       return map.size

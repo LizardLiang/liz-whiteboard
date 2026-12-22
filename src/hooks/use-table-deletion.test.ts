@@ -16,7 +16,7 @@ vi.mock('@xyflow/react', () => ({
 }))
 
 describe('useTableDeletion', () => {
-  let onRequestDelete: Mock<(...args: Array<any>) => any>
+  let onRequestDelete: Mock
 
   beforeEach(() => {
     onRequestDelete = vi.fn()

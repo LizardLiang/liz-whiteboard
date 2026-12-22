@@ -12,6 +12,12 @@
 
 import type { CanvasElementSnapshot } from '@/lib/canvas-element-adapter'
 import type { CanvasElementKind } from '@/data/schema'
+import type {
+  CellExpect,
+  LayoutExpect,
+  TableOp,
+  TableOpType,
+} from '@/lib/canvas-engine/table'
 
 /**
  * Row-shaped snapshot of one element (positionX/positionY, not the engine's
@@ -81,6 +87,24 @@ export type CanvasUndoOperation =
       after?: CanvasElementSnapshot
     }
   | { kind: 'delete'; elementId: string; before: CanvasElementSnapshot }
+  /**
+   * One table op (canvas table element). Undo sends `inverse`, redo sends `op`;
+   * neither is guarded by a revision, because every op by anyone on the table
+   * advances it. Each is guarded by the cell text it expects to find instead:
+   * `undoExpect` is what the op left in the cells, `redoExpect` what it
+   * replaced. Absent when the op needs no such check.
+   */
+  | {
+      kind: 'table-op'
+      elementId: string
+      op: TableOp
+      inverse: TableOp
+      undoExpect?: Array<CellExpect>
+      redoExpect?: Array<CellExpect>
+      /** The same checks for a size, header or insert op: the stored layout must be what the op left (undo) or replaced (redo). */
+      undoLayoutExpect?: LayoutExpect
+      redoLayoutExpect?: LayoutExpect
+    }
 
 /**
  * Which user gesture an entry reverses, and just enough shape to build a
@@ -197,6 +221,8 @@ export type CanvasUndoLabel =
    */
   | { gesture: 'group'; count: number }
   | { gesture: 'ungroup'; count: number }
+  /** One table op; the op type picks the wording. */
+  | { gesture: 'table-op'; op: TableOpType }
 
 /**
  * One undo-able gesture. `operations` holds more than one member only for a
@@ -247,6 +273,7 @@ export function elementKindForOperation(
       ? entry.label.elementKind
       : undefined
   }
+  if (operation.kind === 'table-op') return 'table'
   return operation.before.kind
 }
 
@@ -282,6 +309,25 @@ export function pushUndoEntry(
       ? entries.slice(entries.length - UNDO_STACK_CAP)
       : entries
   return { entries: trimmed, redo: [] }
+}
+
+/**
+ * Drop the entry holding `operation` (compared by reference) from both lists.
+ * A table op is recorded when it is issued; this removes the entry of one the
+ * server then refused. A stack that never held it comes back unchanged.
+ */
+export function removeUndoOperation(
+  stack: UndoStack,
+  operation: CanvasUndoOperation,
+): UndoStack {
+  const keep = (entry: CanvasUndoEntry): boolean =>
+    !entry.operations.includes(operation)
+  const entries = stack.entries.filter(keep)
+  const redo = stack.redo.filter(keep)
+  return entries.length === stack.entries.length &&
+    redo.length === stack.redo.length
+    ? stack
+    : { entries, redo }
 }
 
 export type UndoPopResult =
@@ -376,7 +422,9 @@ export function refreshRevision(
   const refresh = (entries: Array<CanvasUndoEntry>): Array<CanvasUndoEntry> =>
     entries.map((entry) => {
       const operations = entry.operations.map((op) =>
-        op.elementId === elementId && op.kind !== 'delete'
+        op.elementId === elementId &&
+        op.kind !== 'delete' &&
+        op.kind !== 'table-op'
           ? { ...op, afterRevision: revision }
           : op,
       )

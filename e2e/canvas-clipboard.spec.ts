@@ -29,8 +29,9 @@
 // workaround.
 import { execFileSync } from 'node:child_process'
 import { expect, test } from '@playwright/test'
-import { BASE_URL, E2E_VIEWER_USER, IDS } from './fixtures'
-import { signIn } from './helpers'
+import { settle, trackAcks } from './canvas-helpers'
+import { IDS } from './fixtures'
+import { openViewerPage } from './viewer-session'
 import type { Browser, Page } from '@playwright/test'
 
 const BOARD_URL = `/canvas/${IDS.canvasBoard}`
@@ -100,7 +101,7 @@ interface EngineState {
 async function engine(page: Page): Promise<EngineState> {
   const state = await page.evaluate(() => window.__canvasEngine)
   if (!state) throw new Error('window.__canvasEngine is not published')
-  return state as unknown as EngineState
+  return state
 }
 
 async function waitForBoard(page: Page) {
@@ -111,6 +112,7 @@ async function waitForBoard(page: Page) {
 }
 
 async function openBoard(page: Page, url = BOARD_URL) {
+  trackAcks(page)
   await page.goto(url)
   await waitForBoard(page)
   return engine(page)
@@ -149,11 +151,6 @@ async function focusBoard(page: Page) {
   await page.mouse.click(box.x + 40, box.y + 120)
 }
 
-/** Wait for the server ack that pushes the undo entry. */
-async function settle(page: Page) {
-  await page.waitForTimeout(1500)
-}
-
 const selectionBar = (page: Page) =>
   page.getByRole('toolbar', { name: 'Selection' })
 
@@ -167,25 +164,10 @@ const selectionBar = (page: Page) =>
  * OWNER session.
  */
 async function loginAsViewer(browser: Browser): Promise<Page> {
-  const context = await browser.newContext({
-    baseURL: BASE_URL,
-    storageState: { cookies: [], origins: [] },
-  })
-  const page = await context.newPage()
-
-  await signIn(page, E2E_VIEWER_USER)
-
-  const deadline = Date.now() + 15_000
-  while (Date.now() < deadline) {
-    const cookies = await context.cookies()
-    if (cookies.some((c) => c.name === 'session_token' && c.value.length > 0)) {
-      const fresh = await context.newPage()
-      await page.close()
-      return fresh
-    }
-    await page.waitForTimeout(250)
-  }
-  throw new Error('viewer login failed: session_token cookie was never set')
+  // No form login here: global-setup.ts logs the viewer in once per stack and
+  // saves the session. A form login per test spent the login IP limiter (30
+  // per 15 min, one shared bucket per server process). See viewer-session.ts.
+  return openViewerPage(browser)
 }
 
 // ── drawing ─────────────────────────────────────────────────────────────────
@@ -273,6 +255,45 @@ test.describe('paste', () => {
         timeout: 10_000,
       })
       .toBe(2)
+  })
+
+  test('pasting text into the custom-colour hex field does not clone the copied element', async ({
+    page,
+  }) => {
+    await openBoard(page)
+    await drawEllipse(page)
+    await chord(page, 'c')
+    expect(ellipsesOf(await engine(page))).toHaveLength(1)
+
+    await selectionBar(page)
+      .getByRole('button', { name: 'Fill', exact: true })
+      .click()
+    await page.getByRole('button', { name: 'Custom fill colour' }).click()
+    const hex = page.getByRole('textbox', { name: 'Custom fill hex' })
+    await hex.focus()
+
+    // A `paste` event aimed at the field, as Ctrl+V into it produces. It
+    // bubbles up through the popover to the board, which used to clone the
+    // internal clipboard on it.
+    await hex.evaluate((input) => {
+      const data = new DataTransfer()
+      data.setData('text/plain', '#12ab34')
+      input.dispatchEvent(
+        new ClipboardEvent('paste', {
+          clipboardData: data,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+    })
+    await settle(page)
+
+    // The board did not act on it: still exactly one ellipse, in memory and
+    // after a reload.
+    expect(ellipsesOf(await engine(page))).toHaveLength(1)
+    await page.reload()
+    await waitForBoard(page)
+    expect(ellipsesOf(await engine(page))).toHaveLength(1)
   })
 
   test('selects the copy, not what was copied', async ({ page }) => {

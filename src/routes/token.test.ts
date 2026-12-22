@@ -10,11 +10,11 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Route } from './token'
 import {
   MAX_ROTATIONS_PER_FAMILY_PER_MINUTE,
-  Route,
   _resetTokenRateLimitForTests,
-} from './token'
+} from '@/lib/oauth/token-endpoint'
 import { registerClient } from '@/lib/oauth/clients'
 import { getOAuthConfig } from '@/lib/oauth/config'
 import { _resetCodesForTests, issueAuthCode } from '@/lib/oauth/codes'
@@ -76,7 +76,7 @@ function codeFor(clientId: string, userId: string): string {
       userId,
       codeChallenge: createHash('sha256').update(VERIFIER).digest('base64url'),
       codeChallengeMethod: 'S256',
-      resource: 'http://localhost/mcp',
+      resource: getOAuthConfig().mcpResourceUri,
       scope: 'whiteboard',
     },
     getOAuthConfig(),
@@ -98,7 +98,7 @@ function newClient() {
 
 async function newToken(clientId: string, userId = 'user-1') {
   const { refreshToken } = await issueTokens(
-    { userId, clientId, scope: 'whiteboard', resource: 'http://localhost/mcp' },
+    { userId, clientId, scope: 'whiteboard', resource: getOAuthConfig().mcpResourceUri },
     getOAuthConfig(),
   )
   return refreshToken
@@ -298,7 +298,7 @@ describe('POST /token: a refresh key that cannot be loaded spends nothing (R24-S
         userId: 'user-1',
         clientId,
         scope: 'whiteboard',
-        resource: 'http://localhost/mcp',
+        resource: getOAuthConfig().mcpResourceUri,
       },
       getOAuthConfig(),
     )
@@ -370,7 +370,7 @@ describe('POST /token: a signing key that cannot be loaded spends nothing (R26-5
     const { privateKey } = generateKeyPairSync('rsa', { modulusLength: bits })
     writeFileSync(
       file,
-      privateKey.export({ type: 'pkcs8', format: 'pem' }) as string,
+      privateKey.export({ type: 'pkcs8', format: 'pem' }),
     )
     vi.stubEnv('OAUTH_SIGNING_KEY_FILE', file)
     _resetKeyPairForTests()

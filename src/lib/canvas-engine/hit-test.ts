@@ -14,13 +14,27 @@
 //
 // Pure module: no React, no DOM, no database.
 
-import { bounds, effectiveCornerRadius, groupDescendants, groupOwning } from './scene'
 import {
+  bounds,
+  effectiveCornerRadius,
+  groupDescendants,
+  groupOwning,
+} from './scene'
+import {
+  ELBOW_CLEARANCE,
   connectorBounds,
   connectorCurve,
   connectorPath,
+  connectorTail,
+  elbowSearchRegion,
+  endArea,
+  rectContainsRect,
 } from './connector-geometry'
-import type { ConnectorCurve, EndpointGeometry } from './connector-geometry'
+import type {
+  ConnectorCurve,
+  ConnectorTail,
+  EndpointGeometry,
+} from './connector-geometry'
 import type { CanvasElement, ConnectorEndpoint, Scene } from './scene'
 import type { Point } from './camera'
 
@@ -204,6 +218,9 @@ export function elementContainsPoint(
         point,
       )
     case 'text':
+    case 'table':
+    case 'image':
+      // A table is its rect: every cell is inside it.
       return rectContainsPoint(rect, point)
     case 'ellipse':
       return ellipseContainsPoint(rect, point)
@@ -305,8 +322,11 @@ export function endpointGeometry(
   if (endpoint.kind === 'point') return { point: endpoint.point }
   const element = scene.byId.get(endpoint.elementId)
   if (!element) return null
+  const cornerRadius = effectiveCornerRadius(element)
   return {
     rect: bounds(element),
+    shape: element.kind,
+    ...(cornerRadius > 0 ? { cornerRadius } : {}),
     ...(endpoint.attach ? { attach: endpoint.attach } : {}),
   }
 }
@@ -320,16 +340,23 @@ export function endpointGeometry(
  * lookup out separately, which is five chances to resolve one end and forget
  * the other — and after free ends, five chances to mishandle an unattached
  * one.
+ *
+ * An elbow path is shared between calls and frozen: callers read it only.
  */
 export function connectorPathOf(
   scene: Scene,
   element: CanvasElement,
-): Array<Point> | null {
+): ReadonlyArray<Point> | null {
   const link = element.connector
   if (!link) return null
+  const source = endpointGeometry(scene, link.source)
+  const target = endpointGeometry(scene, link.target)
+  if (link.routing === 'elbow' && source && target) {
+    return elbowPathOf(scene, element, link, source, target)
+  }
   return connectorPath(
-    endpointGeometry(scene, link.source),
-    endpointGeometry(scene, link.target),
+    source,
+    target,
     link.routing,
     // Passed unconditionally, not gated on `routing === 'curved'`. This is the
     // single place a stored connector becomes a path, so gating here would be
@@ -341,12 +368,137 @@ export function connectorPathOf(
 }
 
 /**
+ * The elbow paths already resolved in one scene, by connector element. A
+ * scene object never changes after it is built (every edit builds a new one),
+ * so within one scene a connector's path is resolved once, however often the
+ * renderer, the hover hit-test and the bounds ask for it.
+ */
+const scenePaths = new WeakMap<
+  Scene,
+  Map<CanvasElement, ReadonlyArray<Point> | null>
+>()
+
+/** The non-connector elements of one scene, the candidates for obstacles. */
+const sceneShapes = new WeakMap<Scene, Array<CanvasElement>>()
+
+/**
+ * The last elbow route resolved for each connector element, with the end
+ * elements and obstacle elements it was resolved from.
+ *
+ * The scene replaces an element object on every change, so when the
+ * connector, both end elements and every obstacle element are the same
+ * objects as last time, the route is the same too. That check costs one
+ * pass over the scene's shapes and no search.
+ */
+const elbowMemo = new WeakMap<
+  CanvasElement,
+  {
+    ends: [unknown, unknown]
+    obstacles: Array<WorldRect>
+    path: ReadonlyArray<Point> | null
+  }
+>()
+
+function endIdentity(scene: Scene, endpoint: ConnectorEndpoint): unknown {
+  return endpoint.kind === 'element'
+    ? scene.byId.get(endpoint.elementId)
+    : endpoint
+}
+
+function elbowPathOf(
+  scene: Scene,
+  element: CanvasElement,
+  link: NonNullable<CanvasElement['connector']>,
+  source: EndpointGeometry,
+  target: EndpointGeometry,
+): ReadonlyArray<Point> | null {
+  let paths = scenePaths.get(scene)
+  if (!paths) {
+    paths = new Map()
+    scenePaths.set(scene, paths)
+  }
+  const known = paths.get(element)
+  if (known !== undefined) return known
+  const obstacles = elbowObstacles(scene, link, source, target)
+  const ends: [unknown, unknown] = [
+    endIdentity(scene, link.source),
+    endIdentity(scene, link.target),
+  ]
+  const memo = elbowMemo.get(element)
+  let path: ReadonlyArray<Point> | null
+  if (
+    memo &&
+    memo.ends[0] === ends[0] &&
+    memo.ends[1] === ends[1] &&
+    memo.obstacles.length === obstacles.length &&
+    memo.obstacles.every((rect, i) => rect === obstacles[i])
+  ) {
+    path = memo.path
+  } else {
+    path = connectorPath(source, target, 'elbow', link.curvature, obstacles)
+    elbowMemo.set(element, { ends, obstacles, path })
+  }
+  paths.set(element, path)
+  return path
+}
+
+/**
+ * The rects an elbow connector routes round: every element that is not a
+ * connector, not one of the two ends, does not contain either end, does not
+ * lie inside a rect end, and meets the route's search region. An element that
+ * contains an end, such as an area drawn round a group of shapes, is where
+ * the line belongs. An element inside an end, such as a label in a shape or a
+ * member of an area used as an end, is covered by the end's own box. Neither
+ * is an obstacle.
+ *
+ * The elements are returned as they are, read only as rects.
+ */
+export function elbowObstacles(
+  scene: Scene,
+  link: NonNullable<CanvasElement['connector']>,
+  source: EndpointGeometry,
+  target: EndpointGeometry,
+): Array<WorldRect> {
+  const sourceId = link.source.kind === 'element' ? link.source.elementId : null
+  const targetId = link.target.kind === 'element' ? link.target.elementId : null
+  const sourceArea = endArea(source)
+  const targetArea = endArea(target)
+  const sourceRect = 'rect' in source ? source.rect : null
+  const targetRect = 'rect' in target ? target.rect : null
+  const region = elbowSearchRegion(source, target)
+  const reach = ELBOW_CLEARANCE
+  let shapes = sceneShapes.get(scene)
+  if (!shapes) {
+    shapes = scene.elements.filter((element) => !element.connector)
+    sceneShapes.set(scene, shapes)
+  }
+  const obstacles: Array<WorldRect> = []
+  for (const element of shapes) {
+    if (
+      element.x - reach >= region.x + region.width ||
+      element.x + element.width + reach <= region.x ||
+      element.y - reach >= region.y + region.height ||
+      element.y + element.height + reach <= region.y
+    ) {
+      continue
+    }
+    if (element.id === sourceId || element.id === targetId) continue
+    if (rectContainsRect(element, sourceArea)) continue
+    if (rectContainsRect(element, targetArea)) continue
+    if (sourceRect && rectContainsRect(sourceRect, element)) continue
+    if (targetRect && rectContainsRect(targetRect, element)) continue
+    obstacles.push(element)
+  }
+  return obstacles
+}
+
+/**
  * The same connector as the CURVE it is stroked along, or null when it has
- * none — `straight` and `elbow` are polylines and have no curve to give.
+ * none — only `curved` has one; a bent `straight` tail is `connectorTailOf`.
  *
  * The twin of `connectorPathOf`, and it exists for exactly one reason: what a
  * `curved` connector is DRAWN as is a pair of cubics, while what it is
- * hit-tested, bounded and arrow-headed by is the flattened sample. Both have
+ * hit-tested and bounded by is the flattened sample. Both have
  * to come from one resolution of the two endpoint elements, or the line and
  * the thing you can click will drift apart on the frame an element moves.
  */
@@ -361,6 +513,24 @@ export function connectorCurveOf(
     endpointGeometry(scene, link.target),
     link.routing,
     link.curvature,
+  )
+}
+
+/**
+ * The bent tail of a `straight` connector, or null when it has none. Resolved
+ * from the same endpoints as `connectorPathOf`, so the stroked tail and the
+ * polyline that is hit-tested come from one derivation.
+ */
+export function connectorTailOf(
+  scene: Scene,
+  element: CanvasElement,
+): ConnectorTail | null {
+  const link = element.connector
+  if (!link) return null
+  return connectorTail(
+    endpointGeometry(scene, link.source),
+    endpointGeometry(scene, link.target),
+    link.routing,
   )
 }
 
@@ -382,16 +552,14 @@ export function hitTest(
    */
   connectorTolerance: number = DEFAULT_CONNECTOR_TOLERANCE,
 ): CanvasElement | null {
-  // Non-connectors first, in reverse z. Connectors are painted BENEATH every
-  // other element (render.ts's two-pass draw), so a connector running under a
-  // rectangle must not be grabbed through it — hit-testing has to agree with
-  // what the user can see, or clicking a shape sometimes selects the arrow
-  // behind it.
-  for (let i = scene.elements.length - 1; i >= 0; i -= 1) {
-    const element = scene.elements[i]
-    if (element.connector) continue
-    if (elementContainsPoint(element, point)) return element
-  }
+  // Connectors first, in reverse z. They are painted BENEATH every other
+  // element (render.ts's two-pass draw), but every fill a shape can carry is
+  // translucent or `none` (canvas-style-palette.ts), so a line running
+  // through a shape stays visible — and a visible line must be clickable.
+  // Testing shapes first made the shape's interior swallow every click on a
+  // connector that crossed it. A connector only wins within
+  // `connectorTolerance` of its line, so the rest of the shape still selects
+  // the shape.
   for (let i = scene.elements.length - 1; i >= 0; i -= 1) {
     const element = scene.elements[i]
     if (!element.connector) continue
@@ -399,6 +567,11 @@ export function hitTest(
     if (path && pointNearPolyline(path, point, connectorTolerance)) {
       return element
     }
+  }
+  for (let i = scene.elements.length - 1; i >= 0; i -= 1) {
+    const element = scene.elements[i]
+    if (element.connector) continue
+    if (elementContainsPoint(element, point)) return element
   }
   return null
 }

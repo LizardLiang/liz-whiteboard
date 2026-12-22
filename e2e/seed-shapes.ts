@@ -10,6 +10,7 @@
 // must run before this one; global-setup.ts runs seed.ts, and this suite's
 // own test.beforeAll runs seed-stress.ts then this script (mirrors
 // canvas-affordances.spec.ts's pattern).
+import './busy-report'
 import { Database } from 'bun:sqlite'
 import { IDS } from './fixtures'
 
@@ -22,7 +23,7 @@ db.exec('PRAGMA foreign_keys = ON')
 // once-per-file seed.ts/seed-stress.ts — that raises real contention odds
 // against the live dev server's own WAL writer. busy_timeout makes SQLite
 // retry internally instead of throwing SQLITE_BUSY immediately.
-db.exec('PRAGMA busy_timeout = 5000')
+db.exec('PRAGMA busy_timeout = 30000')
 const now = Date.now()
 
 // ── Wipe prior rows on the fixed ids (defensive, mirrors seed.ts) ──────────

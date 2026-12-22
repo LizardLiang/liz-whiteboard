@@ -11,6 +11,9 @@
 //   element:create  -> element:created
 //   element:update  -> element:updated
 //   element:delete  -> element:deleted
+//   element:table-op -> element:table-op-applied   (the op, not the table;
+//                       a peer applies it, or fetches the element with
+//                       element:sync when it missed one)
 //
 // Persistence happens at gesture END, not per frame. That rule is enforced
 // upstream in use-canvas-input.ts, which calls these only on pointerup or
@@ -80,6 +83,14 @@ import { toast } from 'sonner'
 import type { Dispatch, SetStateAction } from 'react'
 import type { CanvasElement, Scene } from '@/lib/canvas-engine/scene'
 import type { CanvasElementRecord } from '@/data/models'
+import type {
+  CanvasTable,
+  CellExpect,
+  LayoutExpect,
+  TableOp,
+} from '@/lib/canvas-engine/table'
+import { tErrorOr } from '@/lib/i18n/t-error'
+import { useT } from '@/lib/i18n/use-t'
 import {
   toCreateInput,
   toEngineElement,
@@ -91,6 +102,11 @@ import {
   removeElements,
   updateElement,
 } from '@/lib/canvas-engine/scene'
+import {
+  applyTableOp as applyTableOpLocally,
+  tableOpShift,
+  tableSize,
+} from '@/lib/canvas-engine/table'
 
 type Emit = (event: string, data: any, ack?: (res: any) => void) => void
 type On = (event: string, handler: (...args: Array<any>) => void) => void
@@ -116,7 +132,50 @@ interface AckResult<T> {
  * whose acked mutations are not this hook and were not reviewed here — is not
  * this change to make.
  */
-const ACK_TIMEOUT_MS = 10_000
+export const ACK_TIMEOUT_MS = 10_000
+
+/**
+ * Wrap an ack handler so it runs exactly once, on the server reply or on
+ * timeout, whichever comes first.
+ *
+ * The settle-once guard matters in both directions: a late reply arriving
+ * after the timeout must not re-apply a mutation already rolled back, and
+ * the timeout must not fire after a reply already handled it.
+ */
+export function settleAckOnce<T>(
+  handle: (res: AckResult<T>) => void,
+): (res: AckResult<T>) => void {
+  let settled = false
+  const timer = setTimeout(() => {
+    if (settled) return
+    settled = true
+    handle({
+      ok: false,
+      message: 'The server did not respond. Your change was not saved.',
+    })
+  }, ACK_TIMEOUT_MS)
+
+  return (res: AckResult<T>) => {
+    if (settled) return
+    settled = true
+    clearTimeout(timer)
+    handle(res)
+  }
+}
+
+/** The contested checks an undo or redo sends with a table op; the server refuses the op when the stored table differs. */
+export interface TableOpGuards {
+  expect?: Array<CellExpect>
+  expectLayout?: LayoutExpect
+}
+
+/** What a table op resolves with. `elementId` is set when the server named the row after the op was issued. */
+export interface TableOpResult {
+  ok: boolean
+  inverse?: TableOp
+  revision?: number
+  elementId?: string
+}
 
 export interface UseCanvasElementsParams {
   boardId: string
@@ -196,6 +255,17 @@ export interface UseCanvasElementsReturn {
     ids: Array<string>,
     options?: CanvasMutationOptions,
   ) => Promise<Array<CanvasMutationResult>>
+  /**
+   * Apply one table op: optimistically in the scene, then on the server, which
+   * applies it to the LATEST stored table (`element:table-op`). Rolls back to
+   * the last confirmed element on `ok: false`. Resolves with the inverse op the
+   * server computed, for undo.
+   */
+  applyTableOp: (
+    elementId: string,
+    op: TableOp,
+    options?: CanvasMutationOptions & TableOpGuards,
+  ) => Promise<TableOpResult>
   /** This hook's own revision index — see the file header. */
   getRevision: (id: string) => number | undefined
 }
@@ -210,6 +280,7 @@ export function useCanvasElements({
   emit,
   onElementIdReconciled,
 }: UseCanvasElementsParams): UseCanvasElementsReturn {
+  const t = useT()
   /**
    * The last state the SERVER confirmed for each element — the load, plus
    * every successful ack, plus every collaborator broadcast.
@@ -249,33 +320,8 @@ export function useCanvasElements({
     [],
   )
 
-  /**
-   * Wrap an ack handler so it runs exactly once — on the server reply, or on
-   * timeout, whichever comes first.
-   *
-   * The settle-once guard matters in both directions: a late reply arriving
-   * after the timeout must not re-apply a mutation already rolled back, and
-   * the timeout must not fire after a reply already handled it.
-   */
   const settleOnce = useCallback(
-    <T,>(handle: (res: AckResult<T>) => void) => {
-      let settled = false
-      const timer = setTimeout(() => {
-        if (settled) return
-        settled = true
-        handle({
-          ok: false,
-          message: 'The server did not respond. Your change was not saved.',
-        })
-      }, ACK_TIMEOUT_MS)
-
-      return (res: AckResult<T>) => {
-        if (settled) return
-        settled = true
-        clearTimeout(timer)
-        handle(res)
-      }
-    },
+    <T>(handle: (res: AckResult<T>) => void) => settleAckOnce(handle),
     [],
   )
 
@@ -308,6 +354,160 @@ export function useCanvasElements({
    * fast, and the text never reached the database.
    */
   const pendingUpdatesRef = useRef(new Map<string, CanvasElement>())
+
+  /**
+   * Table ops issued while their table's create was still in flight, keyed by
+   * the temporary id, in issue order. The counterpart of `pendingUpdatesRef`:
+   * a user can create a table and type into it at once, and an op naming a
+   * temporary id addresses a row the server has never heard of. The create ack
+   * re-issues each one against the real id.
+   */
+  const pendingTableOpsRef = useRef(
+    new Map<
+      string,
+      Array<{
+        op: TableOp
+        expect?: Array<CellExpect>
+        expectLayout?: LayoutExpect
+        settle: (result: TableOpResult) => void
+      }>
+    >(),
+  )
+  /**
+   * The table ops per element that are emitted and not yet acked, in issue
+   * order. A collaborator's broadcast or an ack replaces the CONFIRMED table;
+   * the scene shows that table with these ops applied on top, so this client's
+   * optimistic change never flickers off while it is in flight.
+   */
+  const inflightTableOpsRef = useRef(new Map<string, Array<{ op: TableOp }>>())
+
+  /** The confirmed element with this client's in-flight table ops applied on top, in issue order. */
+  const withInflightTableOps = useCallback(
+    (elementId: string): CanvasElement | undefined => {
+      const base = confirmedRef.current.get(elementId)
+      const inflight = inflightTableOpsRef.current.get(elementId)
+      if (!base?.table || !inflight || inflight.length === 0) return base
+      let table = base.table
+      let x = base.x
+      let y = base.y
+      for (const entry of inflight) {
+        try {
+          const next = applyTableOpLocally(table, entry.op).table
+          const shift = tableOpShift(table, next, entry.op)
+          table = next
+          x += shift.dx
+          y += shift.dy
+        } catch {
+          // This op no longer fits the confirmed table; the server decides.
+        }
+      }
+      return { ...base, table, ...tableSize(table), x, y }
+    },
+    [],
+  )
+
+  /**
+   * Fold one table op the server applied into the confirmed element. `applied`
+   * when it was the next revision; `stale` when the confirmed state already
+   * has that revision; `resync` when a revision is missing or the op does not
+   * fit, so the caller must fetch the element instead of guessing.
+   */
+  const confirmTableOp = useCallback(
+    (
+      elementId: string,
+      op: TableOp,
+      meta: {
+        revision: number
+        width: number
+        height: number
+        positionX: number
+        positionY: number
+      },
+    ): 'applied' | 'stale' | 'resync' => {
+      const base = confirmedRef.current.get(elementId)
+      const known = revisionsRef.current.get(elementId)
+      if (!base?.table) return 'stale'
+      if (known === undefined) return 'resync'
+      if (meta.revision <= known) return 'stale'
+      if (meta.revision !== known + 1) return 'resync'
+      let table: CanvasTable
+      try {
+        table = applyTableOpLocally(base.table, op).table
+      } catch {
+        return 'resync'
+      }
+      confirmedRef.current.set(elementId, {
+        ...base,
+        table,
+        width: meta.width,
+        height: meta.height,
+        x: meta.positionX,
+        y: meta.positionY,
+      })
+      revisionsRef.current.set(elementId, meta.revision)
+      return 'applied'
+    },
+    [],
+  )
+
+  /** Show the confirmed element, plus in-flight table ops, in the scene. */
+  const showConfirmed = useCallback(
+    (elementId: string): void => {
+      const shown = withInflightTableOps(elementId)
+      if (!shown) return
+      setScene((prev) =>
+        prev.byId.has(elementId) ? updateElement(prev, elementId, shown) : prev,
+      )
+    },
+    [setScene, withInflightTableOps],
+  )
+
+  /** Elements being fetched after a missed table op; `true` = ask once more when it lands. */
+  const resyncingRef = useRef(new Map<string, boolean>())
+  /** Fetch the whole element (`element:sync`) and adopt it when it is newer than the confirmed one. */
+  const resyncElement = useCallback(
+    function resync(elementId: string): void {
+      const running = resyncingRef.current
+      if (running.has(elementId)) {
+        running.set(elementId, true)
+        return
+      }
+      running.set(elementId, false)
+      emit(
+        'element:sync',
+        { elementId },
+        settleOnce<CanvasElementRecord>((res) => {
+          const again = running.get(elementId)
+          running.delete(elementId)
+          if (res.ok && res.entity && confirmedRef.current.has(elementId)) {
+            const known = revisionsRef.current.get(elementId)
+            if (known === undefined || res.entity.revision > known) {
+              confirm(toEngineElement(res.entity))
+              revisionsRef.current.set(elementId, res.entity.revision)
+              showConfirmed(elementId)
+            }
+          }
+          if (again) resync(elementId)
+        }),
+      )
+    },
+    [confirm, emit, settleOnce, showConfirmed],
+  )
+  /** The create never produced a row: its queued ops resolve as refused. */
+  const dropQueuedTableOps = useCallback((temporaryId: string): void => {
+    const queued = pendingTableOpsRef.current.get(temporaryId)
+    if (!queued) return
+    pendingTableOpsRef.current.delete(temporaryId)
+    for (const entry of queued) entry.settle({ ok: false })
+  }, [])
+  const applyTableOpRef = useRef<
+    | ((
+        elementId: string,
+        op: TableOp,
+        options?: CanvasMutationOptions & TableOpGuards,
+      ) => Promise<TableOpResult>)
+    | null
+  >(null)
 
   /**
    * Forward reference to `updateElements`, which is declared below
@@ -376,14 +576,40 @@ export function useCanvasElements({
         zIndex: payload.zIndex ?? base.zIndex,
         text: payload.text !== undefined ? payload.text : base.text,
         style: payload.style ?? base.style,
+        // A table-op broadcast carries the grid in `props`; any other update
+        // keeps the confirmed table.
+        props:
+          payload.props ??
+          (base.table ? { kind: 'table', table: base.table } : undefined),
       } as CanvasElementRecord)
       confirm(merged)
-      if (payload.revision !== undefined) {
+      // A non-table update carries no grid, so a table-op revision skipped
+      // before it would be claimed as seen. Leave the revision alone and fetch.
+      const known = revisionsRef.current.get(merged.id)
+      const missedTableOp =
+        merged.kind === 'table' &&
+        payload.revision !== undefined &&
+        known !== undefined &&
+        payload.revision > known + 1
+      if (payload.revision !== undefined && !missedTableOp) {
         revisionsRef.current.set(merged.id, payload.revision)
       }
-      setScene((prev) =>
-        prev.byId.has(merged.id) ? updateElement(prev, merged.id, merged) : prev,
-      )
+      showConfirmed(merged.id)
+      if (missedTableOp) resyncElement(merged.id)
+    }
+
+    const onTableOpApplied = (payload: {
+      elementId: string
+      op: TableOp
+      revision: number
+      width: number
+      height: number
+      positionX: number
+      positionY: number
+    }) => {
+      const outcome = confirmTableOp(payload.elementId, payload.op, payload)
+      if (outcome === 'resync') resyncElement(payload.elementId)
+      else if (outcome === 'applied') showConfirmed(payload.elementId)
     }
 
     const onDeleted = (payload: { elementId: string; deletedBy: string }) => {
@@ -394,13 +620,25 @@ export function useCanvasElements({
 
     on('element:created', onCreated)
     on('element:updated', onUpdated)
+    on('element:table-op-applied', onTableOpApplied)
     on('element:deleted', onDeleted)
     return () => {
       off('element:created', onCreated)
       off('element:updated', onUpdated)
+      off('element:table-op-applied', onTableOpApplied)
       off('element:deleted', onDeleted)
     }
-  }, [boardId, confirm, enabled, off, on, setScene])
+  }, [
+    boardId,
+    confirm,
+    confirmTableOp,
+    enabled,
+    off,
+    on,
+    resyncElement,
+    setScene,
+    showConfirmed,
+  ])
 
   // ── create ───────────────────────────────────────────────────────────────
   //
@@ -448,6 +686,7 @@ export function useCanvasElements({
               pendingDeletesRef.current.delete(temporaryId)
 
             if (!res.ok || !res.entity) {
+              dropQueuedTableOps(temporaryId)
               setScene((prev) => removeElement(prev, temporaryId))
               // A create that failed and was then deleted needs no error: the
               // element is gone, which is what the user asked for. Nor does
@@ -458,7 +697,7 @@ export function useCanvasElements({
               // a plain reconciliation write, surface an error the user never
               // asked about and cannot act on.
               if (!deletedWhileInFlight && !options?.ephemeral) {
-                toast.error(res.message ?? 'Failed to create element')
+                toast.error(tErrorOr(t, res, 'hooks.element.createFailed'))
               }
               resolve({ id: temporaryId, ok: false })
               return
@@ -480,8 +719,11 @@ export function useCanvasElements({
               // another observer to have seen (Remote And Derived Canvas
               // Writes Are Not Undoable's "reconciling optimistic state"
               // scenario).
+              dropQueuedTableOps(temporaryId)
               confirm(persisted)
-              setScene((prev) => removeElements(prev, [temporaryId, persisted.id]))
+              setScene((prev) =>
+                removeElements(prev, [temporaryId, persisted.id]),
+              )
               emitDeleteRef.current(persisted.id, { ephemeral: true })
               resolve({ id: temporaryId, ok: false })
               return
@@ -535,6 +777,28 @@ export function useCanvasElements({
                 { ephemeral: true },
               )
             }
+            const deferredOps = pendingTableOpsRef.current.get(temporaryId)
+            if (deferredOps) {
+              pendingTableOpsRef.current.delete(temporaryId)
+              // In order, one after another: each op reads the table the
+              // previous one left. Ephemeral for the reason above.
+              void deferredOps.reduce(
+                (chain, { op, expect, expectLayout, settle }) =>
+                  chain.then(async () => {
+                    const outcome = await applyTableOpRef.current?.(
+                      persisted.id,
+                      op,
+                      { ephemeral: true, expect, expectLayout },
+                    )
+                    settle(
+                      outcome
+                        ? { ...outcome, elementId: persisted.id }
+                        : { ok: false },
+                    )
+                  }),
+                Promise.resolve<unknown>(undefined),
+              )
+            }
             resolve({
               id: persisted.id,
               ok: true,
@@ -544,7 +808,16 @@ export function useCanvasElements({
         )
       })
     },
-    [boardId, confirm, emit, onElementIdReconciled, setScene, settleOnce],
+    [
+      boardId,
+      confirm,
+      dropQueuedTableOps,
+      emit,
+      onElementIdReconciled,
+      setScene,
+      settleOnce,
+      t,
+    ],
   )
 
   // ── update ───────────────────────────────────────────────────────────────
@@ -577,9 +850,7 @@ export function useCanvasElements({
               resolve({ id: element.id, ok: false })
               return
             }
-            const expectedRevision = options?.expectedRevisions?.get(
-              element.id,
-            )
+            const expectedRevision = options?.expectedRevisions?.get(element.id)
             emit(
               'element:update',
               {
@@ -607,7 +878,7 @@ export function useCanvasElements({
                   // failure branch above; use-canvas-undo.ts owns that
                   // report instead.
                   if (!options?.ephemeral) {
-                    toast.error(res.message ?? 'Failed to update element')
+                    toast.error(tErrorOr(t, res, 'hooks.element.updateFailed'))
                   }
                   resolve({ id: element.id, ok: false })
                   return
@@ -635,7 +906,7 @@ export function useCanvasElements({
       )
       return Promise.all(results)
     },
-    [confirm, emit, setScene, settleOnce],
+    [confirm, emit, setScene, settleOnce, t],
   )
 
   // ── delete ───────────────────────────────────────────────────────────────
@@ -691,14 +962,14 @@ export function useCanvasElements({
             // Suppressed for an ephemeral write — see the matching comment
             // in `createElement`'s failure branch above.
             if (!options?.ephemeral) {
-              toast.error(res.message ?? 'Failed to delete element')
+              toast.error(tErrorOr(t, res, 'hooks.element.deleteFailed'))
             }
             resolve({ id, ok: false })
           }),
         )
       })
     },
-    [emit, setScene, settleOnce],
+    [emit, setScene, settleOnce, t],
   )
   const emitDeleteRef = useRef(emitDelete)
   useEffect(() => {
@@ -748,5 +1019,132 @@ export function useCanvasElements({
     [emitDelete, setScene],
   )
 
-  return { createElement, updateElements, deleteElements, getRevision }
+  // ── table ops ────────────────────────────────────────────────────────────
+  //
+  // A table changes through small ops the SERVER applies to its latest stored
+  // table, so two people editing different cells both keep their text. The op
+  // is applied here first so the grid repaints at once; the ack's row then
+  // reconciles it, and a refusal rolls back to the last confirmed element.
+  const applyTableOp = useCallback(
+    (
+      elementId: string,
+      op: TableOp,
+      options?: CanvasMutationOptions & TableOpGuards,
+    ): Promise<TableOpResult> => {
+      return new Promise((resolve) => {
+        // Never inside a state updater: an updater that throws would take the
+        // render down. A table that cannot take the op (a collaborator removed
+        // the row it names, or an optimistic copy already holds it) is left as
+        // it is, and the server decides on its ack.
+        const applyLocally = (): void => {
+          setScene((prev) => {
+            const current = prev.byId.get(elementId)
+            if (!current?.table) return prev
+            try {
+              const { table } = applyTableOpLocally(current.table, op)
+              const shift = tableOpShift(current.table, table, op)
+              return updateElement(prev, elementId, {
+                table,
+                ...tableSize(table),
+                ...(shift.dx !== 0 || shift.dy !== 0
+                  ? { x: current.x + shift.dx, y: current.y + shift.dy }
+                  : {}),
+              })
+            } catch {
+              return prev
+            }
+          })
+        }
+        // A table whose create is still in flight has no server row to
+        // change. The op shows at once and waits for the create ack; it
+        // resolves with the server's real answer (and the real element id)
+        // when the queue drains, so it still gets its undo entry.
+        if (pendingCreatesRef.current.has(elementId)) {
+          applyLocally()
+          const queued = pendingTableOpsRef.current.get(elementId) ?? []
+          queued.push({
+            op,
+            expect: options?.expect,
+            expectLayout: options?.expectLayout,
+            settle: resolve,
+          })
+          pendingTableOpsRef.current.set(elementId, queued)
+          return
+        }
+        const confirmed = confirmedRef.current.get(elementId)
+        if (!confirmed?.table) {
+          resolve({ ok: false })
+          return
+        }
+        applyLocally()
+        const entry = { op }
+        inflightTableOpsRef.current.set(elementId, [
+          ...(inflightTableOpsRef.current.get(elementId) ?? []),
+          entry,
+        ])
+        emit(
+          'element:table-op',
+          {
+            elementId,
+            op,
+            ...(options?.expect ? { expect: options.expect } : {}),
+            ...(options?.expectLayout
+              ? { expectLayout: options.expectLayout }
+              : {}),
+          },
+          settleOnce<{
+            revision: number
+            width: number
+            height: number
+            positionX: number
+            positionY: number
+          }>((res) => {
+            const remaining = (
+              inflightTableOpsRef.current.get(elementId) ?? []
+            ).filter((other) => other !== entry)
+            if (remaining.length > 0)
+              inflightTableOpsRef.current.set(elementId, remaining)
+            else inflightTableOpsRef.current.delete(elementId)
+            if (!res.ok || !res.entity) {
+              // The confirmed table, with the ops still in flight on top.
+              showConfirmed(elementId)
+              if (!options?.ephemeral) {
+                toast.error(tErrorOr(t, res, 'hooks.element.tableOpFailed'))
+              }
+              resolve({ ok: false })
+              return
+            }
+            const outcome = confirmTableOp(elementId, op, res.entity)
+            if (outcome === 'resync') resyncElement(elementId)
+            else showConfirmed(elementId)
+            resolve({
+              ok: true,
+              inverse: (res as { inverse?: TableOp }).inverse,
+              revision: res.entity.revision,
+            })
+          }),
+        )
+      })
+    },
+    [
+      confirmTableOp,
+      emit,
+      resyncElement,
+      setScene,
+      settleOnce,
+      showConfirmed,
+      t,
+    ],
+  )
+  useEffect(() => {
+    applyTableOpRef.current = applyTableOp
+  })
+
+  return {
+    createElement,
+    updateElements,
+    deleteElements,
+    applyTableOp,
+    getRevision,
+  }
 }

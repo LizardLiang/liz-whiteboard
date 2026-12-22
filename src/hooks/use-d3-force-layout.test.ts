@@ -7,18 +7,16 @@ import { act, renderHook } from '@testing-library/react'
 // Mock the layout engine so tests are synchronous and controlled (vi.mock is hoisted)
 vi.mock('@/lib/auto-layout/d3-force-layout', () => ({
   computeD3ForceLayout: vi.fn(),
-  // assignLayersBFS and computeEdgeBundleOffsets are called by the hook after
-  // computeD3ForceLayout resolves. Return minimal no-op stubs.
-  assignLayersBFS: vi.fn(() => new Map<string, number>()),
-  computeEdgeBundleOffsets: vi.fn(() => []),
 }))
 
 // eslint-disable-next-line import/first
 import { useD3ForceLayout } from './use-d3-force-layout'
 // eslint-disable-next-line import/first
 import { computeD3ForceLayout } from '@/lib/auto-layout/d3-force-layout'
+// eslint-disable-next-line import/first, import/order
+import type { Mock } from 'vitest'
 
-const mockComputeLayout = computeD3ForceLayout as ReturnType<typeof vi.fn>
+const mockComputeLayout = computeD3ForceLayout as Mock
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -92,7 +90,7 @@ describe('useD3ForceLayout', () => {
     expect(result.current.error).toBeNull()
   })
 
-  it('TC-AL-E-12 (cont): returns { positions, edgeOffsets } on success', async () => {
+  it('TC-AL-E-12 (cont): returns { positions } on success', async () => {
     mockComputeLayout.mockResolvedValueOnce(POSITIONS)
 
     const { result } = renderHook(() => useD3ForceLayout())
@@ -102,10 +100,10 @@ describe('useD3ForceLayout', () => {
       layoutResult = await result.current.runLayout(NODES, EDGES)
     })
 
-    // runLayout now returns { positions, edgeOffsets } — not a raw array
+    // runLayout returns { positions } — not a raw array
     expect(layoutResult).not.toBeNull()
     expect(layoutResult.positions).toEqual(POSITIONS)
-    expect(Array.isArray(layoutResult.edgeOffsets)).toBe(true)
+    expect(layoutResult.edgeOffsets).toBeUndefined()
   })
 
   // TC-AL-E-13 — Error surfaced without mutating nodes
@@ -241,5 +239,64 @@ describe('useD3ForceLayout', () => {
       ]),
       expect.any(Array),
     )
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Regression — reference (externalTable) nodes have no `data.table`
+// ---------------------------------------------------------------------------
+
+describe('useD3ForceLayout with reference nodes', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('lays out a table + reference node joined by a relationship, using the reference column index as the row', async () => {
+    mockComputeLayout.mockResolvedValueOnce(POSITIONS)
+    const tableNode = {
+      id: 'T1',
+      type: 'table',
+      position: { x: 0, y: 0 },
+      measured: { width: 200, height: 100 },
+      data: {
+        table: {
+          id: 'T1',
+          name: 'T1',
+          columns: [{ id: 'c-fk' }, { id: 'c-other' }],
+        },
+      },
+    } as any
+    const refNode = {
+      id: 'R1',
+      type: 'externalTable',
+      position: { x: 100, y: 100 },
+      measured: { width: 200, height: 100 },
+      data: {
+        tableId: 'R1',
+        columns: [{ id: 'r-a' }, { id: 'r-b' }, { id: 'r-pk' }],
+      },
+    } as any
+    const edge = {
+      id: 'E1',
+      source: 'T1',
+      target: 'R1',
+      data: {
+        relationship: { sourceColumnId: 'c-other', targetColumnId: 'r-pk' },
+      },
+    } as any
+
+    const { result } = renderHook(() => useD3ForceLayout())
+    let out: any
+    await act(async () => {
+      out = await result.current.runLayout([tableNode, refNode], [edge])
+    })
+
+    expect(out).not.toBeNull()
+    expect(out.positions).toEqual(POSITIONS)
+    expect(result.current.error).toBeNull()
+    const [layoutNodes, layoutEdges] = mockComputeLayout.mock.calls[0]
+    expect(layoutNodes.map((n: any) => n.id)).toEqual(['T1', 'R1'])
+    expect(layoutEdges[0].sourceRow).toBe(1)
+    expect(layoutEdges[0].targetRow).toBe(2)
   })
 })

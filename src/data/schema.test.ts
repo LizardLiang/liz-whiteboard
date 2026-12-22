@@ -4,9 +4,13 @@
 import { describe, expect, it } from 'vitest'
 import {
   MAX_BOARD_COORD,
+  areaBoundsSchema,
   areaMoveBroadcastSchema,
+  bulkUpdatePositionsSchema,
   canvasElementPropsSchema,
+  canvasElementStyleSchema,
   cardinalitySchema,
+  completeSignupInputSchema,
   createConnectorSchema,
   createRelationshipSchema,
   createShapeSchema,
@@ -119,13 +123,12 @@ describe('registerInputSchema', () => {
     const result = registerInputSchema.safeParse({
       username: 'alice_01',
       email: 'alice@example.com',
-      password: 'secure123',
     })
     expect(result.success).toBe(true)
     if (result.success) {
       expect(result.data.username).toBe('alice_01')
       expect(result.data.email).toBe('alice@example.com')
-      expect(result.data.password).toBe('secure123')
+      expect(result.data).not.toHaveProperty('password')
     }
   })
 
@@ -135,7 +138,6 @@ describe('registerInputSchema', () => {
       const result = registerInputSchema.safeParse({
         username: 'ab',
         email: 'a@b.com',
-        password: 'pass1234',
       })
       expect(result.success).toBe(false)
     })
@@ -144,7 +146,6 @@ describe('registerInputSchema', () => {
       const result = registerInputSchema.safeParse({
         username: 'a'.repeat(51),
         email: 'a@b.com',
-        password: 'pass1234',
       })
       expect(result.success).toBe(false)
     })
@@ -153,7 +154,6 @@ describe('registerInputSchema', () => {
       const result = registerInputSchema.safeParse({
         username: 'alice bob',
         email: 'a@b.com',
-        password: 'pass1234',
       })
       expect(result.success).toBe(false)
     })
@@ -162,7 +162,6 @@ describe('registerInputSchema', () => {
       const result = registerInputSchema.safeParse({
         username: 'alice-bob',
         email: 'a@b.com',
-        password: 'pass1234',
       })
       expect(result.success).toBe(false)
     })
@@ -171,52 +170,14 @@ describe('registerInputSchema', () => {
       const result = registerInputSchema.safeParse({
         username: 'alice',
         email: 'notanemail',
-        password: 'pass1234',
       })
       expect(result.success).toBe(false)
-    })
-
-    it('rejects password of 7 characters', () => {
-      const result = registerInputSchema.safeParse({
-        username: 'alice',
-        email: 'a@b.com',
-        password: 'short12',
-      })
-      expect(result.success).toBe(false)
-    })
-
-    it('rejects password of 129 characters', () => {
-      const result = registerInputSchema.safeParse({
-        username: 'alice',
-        email: 'a@b.com',
-        password: 'a'.repeat(129),
-      })
-      expect(result.success).toBe(false)
-    })
-
-    it('accepts password of exactly 8 characters', () => {
-      const result = registerInputSchema.safeParse({
-        username: 'alice',
-        email: 'a@b.com',
-        password: 'exactly8',
-      })
-      expect(result.success).toBe(true)
-    })
-
-    it('accepts password of exactly 128 characters', () => {
-      const result = registerInputSchema.safeParse({
-        username: 'alice',
-        email: 'a@b.com',
-        password: 'a'.repeat(128),
-      })
-      expect(result.success).toBe(true)
     })
 
     it('accepts username of exactly 3 characters', () => {
       const result = registerInputSchema.safeParse({
         username: 'abc',
         email: 'a@b.com',
-        password: 'pass1234',
       })
       expect(result.success).toBe(true)
     })
@@ -225,10 +186,69 @@ describe('registerInputSchema', () => {
       const result = registerInputSchema.safeParse({
         username: 'a'.repeat(50),
         email: 'a@b.com',
-        password: 'pass1234',
       })
       expect(result.success).toBe(true)
     })
+  })
+})
+
+describe('completeSignupInputSchema', () => {
+  const base = {
+    token: 'abc',
+    username: 'alice_01',
+    password: 'exactly8',
+    confirmPassword: 'exactly8',
+  }
+
+  it('accepts a matching password of 8 characters', () => {
+    expect(completeSignupInputSchema.safeParse(base).success).toBe(true)
+  })
+
+  it('accepts a password of exactly 128 characters', () => {
+    const password = 'a'.repeat(128)
+    expect(
+      completeSignupInputSchema.safeParse({
+        ...base,
+        password,
+        confirmPassword: password,
+      }).success,
+    ).toBe(true)
+  })
+
+  it('rejects a password of 7 characters', () => {
+    expect(
+      completeSignupInputSchema.safeParse({
+        ...base,
+        password: 'short12',
+        confirmPassword: 'short12',
+      }).success,
+    ).toBe(false)
+  })
+
+  it('rejects a password of 129 characters', () => {
+    const password = 'a'.repeat(129)
+    expect(
+      completeSignupInputSchema.safeParse({
+        ...base,
+        password,
+        confirmPassword: password,
+      }).success,
+    ).toBe(false)
+  })
+
+  it('rejects mismatched passwords', () => {
+    expect(
+      completeSignupInputSchema.safeParse({
+        ...base,
+        confirmPassword: 'different1',
+      }).success,
+    ).toBe(false)
+  })
+
+  it('rejects a malformed username', () => {
+    expect(
+      completeSignupInputSchema.safeParse({ ...base, username: 'a b' }).success,
+    ).toBe(false)
   })
 })
 
@@ -365,6 +385,34 @@ describe('tableMoveBulkBroadcastSchema (B1 socket payload validation)', () => {
   it('TC-AL-C-B1-01: accepts a valid payload', () => {
     const result = tableMoveBulkBroadcastSchema.safeParse(validPayload)
     expect(result.success).toBe(true)
+  })
+
+  it('accepts optional areas bounds and rejects malformed ones', () => {
+    const area = {
+      id: validTableId,
+      positionX: 1,
+      positionY: 2,
+      width: 300,
+      height: 200,
+    }
+    expect(
+      tableMoveBulkBroadcastSchema.safeParse({
+        ...validPayload,
+        areas: [area],
+      }).success,
+    ).toBe(true)
+    for (const bad of [
+      { ...area, id: 'nope' },
+      { ...area, width: 0 },
+      { ...area, positionX: NaN },
+    ]) {
+      expect(
+        tableMoveBulkBroadcastSchema.safeParse({
+          ...validPayload,
+          areas: [bad],
+        }).success,
+      ).toBe(false)
+    }
   })
 
   it('TC-AL-C-B1-02: rejects NaN positionX', () => {
@@ -826,5 +874,132 @@ describe("canvasElementPropsSchema — the group arm's childIds is bounded (fix 
     expect(() =>
       canvasElementPropsSchema.parse({ kind: 'group', childIds }),
     ).toThrow()
+  })
+})
+
+describe('canvasElementStyleSchema card fields', () => {
+  it('parses an old style with none of the card keys to the defaults', () => {
+    const parsed = canvasElementStyleSchema.parse({})
+    expect(parsed.role).toBeNull()
+    expect(parsed.step).toBe('')
+    expect(parsed.cardShadow).toBe('auto')
+    expect(parsed.cardBorder).toBe('subtle')
+  })
+
+  it('accepts every role including the none sentinel and rejects bad values', () => {
+    for (const role of [
+      'trigger',
+      'action',
+      'system',
+      'data',
+      'note',
+      'none',
+    ]) {
+      expect(canvasElementStyleSchema.safeParse({ role }).success).toBe(true)
+    }
+    expect(canvasElementStyleSchema.safeParse({ role: 'boss' }).success).toBe(
+      false,
+    )
+    expect(canvasElementStyleSchema.safeParse({ step: '12345' }).success).toBe(
+      false,
+    )
+    expect(
+      canvasElementStyleSchema.safeParse({ cardShadow: 'x' }).success,
+    ).toBe(false)
+    expect(
+      canvasElementStyleSchema.safeParse({ cardBorder: 'x' }).success,
+    ).toBe(false)
+  })
+})
+
+describe('bulkUpdatePositionsSchema areas', () => {
+  const WB = '11111111-1111-4111-8111-111111111111'
+  const T1 = '22222222-2222-4222-8222-222222222222'
+  const A1 = '33333333-3333-4333-8333-333333333333'
+  const positions = [{ id: T1, positionX: 1, positionY: 2 }]
+  const area = { id: A1, positionX: 0, positionY: 0, width: 300, height: 200 }
+
+  it('accepts a payload without areas (existing callers)', () => {
+    expect(
+      bulkUpdatePositionsSchema.safeParse({ whiteboardId: WB, positions })
+        .success,
+    ).toBe(true)
+  })
+
+  it('accepts a payload with area bounds', () => {
+    const r = bulkUpdatePositionsSchema.safeParse({
+      whiteboardId: WB,
+      positions,
+      areas: [area],
+    })
+    expect(r.success).toBe(true)
+  })
+
+  it('rejects non-finite or non-positive area bounds and non-uuid ids', () => {
+    for (const bad of [
+      { ...area, width: 0 },
+      { ...area, height: -5 },
+      { ...area, positionX: Infinity },
+      { ...area, id: 'not-a-uuid' },
+    ]) {
+      expect(
+        bulkUpdatePositionsSchema.safeParse({
+          whiteboardId: WB,
+          positions,
+          areas: [bad],
+        }).success,
+      ).toBe(false)
+    }
+  })
+
+  it('strips memberTableIds: layout can never write membership', () => {
+    const r = bulkUpdatePositionsSchema.parse({
+      whiteboardId: WB,
+      positions,
+      areas: [{ ...area, memberTableIds: [T1] }],
+    })
+    expect(r.areas?.[0]).not.toHaveProperty('memberTableIds')
+  })
+})
+
+describe('areaBoundsSchema', () => {
+  const valid = {
+    id: '123e4567-e89b-42d3-a456-426614174000',
+    positionX: 10,
+    positionY: -20,
+    width: 300,
+    height: 200,
+  }
+
+  it('accepts finite bounds with positive size', () => {
+    expect(areaBoundsSchema.safeParse(valid).success).toBe(true)
+  })
+
+  it.each([
+    ['non-uuid id', { id: 'nope' }],
+    ['zero width', { width: 0 }],
+    ['negative height', { height: -1 }],
+    ['non-finite x', { positionX: Infinity }],
+    ['NaN y', { positionY: NaN }],
+  ])('rejects %s', (_label, patch) => {
+    expect(areaBoundsSchema.safeParse({ ...valid, ...patch }).success).toBe(
+      false,
+    )
+  })
+
+  it('is used by bulkUpdatePositionsSchema.areas', () => {
+    const base = {
+      whiteboardId: valid.id,
+      positions: [{ id: valid.id, positionX: 0, positionY: 0 }],
+    }
+    expect(
+      bulkUpdatePositionsSchema.safeParse({ ...base, areas: [valid] }).success,
+    ).toBe(true)
+    expect(
+      bulkUpdatePositionsSchema.safeParse({
+        ...base,
+        areas: [{ ...valid, width: 0 }],
+      }).success,
+    ).toBe(false)
   })
 })

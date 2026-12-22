@@ -20,6 +20,7 @@ import {
   AttachmentRejectedError,
   FILE_FALLBACK_MIME,
   MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENT_UPLOAD_BODY_BYTES,
   isInlineImageMime,
 } from './validate'
 import { readBlob } from './storage'
@@ -126,9 +127,6 @@ function isBlobLike(value: unknown): value is UploadedBlobLike {
   )
 }
 
-/** The multipart envelope (boundary lines, headers) adds a little to the file itself. */
-const ENVELOPE_ALLOWANCE_BYTES = 1024 * 1024
-const MAX_UPLOAD_BODY_BYTES = MAX_ATTACHMENT_BYTES + ENVELOPE_ALLOWANCE_BYTES
 
 const FORBIDDEN_UPLOAD = 'You do not have access to attach files here.'
 
@@ -228,12 +226,12 @@ async function receiveUpload(
   // A declared size over the limit is refused without reading anything; the counted read
   // below catches a body that is chunked or understates its length.
   const declared = Number(request.headers.get('content-length'))
-  if (Number.isFinite(declared) && declared > MAX_UPLOAD_BODY_BYTES) {
+  if (Number.isFinite(declared) && declared > MAX_ATTACHMENT_UPLOAD_BODY_BYTES) {
     return fail('payload_too_large', 'The file is larger than 25 MB.', 413)
   }
   let body: Uint8Array<ArrayBuffer> | null
   try {
-    body = await readBodyWithLimit(request, MAX_UPLOAD_BODY_BYTES)
+    body = await readBodyWithLimit(request, MAX_ATTACHMENT_UPLOAD_BODY_BYTES)
   } catch (error) {
     if (!(error instanceof RequestBodyAbortedError)) throw error
     return fail('invalid_request', 'Could not read the upload.', 400)

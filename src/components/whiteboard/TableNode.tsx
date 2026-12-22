@@ -13,12 +13,15 @@ import { ColumnHandles } from './column/ColumnHandles'
 import { ColumnNotePopover } from './column/ColumnNotePopover'
 import { AddColumnRow } from './column/AddColumnRow'
 import { DeleteColumnDialog } from './column/DeleteColumnDialog'
+import { InlineNameEditor } from './column/InlineNameEditor'
 import { InsertionLine } from './column/InsertionLine'
 import { TableNodeContextMenu } from './TableNodeContextMenu'
 import { TableRelationsPanel } from './TableRelationsPanel'
 import { CommentThreadPopover } from './CommentThreadPopover'
 import { TableNotePopover } from './TableNotePopover'
+import { TableDisplayNamePopover } from './TableDisplayNamePopover'
 import { useWhiteboardPermissions } from './whiteboard-permissions-context'
+import type { ColumnDetailsPatch } from './column/ColumnDetailsPopover'
 import type { Column } from '@/data/models'
 import type {
   RelationshipEdgeType,
@@ -42,6 +45,7 @@ import {
   getVisibleColumnsForShowMode,
 } from '@/lib/react-flow/canvas-node-geometry'
 import { getCachedTableWidth } from '@/lib/react-flow/canvas-node-metrics'
+import { useT } from '@/lib/i18n/use-t'
 
 // Row height constant for InsertionLine positioning (matches minHeight in
 // ColumnRow) — sourced from canvas-node-geometry.ts's ROW_H so the DOM path
@@ -129,8 +133,23 @@ function LodColumnRow({
   )
 }
 
+/**
+ * Whether a pointer event on the chrome-light wrapper landed in the header
+ * band. The wrapper is scaled by the React Flow zoom, so the offset is
+ * normalised against the wrapper's own rendered height.
+ */
+function isHeaderPress(
+  e: { clientY: number; currentTarget: HTMLElement },
+  unscaledHeight: number,
+): boolean {
+  const rect = e.currentTarget.getBoundingClientRect()
+  if (rect.height <= 0) return false
+  return ((e.clientY - rect.top) / rect.height) * unscaledHeight < HEADER_H
+}
+
 export const TableNode = memo(
   ({ data, selected }: TableNodeProps) => {
+    const t = useT()
     const { canEdit } = useWhiteboardPermissions()
     const {
       table,
@@ -168,12 +187,19 @@ export const TableNode = memo(
       onDeleteComment,
       onResolveComment,
       onTableNoteSave,
+      onTableRename,
+      onTableDisplayNameSave,
     } = data
 
     const columns = table.columns
 
     // --- Local editing state ---
     const [editingField, setEditingField] = useState<EditingField | null>(null)
+
+    // Table header name is being renamed inline (InlineNameEditor, same
+    // pattern as a column name). Local to this node: only one user edits it.
+    const [isRenamingName, setIsRenamingName] = useState(false)
+    const headerRef = useRef<HTMLDivElement>(null)
 
     // Which column has a pending delete confirmation dialog
     const [deletingColumn, setDeletingColumn] = useState<Column | null>(null)
@@ -256,6 +282,7 @@ export const TableNode = memo(
       editingTableId,
       initialEditingField,
       affordanceRequest,
+      consumeAffordance,
       requestEdit,
       registerEditPress,
       cancelEditPress,
@@ -304,25 +331,25 @@ export const TableNode = memo(
         return
       if (consumedInitialEditRef.current === initialEditingField) return
       consumedInitialEditRef.current = initialEditingField
-      if (initialEditingField.columnId && initialEditingField.field) {
+      if (initialEditingField.field === 'tableName') {
+        if (canEdit) setIsRenamingName(true)
+      } else if (initialEditingField.columnId && initialEditingField.field) {
         setEditingField({
           columnId: initialEditingField.columnId,
           field: initialEditingField.field,
         })
       }
-    }, [canvasMode, editingTableId, table.id, initialEditingField])
+    }, [canvasMode, editingTableId, table.id, initialEditingField, canEdit])
 
     // Consume a header-icon affordance click (note / comment / relations) for
     // THIS table — clicking a canvas-drawn header icon opens the matching
     // in-place popover (note/comment) or the relations panel, WITHOUT entering
-    // the edit overlay. Same per-instance object-identity ref guard as
-    // `initialEditingField` so it fires exactly once per click.
-    const consumedAffordanceRef = useRef<typeof affordanceRequest>(null)
+    // the edit overlay. The request is cleared on the canvas once handled, so
+    // it fires exactly once per click even if this node later remounts.
     useEffect(() => {
       if (!canvasMode || !affordanceRequest) return
       if (affordanceRequest.tableId !== table.id) return
-      if (consumedAffordanceRef.current === affordanceRequest) return
-      consumedAffordanceRef.current = affordanceRequest
+      consumeAffordance(affordanceRequest)
       // Mutually exclusive open state (tactical plan:
       // canvas-field-note-popover) — opening one popover/panel always
       // closes any other so two note popovers can never both be open.
@@ -336,7 +363,13 @@ export const TableNode = memo(
         setChromeLightFieldNote(null)
         setChromeLightPopover(affordanceRequest.kind)
       }
-    }, [canvasMode, affordanceRequest, table.id, onPreviewRelations])
+    }, [
+      canvasMode,
+      affordanceRequest,
+      consumeAffordance,
+      table.id,
+      onPreviewRelations,
+    ])
 
     // LOD parity (tactical plan Phase 4, item 4): below LOD_ZOOM_THRESHOLD,
     // the chrome-light DOM must collapse to header-only the SAME way
@@ -500,6 +533,32 @@ export const TableNode = memo(
       }
     }, [isLodCollapsed, isNotOverlayTarget, editingField, handleCancelEdit])
 
+    // Same commit-on-exit as the column editors above: when the overlay
+    // moves off this table mid-rename, blur the header input so its own
+    // blur handler commits (or reverts an empty name) before the table
+    // collapses back to chrome-light.
+    useEffect(() => {
+      if (!(isLodCollapsed || isNotOverlayTarget) || !isRenamingName) return
+      const input =
+        headerRef.current?.querySelector<HTMLInputElement>('input[type="text"]')
+      if (input) input.blur()
+      else setIsRenamingName(false)
+    }, [isLodCollapsed, isNotOverlayTarget, isRenamingName])
+
+    const handleCommitRename = useCallback(
+      (value: string) => {
+        setIsRenamingName(false)
+        // Unchanged name sends nothing (the editor already trims).
+        if (value === table.name) return
+        onTableRename?.(table.id, value)
+      },
+      [table.id, table.name, onTableRename],
+    )
+
+    const handleCancelRename = useCallback(() => {
+      setIsRenamingName(false)
+    }, [])
+
     const handleToggleConstraint = useCallback(
       (
         columnId: string,
@@ -587,6 +646,21 @@ export const TableNode = memo(
       [table.id, onTableNoteSave],
     )
 
+    // --- Table 中文名稱 handler ---
+    const handleTableDisplayNameSave = useCallback(
+      (displayName: string) => onTableDisplayNameSave?.(table.id, displayName),
+      [table.id, onTableDisplayNameSave],
+    )
+
+    // --- Column definition fields handler (中文名稱 / 長度 / 初始值 / 代碼檔) ---
+    const handleDetailsUpdate = useCallback(
+      (columnId: string, patch: ColumnDetailsPatch) => {
+        if (!onColumnUpdate) return
+        onColumnUpdate(columnId, table.id, patch)
+      },
+      [table.id, onColumnUpdate],
+    )
+
     // --- Export DDL handler ---
     const handleExportDdl = useCallback(
       (dialect: Dialect) => {
@@ -659,7 +733,7 @@ export const TableNode = memo(
       (e: React.PointerEvent, columnId: string) => {
         // Queue-full check BEFORE preventDefault so click behaves normally when rejected
         if (isQueueFullForTable?.(table.id)) {
-          toast.warning('Slow down — previous reorders still saving')
+          toast.warning(t('whiteboard.tableNode.slowDown'))
           return
         }
 
@@ -703,6 +777,7 @@ export const TableNode = memo(
         isQueueFullForTable,
         setLocalDragging,
         cancelEditPress,
+        t,
       ],
     )
 
@@ -764,7 +839,7 @@ export const TableNode = memo(
           newOrder,
           preState: preDragColumnsRef.current,
           emitColumnReorder: emitColumnReorderNow,
-          setNodes: (() => {}) as any,
+          setNodes: () => {},
           bumpReorderTick: bumpReorderTickNow,
         })
       }
@@ -784,7 +859,7 @@ export const TableNode = memo(
             newOrder: null,
             preState: preDragColumnsRef.current,
             emitColumnReorder: emitColumnReorderNow,
-            setNodes: (() => {}) as any,
+            setNodes: () => {},
             bumpReorderTick: bumpReorderTickNow,
           })
         }
@@ -841,7 +916,7 @@ export const TableNode = memo(
     // (CanvasNodeLayer.tsx skips drawing during export too, for the same
     // reason — see that file's `forceFullDetail` early return).
     const isChromeLightTarget =
-      isNotOverlayTarget && !editingField && !forceFullDetail
+      isNotOverlayTarget && !editingField && !isRenamingName && !forceFullDetail
 
     if (isChromeLightTarget) {
       return (
@@ -852,6 +927,7 @@ export const TableNode = memo(
           onPreviewRelations={() => onPreviewRelations?.(table.id)}
           areas={areas}
           tableId={table.id}
+          tableName={table.name}
           onAddToArea={onAddToArea}
           onRemoveFromArea={onRemoveFromArea}
           // Note/Comment (tactical plan: canvas-table-affordances) — restore
@@ -905,7 +981,18 @@ export const TableNode = memo(
             // get the overlay (locked decision #5). A column row's own
             // onDoubleClick below stops propagation so a column
             // double-click never ALSO fires this one.
-            onDoubleClick={canEdit ? () => requestEdit(table.id) : undefined}
+            onDoubleClick={
+              canEdit
+                ? (e) =>
+                    requestEdit(
+                      table.id,
+                      undefined,
+                      isHeaderPress(e, chromeLightHeight)
+                        ? 'tableName'
+                        : undefined,
+                    )
+                : undefined
+            }
             // LizMeter #53 fix — sibling mousedown feeding the retargeting-
             // immune double-press detector (see CanvasEditContextValue's
             // registerEditPress doc comment). Kept alongside the native
@@ -932,7 +1019,13 @@ export const TableNode = memo(
               canEdit
                 ? (e) => {
                     if (e.currentTarget.contains(e.target as Node)) {
-                      registerEditPress(table.id)
+                      registerEditPress(
+                        table.id,
+                        undefined,
+                        isHeaderPress(e, chromeLightHeight)
+                          ? 'tableName'
+                          : undefined,
+                      )
                     }
                   }
                 : undefined
@@ -1065,6 +1158,56 @@ export const TableNode = memo(
                 }}
               />
             )}
+            {/* Screen-reader mirror of the canvas-painted relations panel
+                (CanvasNodeLayer draws it as pixels, which assistive tech and
+                e2e cannot read). Same content and order as the painted list:
+                one entry per related edge, oriented from this table's side. */}
+            {isRelationsPreviewOpen && (
+              <div
+                role="region"
+                aria-label={t('whiteboard.relations.title')}
+                data-testid="table-relations-panel"
+                className="sr-only"
+              >
+                {relatedEdges.length === 0 ? (
+                  <p>{t('whiteboard.relations.none')}</p>
+                ) : (
+                  <ul>
+                    {relatedEdges.map((edge) => {
+                      const rel = edge.data?.relationship
+                      if (!rel) return null
+                      const thisIsSource = rel.sourceTableId === table.id
+                      const otherId = thisIsSource
+                        ? rel.targetTableId
+                        : rel.sourceTableId
+                      const otherName = tableNameById.get(otherId)
+                      if (!otherName) return null
+                      const thisCol = thisIsSource
+                        ? rel.sourceColumn
+                        : rel.targetColumn
+                      const otherCol = thisIsSource
+                        ? rel.targetColumn
+                        : rel.sourceColumn
+                      return (
+                        <li key={edge.id}>
+                          {onJumpToTable ? (
+                            <button
+                              type="button"
+                              data-testid="relations-panel-row"
+                              onClick={() => onJumpToTable(otherId)}
+                            >
+                              {`${otherName}: ${table.name}.${thisCol.name} → ${otherName}.${otherCol.name}`}
+                            </button>
+                          ) : (
+                            `${otherName}: ${table.name}.${thisCol.name} → ${otherName}.${otherCol.name}`
+                          )}
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )}
+              </div>
+            )}
           </div>
         </TableNodeContextMenu>
       )
@@ -1078,6 +1221,7 @@ export const TableNode = memo(
         onPreviewRelations={() => onPreviewRelations?.(table.id)}
         areas={areas}
         tableId={table.id}
+        tableName={table.name}
         onAddToArea={onAddToArea}
         onRemoveFromArea={onRemoveFromArea}
       >
@@ -1089,8 +1233,7 @@ export const TableNode = memo(
             width: 'max-content',
             minWidth: `${minWidth}px`,
             maxWidth: '500px',
-            opacity:
-              isActiveHighlighted || isHighlighted || selected ? 1 : 0.7,
+            opacity: isActiveHighlighted || isHighlighted || selected ? 1 : 0.7,
             transition: 'opacity 0.2s, box-shadow 0.2s',
             boxShadow:
               isActiveHighlighted || selected
@@ -1103,6 +1246,7 @@ export const TableNode = memo(
           {/* Table Header */}
           <div
             className="table-header"
+            ref={headerRef}
             style={{
               padding: '12px 16px',
               background: 'var(--rf-table-header-bg)',
@@ -1121,17 +1265,42 @@ export const TableNode = memo(
             onMouseLeave={() => {
               setIsHeaderHovered(false)
             }}
+            // The whole header band opens the rename editor (the painted
+            // canvas layout does the same); header buttons keep their own
+            // double-click. stopPropagation keeps the wrapper's requestEdit
+            // from also firing.
+            onDoubleClick={
+              canEdit
+                ? (e) => {
+                    if ((e.target as HTMLElement).closest('button')) return
+                    e.stopPropagation()
+                    setIsRenamingName(true)
+                  }
+                : undefined
+            }
           >
-            <span
-              style={{
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-                flex: 1,
-              }}
-            >
-              {table.name}
-            </span>
+            {isRenamingName ? (
+              <InlineNameEditor
+                value={table.name}
+                onCommit={handleCommitRename}
+                onCancel={handleCancelRename}
+              />
+            ) : (
+              <span
+                data-testid="table-name"
+                style={{
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  flex: 1,
+                }}
+                title={
+                  canEdit ? t('whiteboard.tableNode.renameHint') : undefined
+                }
+              >
+                {table.name}
+              </span>
+            )}
 
             {/* Header buttons container */}
             <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
@@ -1142,15 +1311,19 @@ export const TableNode = memo(
                 type="button"
                 aria-label={
                   isRelationsPreviewOpen
-                    ? `Hide relations for ${table.name}`
-                    : `Show relations for ${table.name}`
+                    ? t('whiteboard.tableNode.hideRelations', {
+                        name: table.name,
+                      })
+                    : t('whiteboard.tableNode.showRelations', {
+                        name: table.name,
+                      })
                 }
                 aria-pressed={isRelationsPreviewOpen}
                 data-testid="table-relations-trigger"
                 title={
                   isRelationsPreviewOpen
-                    ? 'Hide relations (r)'
-                    : 'Show relations (r)'
+                    ? t('whiteboard.tableNode.hideRelationsHint')
+                    : t('whiteboard.tableNode.showRelationsHint')
                 }
                 onClick={(e) => {
                   e.stopPropagation()
@@ -1186,8 +1359,18 @@ export const TableNode = memo(
                       type="button"
                       aria-label={
                         unresolvedCommentCount > 0
-                          ? `${unresolvedCommentCount} unresolved comment${unresolvedCommentCount === 1 ? '' : 's'} on ${table.name}`
-                          : `Comment on ${table.name}`
+                          ? t(
+                              unresolvedCommentCount === 1
+                                ? 'whiteboard.tableNode.unresolvedOne'
+                                : 'whiteboard.tableNode.unresolvedOther',
+                              {
+                                count: unresolvedCommentCount,
+                                name: table.name,
+                              },
+                            )
+                          : t('whiteboard.tableNode.commentOn', {
+                              name: table.name,
+                            })
                       }
                       data-testid="table-comment-trigger"
                       className="nodrag nowheel relative flex items-center"
@@ -1247,12 +1430,22 @@ export const TableNode = memo(
                 />
               )}
 
+              {/* Table 中文名稱 trigger — sits beside the note trigger. */}
+              {canEdit && onTableDisplayNameSave && (
+                <TableDisplayNamePopover
+                  displayName={table.displayName ?? null}
+                  onSave={handleTableDisplayNameSave}
+                />
+              )}
+
               {/* Delete button — visible on header hover. View-only viewers
                   don't get this affordance at all (server also blocks it). */}
               {canEdit && (
                 <button
                   type="button"
-                  aria-label={`Delete table ${table.name}`}
+                  aria-label={t('whiteboard.tableNode.delete', {
+                    name: table.name,
+                  })}
                   onClick={(e) => {
                     e.stopPropagation()
                     handleRequestTableDelete()
@@ -1302,8 +1495,7 @@ export const TableNode = memo(
                 // mid-edit — see the resolveOpenEditOnLodCollapse effect
                 // above for why this carve-out is required (a plain effect
                 // alone runs too late to save the live, uncommitted input).
-                const isEditingThisColumn =
-                  editingField?.columnId === column.id
+                const isEditingThisColumn = editingField?.columnId === column.id
                 return isLodCollapsed && !isEditingThisColumn ? (
                   <LodColumnRow
                     key={column.id}
@@ -1325,6 +1517,9 @@ export const TableNode = memo(
                     onDelete={handleDeleteColumn}
                     onDuplicate={handleDuplicateColumn}
                     onDescriptionUpdate={handleDescriptionUpdate}
+                    onDetailsUpdate={
+                      onColumnUpdate ? handleDetailsUpdate : undefined
+                    }
                     edges={edges}
                     showMode={showMode}
                     isDraggingActive={activeId === column.id}
@@ -1356,9 +1551,7 @@ export const TableNode = memo(
               relatedEdges={relatedEdges}
               tableNameById={tableNameById}
               onJumpToTable={
-                onJumpToTable
-                  ? (id: string) => onJumpToTable(id)
-                  : undefined
+                onJumpToTable ? (id: string) => onJumpToTable(id) : undefined
               }
             />
           )}
@@ -1423,6 +1616,9 @@ export const TableNode = memo(
     if (prev.data.onDeleteComment !== next.data.onDeleteComment) return false
     if (prev.data.onResolveComment !== next.data.onResolveComment) return false
     if (prev.data.onTableNoteSave !== next.data.onTableNoteSave) return false
+    if (prev.data.onTableRename !== next.data.onTableRename) return false
+    if (prev.data.onTableDisplayNameSave !== next.data.onTableDisplayNameSave)
+      return false
     return true
   },
 )

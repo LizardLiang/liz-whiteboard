@@ -469,17 +469,16 @@ export async function currentUserState(
 }
 
 /**
- * Sign a user in on the running server function's response: create the
- * session and set its cookie. The caller settles the request's untrusted
- * cookies first, before it writes anything. The session row is removed again
- * when the cookie cannot be written, so a failed sign-in leaves no live session.
+ * Put the cookie of an already stored session on the running server function's
+ * response. The session row is removed again when the cookie cannot be written,
+ * so a failed sign-in leaves no live session. The caller settles the request's
+ * untrusted cookies first, before it writes anything.
  */
-export async function issueSessionCookie(
+export async function writeSessionCookie(
   request: Request,
-  userId: string,
+  token: string,
   rememberMe: boolean,
 ): Promise<void> {
-  const { token } = await createUserSession(userId, rememberMe)
   try {
     await appendSetCookies([buildSetCookieHeader(token, rememberMe, request)])
   } catch (error) {
@@ -492,4 +491,17 @@ export async function issueSessionCookie(
     })
     throw error
   }
+}
+
+/**
+ * Sign a user in on the running server function's response: create the
+ * session and set its cookie (see writeSessionCookie).
+ */
+export async function issueSessionCookie(
+  request: Request,
+  userId: string,
+  rememberMe: boolean,
+): Promise<void> {
+  const { token } = await createUserSession(userId, rememberMe)
+  await writeSessionCookie(request, token, rememberMe)
 }

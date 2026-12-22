@@ -15,8 +15,17 @@
 //
 // Pure module: no React, no DOM, no canvas.
 
-/** Measures a string's advance width in world units, at the caller's font. */
-export type TextMeasurer = (text: string) => number
+import { todoMarkerAt } from './text-todo'
+import type { CanvasFontSpec } from './render-target'
+import type { TextSegment } from './text-runs'
+import type { TodoState } from './text-todo'
+
+/**
+ * Measures a string's advance width in world units. Without `spec` it uses the
+ * caller's own font (the label's); a run-aware layout passes each segment's
+ * font explicitly.
+ */
+export type TextMeasurer = (text: string, spec?: CanvasFontSpec) => number
 
 export interface TextStyle {
   fontSize: number
@@ -81,14 +90,71 @@ export interface LaidOutLine {
    * start. Readers add the frame's origin and nothing else.
    */
   carets: Array<number>
+  /** `y` of this line's top within the text block. */
+  top: number
+  /** This line's height: its largest run's font size times the line-height ratio. */
+  height: number
+  /**
+   * The line cut at run boundaries, each piece with its own font. Only present
+   * for a run-aware layout; a uniform label draws `text` as one piece.
+   */
+  pieces?: Array<LinePiece>
+  /**
+   * Present on every visual line of a todo line (a hard line that starts with
+   * a marker). Only the line holding the marker has `box`, the checkbox square
+   * in block-local space. The marker is not drawn as a glyph: its caret slot
+   * is `TODO_BOX_RATIO + TODO_GAP_RATIO` em wide, and wrapped continuation
+   * lines start that far in (hanging indent). On the marker line `carets[0]` is
+   * the left edge of the box and the text starts at `carets[1]`; on wrapped
+   * lines `carets[0]` is the left edge of the text.
+   */
+  todo?: { state: TodoState; box?: LocalRect }
+}
+
+/** One stretch of a line drawn in a single font. */
+export interface LinePiece {
+  text: string
+  /** Block-local `x` of the piece's left edge (alignment-adjusted). */
+  x: number
+  width: number
+  /**
+   * Distance from the line's top to the piece's em-box top. Mixed sizes share
+   * one baseline, placed 0.8 em below the em-box top: a piece sits
+   * `(largest size on the line - its size) * BASELINE_ASCENT` lower than the
+   * line's largest piece.
+   */
+  offsetY: number
+  segment: TextSegment
 }
 
 export interface TextLayout {
   lines: Array<LaidOutLine>
+  /** The base (label) line height; a mixed line may be taller. */
   lineHeight: number
   width: number
   height: number
+  /** True when lines can differ in height, so rows are found by `top`. */
+  mixed?: boolean
 }
+
+/** Checkbox side, as a fraction of the marker's font size. */
+export const TODO_BOX_RATIO = 0.9
+/** Gap between the checkbox and the text, as a fraction of the font size. */
+export const TODO_GAP_RATIO = 0.35
+
+/** The fixed advance a todo marker takes in place of its glyph. */
+function todoAdvance(fontSize: number): number {
+  return fontSize * (TODO_BOX_RATIO + TODO_GAP_RATIO)
+}
+
+/** The checkbox of a todo line whose text sits at `left` on a line `top` down. */
+function todoBox(left: number, top: number, fontSize: number): LocalRect {
+  const side = fontSize * TODO_BOX_RATIO
+  return { x: left, y: top + fontSize * 0.1, width: side, height: side }
+}
+
+/** Where the shared baseline sits below an em box's top, as a fraction of its size. */
+export const BASELINE_ASCENT = 0.8
 
 /**
  * Break `text` into lines that fit `maxWidth`, honouring explicit newlines.
@@ -97,13 +163,22 @@ export interface TextLayout {
  * `maxWidth` is broken mid-word rather than allowed to overflow — without
  * that, one long unbroken string (a URL, or any CJK text, which has no
  * spaces at all) would run off the element forever.
+ *
+ * With `segments` (the label split at run boundaries, from `resolveRuns`) the
+ * same wrapping measures each stretch in its own font and each line is as tall
+ * as its largest piece. Without them the layout is the single-font one every
+ * label had before runs existed.
  */
 export function layoutText(
   text: string,
   style: TextStyle,
   maxWidth: number,
   measure: TextMeasurer,
+  segments?: ReadonlyArray<TextSegment>,
 ): TextLayout {
+  if (segments && segments.length > 0) {
+    return layoutRuns(text, style, maxWidth, measure, segments)
+  }
   const lineHeight = style.fontSize * style.lineHeight
   const lines: Array<LaidOutLine> = []
 
@@ -113,20 +188,51 @@ export function layoutText(
   let cursor = 0
 
   for (const paragraph of paragraphs) {
-    const wrapped = wrapParagraph(paragraph, maxWidth, measure)
+    const state = todoMarkerAt(paragraph, 0)
+    const advance = state ? todoAdvance(style.fontSize) : 0
+    // The marker is measured as the fixed advance, not as its glyph.
+    const markerWidth = state ? measure(paragraph[0]) : 0
+    const wrapped = wrapParagraph(paragraph, maxWidth, (from, to) => {
+      const raw = measure(paragraph.slice(from, to))
+      if (!state) return raw
+      return from === 0 ? raw - markerWidth + advance : raw + advance
+    })
     for (const piece of wrapped) {
       const start = cursor + piece.offset
-      const width = measure(piece.text)
+      const holdsMarker = state !== null && piece.offset === 0
+      let width = measure(piece.text)
+      let carets: Array<number>
+      if (state === null) {
+        carets = caretOffsets(
+          piece.text,
+          measure,
+          alignOffset(width, maxWidth, style.align),
+        )
+      } else {
+        const offsets = caretOffsets(piece.text, measure, 0).map((x, i) =>
+          holdsMarker ? (i === 0 ? x : x - markerWidth + advance) : x + advance,
+        )
+        width = offsets[offsets.length - 1]
+        const origin = alignOffset(width, maxWidth, style.align)
+        carets = offsets.map((x) => x + origin)
+      }
+      const top = lines.length * lineHeight
       lines.push({
         text: piece.text,
         start,
         end: start + piece.text.length,
         width,
-        carets: caretOffsets(
-          piece.text,
-          measure,
-          alignOffset(width, maxWidth, style.align),
-        ),
+        carets,
+        top,
+        height: lineHeight,
+        ...(state && {
+          todo: {
+            state,
+            ...(holdsMarker && {
+              box: todoBox(carets[0], top, style.fontSize),
+            }),
+          },
+        }),
       })
     }
     // +1 for the newline that split() consumed.
@@ -141,14 +247,160 @@ export function layoutText(
   }
 }
 
-/** Greedy wrap of one newline-free paragraph. */
+/** Run-aware counterpart of the uniform branch of `layoutText`. */
+function layoutRuns(
+  text: string,
+  style: TextStyle,
+  maxWidth: number,
+  measure: TextMeasurer,
+  segments: ReadonlyArray<TextSegment>,
+): TextLayout {
+  const lineHeight = style.fontSize * style.lineHeight
+  const specOf = (segment: TextSegment): CanvasFontSpec => ({
+    fontSize: segment.fontSize,
+    fontWeight: segment.fontWeight,
+    fontStyle: segment.fontStyle,
+  })
+  const specs = segments.map(specOf)
+  // A segment's full width is asked for on every wrap step; measure it once.
+  const fullWidths: Array<number | undefined> = []
+  const widthOfRange = (from: number, to: number): number => {
+    let total = 0
+    for (let index = 0; index < segments.length; index += 1) {
+      const segment = segments[index]
+      if (segment.end <= from) continue
+      if (segment.start >= to) break
+      const a = Math.max(from, segment.start)
+      const b = Math.min(to, segment.end)
+      if (a === segment.start && b === segment.end) {
+        const cached =
+          fullWidths[index] ?? measure(text.slice(a, b), specs[index])
+        fullWidths[index] = cached
+        total += cached
+      } else {
+        total += measure(text.slice(a, b), specs[index])
+      }
+    }
+    return total
+  }
+  const segmentIndexAt = (position: number): number => {
+    for (let index = 0; index < segments.length; index += 1) {
+      if (position < segments[index].end) return index
+    }
+    return segments.length - 1
+  }
+
+  const lines: Array<LaidOutLine> = []
+  let top = 0
+  let cursor = 0
+  for (const paragraph of text.split('\n')) {
+    const state = todoMarkerAt(paragraph, 0)
+    const markerIndex = segmentIndexAt(cursor)
+    const markerSize = segments[markerIndex].fontSize
+    const advance = state ? todoAdvance(markerSize) : 0
+    // The marker is measured as the fixed advance, not as its glyph.
+    const markerDelta = state
+      ? advance - measure(paragraph[0], specs[markerIndex])
+      : 0
+    const wrapped = wrapParagraph(paragraph, maxWidth, (from, to) => {
+      const raw = widthOfRange(cursor + from, cursor + to)
+      if (!state) return raw
+      return from === 0 ? raw + markerDelta : raw + advance
+    })
+    for (const piece of wrapped) {
+      const start = cursor + piece.offset
+      const end = start + piece.text.length
+      const first = segmentIndexAt(start)
+      const holdsMarker = state !== null && piece.offset === 0
+      const indent = state !== null && piece.offset > 0 ? advance : 0
+
+      // Cut the line at segment boundaries; caret slots accumulate across
+      // pieces so each is measured in its own font.
+      const relative: Array<number> = [indent]
+      const cuts: Array<{ segment: TextSegment; from: number; to: number }> = []
+      // An empty line has no piece; it is as tall as the run it sits in.
+      let largest = end === start ? segments[first].fontSize : 0
+      let x = indent
+      for (let index = first; index < segments.length; index += 1) {
+        const segment = segments[index]
+        if (segment.start >= end) break
+        const from = Math.max(start, segment.start)
+        const to = Math.min(end, segment.end)
+        if (to <= from) continue
+        largest = Math.max(largest, segment.fontSize)
+        const spec = specs[index]
+        const shift = holdsMarker && from === start ? markerDelta : 0
+        for (let at = from + 1; at <= to; at += 1) {
+          relative.push(x + measure(text.slice(from, at), spec) + shift)
+        }
+        cuts.push({ segment, from, to })
+        x = relative[relative.length - 1]
+      }
+      const width = x
+      const origin = alignOffset(width, maxWidth, style.align)
+      const carets = relative.map((offset) => offset + origin)
+      const height = largest * style.lineHeight
+      lines.push({
+        text: piece.text,
+        start,
+        end,
+        width,
+        carets,
+        top,
+        height,
+        pieces: cuts.flatMap(({ segment, from, to }) => {
+          // The marker is drawn as a checkbox, so its piece starts after it.
+          const skip = holdsMarker && from === start ? 1 : 0
+          if (to - from <= skip) return []
+          return [
+            {
+              text: text.slice(from + skip, to),
+              x: carets[from + skip - start],
+              width: carets[to - start] - carets[from + skip - start],
+              offsetY: (largest - segment.fontSize) * BASELINE_ASCENT,
+              segment,
+            },
+          ]
+        }),
+        ...(state && {
+          todo: {
+            state,
+            ...(holdsMarker && {
+              box: todoBox(
+                carets[0],
+                top + (largest - markerSize) * BASELINE_ASCENT,
+                markerSize,
+              ),
+            }),
+          },
+        }),
+      })
+      top += height
+    }
+    cursor += paragraph.length + 1
+  }
+
+  return {
+    lines,
+    lineHeight,
+    width: lines.reduce((widest, line) => Math.max(widest, line.width), 0),
+    height: top,
+    mixed: true,
+  }
+}
+
+/**
+ * Greedy wrap of one newline-free paragraph. `widthOf(from, to)` is the width
+ * of `paragraph.slice(from, to)`, so a run-aware caller can measure each
+ * stretch in its own font.
+ */
 function wrapParagraph(
   paragraph: string,
   maxWidth: number,
-  measure: TextMeasurer,
+  widthOf: (from: number, to: number) => number,
 ): Array<{ text: string; offset: number }> {
   if (paragraph.length === 0) return [{ text: '', offset: 0 }]
-  if (maxWidth <= 0 || measure(paragraph) <= maxWidth) {
+  if (maxWidth <= 0 || widthOf(0, paragraph.length) <= maxWidth) {
     return [{ text: paragraph, offset: 0 }]
   }
 
@@ -158,8 +410,7 @@ function wrapParagraph(
   let i = 0
 
   while (i < paragraph.length) {
-    const candidate = paragraph.slice(lineStart, i + 1)
-    if (measure(candidate) > maxWidth && i > lineStart) {
+    if (widthOf(lineStart, i + 1) > maxWidth && i > lineStart) {
       // Break at the last space if there was one, otherwise mid-word.
       const breakAt = lastBreak > lineStart ? lastBreak : i
       pieces.push({
@@ -200,6 +451,22 @@ function caretOffsets(
   return offsets
 }
 
+/** The row a block-local `y` falls on, clamped to the first and last line. */
+function lineIndexAt(layout: TextLayout, y: number): number {
+  if (!layout.mixed) {
+    return Math.min(
+      layout.lines.length - 1,
+      Math.max(0, Math.floor(y / layout.lineHeight)),
+    )
+  }
+  let index = 0
+  for (let i = 1; i < layout.lines.length; i += 1) {
+    if (layout.lines[i].top <= y) index = i
+    else break
+  }
+  return index
+}
+
 /**
  * The caret index (into the ORIGINAL string) nearest a local point.
  *
@@ -214,11 +481,7 @@ export function caretFromPoint(
 ): number {
   if (layout.lines.length === 0) return 0
 
-  const lineIndex = Math.min(
-    layout.lines.length - 1,
-    Math.max(0, Math.floor(point.y / layout.lineHeight)),
-  )
-  const line = layout.lines[lineIndex]
+  const line = layout.lines[lineIndexAt(layout, point.y)]
 
   // Nearest caret slot by distance, so clicking the left half of a glyph
   // puts the caret before it and the right half after it.
@@ -244,8 +507,9 @@ export function pointFromCaret(
   layout: TextLayout,
   caret: number,
 ): { x: number; y: number; height: number } {
-  const lineHeight = layout.lineHeight
-  if (layout.lines.length === 0) return { x: 0, y: 0, height: lineHeight }
+  if (layout.lines.length === 0) {
+    return { x: 0, y: 0, height: layout.lineHeight }
+  }
 
   // The LAST line whose start is at or before the caret — so a caret
   // sitting exactly on a line boundary belongs to the line it starts.
@@ -259,8 +523,8 @@ export function pointFromCaret(
   const slot = Math.min(line.carets.length - 1, Math.max(0, caret - line.start))
   return {
     x: line.carets[slot],
-    y: lineIndex * lineHeight,
-    height: lineHeight,
+    y: line.top,
+    height: line.height,
   }
 }
 
@@ -345,4 +609,120 @@ export function stepCaret(
   if (at >= text.length) return text.length
   const next = [...text.slice(at)][0] ?? ''
   return at + (next.length || 1)
+}
+
+/** A rectangle in the text block's local space. */
+export interface LocalRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/** Extra highlight width, as a fraction of line height, where a newline is selected. */
+const NEWLINE_HIGHLIGHT_RATIO = 0.3
+
+/**
+ * The highlight rectangles for the selected range `[start, end)`, one per
+ * visual line the range touches, in the text block's local space.
+ *
+ * `start` and `end` may arrive in either order (anchor and caret). A range
+ * that runs past the end of a line gets a short extra stub there so a selected
+ * newline is visible; the space a wrap consumes is not in any line and gets
+ * none.
+ */
+export function selectionRects(
+  layout: TextLayout,
+  start: number,
+  end: number,
+): Array<LocalRect> {
+  const from = Math.min(start, end)
+  const to = Math.max(start, end)
+  if (from === to) return []
+
+  const rects: Array<LocalRect> = []
+  for (let index = 0; index < layout.lines.length; index += 1) {
+    const line = layout.lines[index]
+    const lineEnd = line.start + line.text.length
+    const lo = Math.max(from, line.start)
+    const hi = Math.min(to, lineEnd)
+    if (lo > hi) continue
+    const x0 = line.carets[lo - line.start]
+    let x1 = line.carets[hi - line.start]
+    const isLast = index === layout.lines.length - 1
+    // The range runs on past this line's last character: the line break (or
+    // the space a wrap consumed) is selected too, so give it a visible stub.
+    if (!isLast && to > lineEnd) x1 += line.height * NEWLINE_HIGHLIGHT_RATIO
+    if (x1 <= x0) continue
+    rects.push({
+      x: x0,
+      y: line.top,
+      width: x1 - x0,
+      height: line.height,
+    })
+  }
+  return rects
+}
+
+/**
+ * Replace `[a, b)` (either order) with `insertion`, returning the new text and
+ * the caret just after the insertion. With `a === b` this is `insertAt`.
+ */
+export function replaceRange(
+  text: string,
+  a: number,
+  b: number,
+  insertion: string,
+): { text: string; caret: number } {
+  const from = clampCaret(text, Math.min(a, b))
+  const to = clampCaret(text, Math.max(a, b))
+  return {
+    text: text.slice(0, from) + insertion + text.slice(to),
+    caret: from + insertion.length,
+  }
+}
+
+type CharClass = 'word' | 'space' | 'other'
+
+function classOf(char: string): CharClass {
+  if (/[\p{L}\p{N}_]/u.test(char)) return 'word'
+  if (/\s/u.test(char)) return 'space'
+  return 'other'
+}
+
+/**
+ * The word range `[start, end)` around a caret index, for double-click.
+ *
+ * A caret index is the nearest SLOT, so it sits between two characters: the
+ * word character on either side wins, the one after first. With no word
+ * character beside it, the run of whitespace or punctuation there is selected.
+ */
+export function wordRangeAt(
+  text: string,
+  index: number,
+): { start: number; end: number } {
+  if (text.length === 0) return { start: 0, end: 0 }
+  const at = clampCaret(text, index)
+  const after = at < text.length ? text[at] : undefined
+  const before = at > 0 ? text[at - 1] : undefined
+  const pick =
+    after !== undefined && classOf(after) === 'word'
+      ? at
+      : before !== undefined && classOf(before) === 'word'
+        ? at - 1
+        : after !== undefined
+          ? at
+          : at - 1
+  const kind = classOf(text[pick])
+  let start = pick
+  let end = pick + 1
+  while (
+    start > 0 &&
+    classOf(text[start - 1]) === kind &&
+    text[start - 1] !== '\n'
+  )
+    start -= 1
+  while (end < text.length && classOf(text[end]) === kind && text[end] !== '\n')
+    end += 1
+  return { start, end }
 }

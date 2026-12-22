@@ -22,11 +22,36 @@
 // its tests drive the real function instead of a reimplementation of it.
 
 import { z } from 'zod'
+import { groupRefitPayload, noteCanvasBoardWrite } from './group-refit'
 import type { Server as SocketIOServer } from 'socket.io'
+import type { PresetId } from '@/lib/canvas-engine/colour-ramps'
+import { ALREADY_EXISTS, AlreadyExistsError } from '@/data/already-exists'
+import { clientErrorMessage } from '@/lib/client-error'
 import {
+  canvasBoardSettingsPatchSchema,
+  canvasTableSchema,
   createCanvasElementSchema,
+  tableLayoutExpectSchema,
+  tableOpExpectSchema,
+  tableOpSchema,
   updateCanvasElementSchema,
 } from '@/data/schema'
+import {
+  TableOpError,
+  applyTableOp,
+  normalizeTable,
+  tableMatchesExpect,
+  tableMatchesLayout,
+  tableOpShift,
+  tableSize,
+} from '@/lib/canvas-engine/table'
+import { PRESET_RAMPS } from '@/lib/canvas-engine/colour-ramps'
+import { updateCanvasBoardSettings } from '@/data/canvas-board'
+import {
+  guardSocketHandlers,
+  safeConnectionHandler,
+} from '@/lib/socket-safe'
+import { admitUserConnection, refuseConnection } from '@/lib/socket-rate-limit'
 import {
   RevisionMismatchError,
   createCanvasElement,
@@ -52,11 +77,13 @@ import { CONNECTED_EVENT, SESSION_EXPIRED_EVENT } from '@/lib/socket-protocol'
  * imported so this library module does not depend on a route module.
  */
 export type CanvasAckResult =
-  | { ok: true; entity: unknown }
+  | { ok: true; entity: unknown; inverse?: unknown }
   | {
       ok: false
       code:
         | 'VALIDATION_ERROR'
+        // `element:create` named an id an element of THIS board already has.
+        | 'ALREADY_EXISTS'
         | 'NOT_FOUND'
         | 'FORBIDDEN'
         | 'SESSION_EXPIRED'
@@ -79,6 +106,43 @@ export interface CanvasSocket {
 }
 
 type Ack = ((res: CanvasAckResult) => void) | undefined
+
+/**
+ * Record a successful write for the board's group refit (`group-refit.ts`).
+ *
+ * A write that can move or grow an element (`mayGrow`) schedules a refit once
+ * the board's writes settle. That includes undo and redo writes: an undo
+ * restores a frame recorded before another user's later edit, and that edit
+ * may have left a member outside the restored frame. The refit writes nothing
+ * when every frame already fits. Each grown frame goes to EVERY client, the
+ * writer included: a writer that did not fit the frame itself learns the new
+ * frame and its revision here.
+ *
+ * Every write, scheduling or not, moves a scheduled refit back, so no refit
+ * runs between the writes of one gesture or one undo entry.
+ */
+function noteWrite(
+  socket: CanvasSocket,
+  boardId: string,
+  userId: string,
+  mayGrow: boolean,
+): void {
+  noteCanvasBoardWrite(
+    boardId,
+    mayGrow
+      ? (written) => {
+          for (const record of written) {
+            const payload = groupRefitPayload(record, userId)
+            socket.emit('element:updated', payload)
+            socket.broadcast.emit('element:updated', payload)
+          }
+        }
+      : undefined,
+  )
+}
+
+/** How often a table op re-reads and re-applies after losing a write race. */
+const TABLE_OP_ATTEMPTS = 4
 
 /**
  * True when the caller was rejected and the handler must return immediately.
@@ -157,6 +221,47 @@ async function loadOwnedElement(
   return record
 }
 
+const KIND_COLOUR_PRESET: Partial<Record<string, PresetId>> = {
+  rectangle: 'blue',
+  ellipse: 'green',
+  diamond: 'violet',
+  triangle: 'orange',
+}
+
+/**
+ * The style every create is persisted with, with or without a client `id`. A
+ * shape that arrives with no `style.fill` (an MCP agent that named no colour;
+ * the browser always sends one) gets its kind's preset as fill, and as stroke
+ * when the stroke is also missing, so agent-drawn shapes are told apart
+ * instead of all painting slate. Every other payload keeps its own style
+ * untouched — undo and paste send the stored style, which carries its `fill`.
+ */
+function withKindColour(payload: Record<string, unknown>): unknown {
+  const preset =
+    typeof payload.kind === 'string'
+      ? KIND_COLOUR_PRESET[payload.kind]
+      : undefined
+  if (!preset) return payload.style
+  const style = payload.style
+  if (style !== undefined && style !== null && !isPlainObject(style)) {
+    return style
+  }
+  const given = style ?? {}
+  if (given.fill !== undefined && given.fill !== null) return style
+  const value = PRESET_RAMPS[preset].value
+  return {
+    ...given,
+    fill: value,
+    ...(given.stroke === undefined || given.stroke === null
+      ? { stroke: value }
+      : {}),
+  }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 /**
  * Register `element:create` / `element:update` / `element:delete` on a canvas
  * socket. Broadcasts `element:created` / `element:updated` / `element:deleted`
@@ -182,7 +287,8 @@ export function registerCanvasElementHandlers(
       // trusted. `MAX(zIndex) + 1` in SQL is correct regardless of what either
       // client has seen.
       //
-      // The one exception is undo's restore path for a deleted element:
+      // The exception is an explicit id, which arrives from undo's restore
+      // path for a deleted element and from MCP idempotent creates:
       // `data.id`, when present, flows straight through
       // `createCanvasElementSchema` (which validates it like any other field)
       // and through the SAME `denyMutation` gate above — no privileged,
@@ -192,6 +298,7 @@ export function registerCanvasElementHandlers(
       // is violated: the element would resurrect on top of the board instead
       // of back where it was.
       //
+      // The zIndex/minRevision trust below applies to both id sources.
       // Gating the exception on `id` being present (rather than a separate
       // "isRestore" flag) grants no new capability to an ordinary create: any
       // editor can already set an element's zIndex to anything within
@@ -207,14 +314,14 @@ export function registerCanvasElementHandlers(
         hasExplicitId && hasNumericZIndex
           ? (payload.zIndex as number)
           : await nextCanvasZIndex(boardId)
-      // Same restore-only gating as `zIndex` immediately above, for the same
-      // reason: `minRevision` seeds the restored row's revision ABOVE the
-      // deleted row's last one, closing an ABA hole where a stale undo/redo
-      // entry could otherwise match a freshly-restored row's revision by
-      // coincidence (Hermes review, W-C). Gated on `id` being present, not a
-      // separate flag — an ordinary create spreads `payload` first and this
-      // key overrides whatever it sent, so a client cannot set it without
-      // ALSO supplying the id undo already knows.
+      // Same id-gated trust as `zIndex` immediately above (undo restore and
+      // MCP creates), for the same reason: `minRevision` seeds the restored
+      // row's revision ABOVE the deleted row's last one, closing an ABA hole
+      // where a stale undo/redo entry could otherwise match a freshly-restored
+      // row's revision by coincidence (Hermes review, W-C). Gated on `id`
+      // being present, not a separate flag — an ordinary create spreads
+      // `payload` first and this key overrides whatever it sent, so a client
+      // cannot set it without ALSO supplying an id.
       const hasNumericMinRevision = typeof payload.minRevision === 'number'
       const minRevision =
         hasExplicitId && hasNumericMinRevision
@@ -222,28 +329,38 @@ export function registerCanvasElementHandlers(
           : undefined
       const validated = createCanvasElementSchema.parse({
         ...payload,
+        style: withKindColour(payload),
         boardId,
         zIndex,
         minRevision,
       })
-      const element = await createCanvasElement(validated)
+      // A table's size is derived from its rows and columns, never trusted
+      // from the client: it must agree with the grid the ops will change.
+      const element = await createCanvasElement(
+        validated.props.kind === 'table'
+          ? { ...validated, ...tableSize(validated.props.table) }
+          : validated,
+      )
       socket.broadcast.emit('element:created', {
         ...element,
         createdBy: userId,
       })
       cb?.({ ok: true, entity: element })
+      noteWrite(socket, boardId, userId, true)
     } catch (error) {
-      const message =
-        error instanceof Error
-          ? error.message
-          : 'Failed to create canvas element'
+      const message = clientErrorMessage(
+        error,
+        'Failed to create canvas element',
+      )
       console.error('Failed to create canvas element:', error)
-      socket.emit('error', {
-        event: 'element:create',
-        error: 'VALIDATION_ERROR',
-        message,
-      })
-      cb?.({ ok: false, code: 'VALIDATION_ERROR', message })
+      // An id an element of this board already has is ALREADY_EXISTS; an id
+      // held on another board is the generic failure (already-exists.ts).
+      const code =
+        error instanceof AlreadyExistsError
+          ? ALREADY_EXISTS
+          : 'VALIDATION_ERROR'
+      socket.emit('error', { event: 'element:create', error: code, message })
+      cb?.({ ok: false, code, message })
     }
   })
 
@@ -289,6 +406,24 @@ export function registerCanvasElementHandlers(
           ...updateData
         } = data
         const validated = updateCanvasElementSchema.parse(updateData)
+        // A table's grid changes through `element:table-op` only.
+        if (existing.kind === 'table' && validated.props !== undefined) {
+          const message = 'A table changes through element:table-op only'
+          socket.emit('error', {
+            event: 'element:update',
+            error: 'VALIDATION_ERROR',
+            message,
+          })
+          cb?.({ ok: false, code: 'VALIDATION_ERROR', message })
+          return
+        }
+        // A table's size follows from its grid (`tableSize`); a stored width
+        // or height that disagrees with it would desync the frame from the
+        // cells, so a size in the payload is dropped.
+        if (existing.kind === 'table') {
+          delete validated.width
+          delete validated.height
+        }
         const updated = await updateCanvasElement(
           elementId,
           validated,
@@ -306,15 +441,16 @@ export function registerCanvasElementHandlers(
           updatedBy: userId,
         })
         cb?.({ ok: true, entity: updated })
+        noteWrite(socket, boardId, userId, true)
       } catch (error) {
         if (error instanceof RevisionMismatchError) {
           cb?.({ ok: false, code: error.code, message: error.message })
           return
         }
-        const message =
-          error instanceof Error
-            ? error.message
-            : 'Failed to update canvas element'
+        const message = clientErrorMessage(
+          error,
+          'Failed to update canvas element',
+        )
         console.error('Failed to update canvas element:', error)
         socket.emit('error', {
           event: 'element:update',
@@ -325,6 +461,170 @@ export function registerCanvasElementHandlers(
       }
     },
   )
+
+  // One table op, applied to the LATEST stored table (not to a copy the
+  // client holds), so two people editing different cells both keep their text.
+  // The write is conditional on the revision just read; a lost race re-reads
+  // and re-applies, so an op never overwrites a change it did not see.
+  socket.on('element:table-op', async (data: unknown, cb: Ack) => {
+    if (await denyMutation(socket, boardId, 'element:table-op', cb)) return
+
+    const parsed = z
+      .object({
+        elementId: z.string().uuid(),
+        op: tableOpSchema,
+        // Undo's contested check: the op applies only while these cells hold
+        // the text the undone (or redone) edit left in them.
+        expect: tableOpExpectSchema.optional(),
+        // The same for sizes, the header flag and an inserted row or column.
+        expectLayout: tableLayoutExpectSchema.optional(),
+      })
+      .safeParse(data)
+    if (!parsed.success) {
+      const message = 'Invalid element:table-op payload'
+      socket.emit('error', {
+        event: 'element:table-op',
+        error: 'VALIDATION_ERROR',
+        message,
+      })
+      cb?.({ ok: false, code: 'VALIDATION_ERROR', message })
+      return
+    }
+    const { elementId, op, expect, expectLayout } = parsed.data
+
+    try {
+      for (let attempt = 0; attempt < TABLE_OP_ATTEMPTS; attempt += 1) {
+        const existing = await loadOwnedElement(
+          socket,
+          boardId,
+          elementId,
+          'element:table-op',
+          cb,
+        )
+        if (!existing) return
+        if (existing.kind !== 'table' || existing.props.kind !== 'table') {
+          const message = 'Table ops apply to table elements only'
+          socket.emit('error', {
+            event: 'element:table-op',
+            error: 'VALIDATION_ERROR',
+            message,
+          })
+          cb?.({ ok: false, code: 'VALIDATION_ERROR', message })
+          return
+        }
+
+        const stored = normalizeTable(existing.props.table)
+        if (expect && !tableMatchesExpect(stored, expect)) {
+          const message = 'The table changed since that edit'
+          cb?.({ ok: false, code: 'REVISION_MISMATCH', message })
+          return
+        }
+        if (expectLayout && !tableMatchesLayout(stored, expectLayout)) {
+          const message = 'The table changed since that edit'
+          cb?.({ ok: false, code: 'REVISION_MISMATCH', message })
+          return
+        }
+        const { table, inverse } = applyTableOp(stored, op)
+        const props = {
+          kind: 'table' as const,
+          table: canvasTableSchema.parse(table),
+        }
+        const size = tableSize(table)
+        const shift = tableOpShift(stored, table, op)
+        const moved =
+          shift.dx !== 0 || shift.dy !== 0
+            ? {
+                positionX: existing.positionX + shift.dx,
+                positionY: existing.positionY + shift.dy,
+              }
+            : {}
+        let updated
+        try {
+          updated = await updateCanvasElement(
+            elementId,
+            { props, width: size.width, height: size.height, ...moved },
+            existing.revision,
+          )
+        } catch (error) {
+          if (error instanceof RevisionMismatchError) continue
+          throw error
+        }
+        // The op itself travels, not the table: a peer applies it to its own
+        // confirmed table. `revision` lets the peer detect a gap and resync.
+        const applied = {
+          revision: updated.revision,
+          width: updated.width,
+          height: updated.height,
+          positionX: updated.positionX,
+          positionY: updated.positionY,
+          updatedAt: updated.updatedAt,
+        }
+        socket.broadcast.emit('element:table-op-applied', {
+          elementId,
+          op,
+          ...applied,
+          updatedBy: userId,
+        })
+        // The issuer applies its own op, so the ack stays small too.
+        cb?.({ ok: true, entity: { id: elementId, ...applied }, inverse })
+        noteWrite(socket, boardId, userId, true)
+        return
+      }
+      const message = 'The table is changing too fast; try again'
+      cb?.({ ok: false, code: 'REVISION_MISMATCH', message })
+    } catch (error) {
+      if (error instanceof TableOpError) {
+        cb?.({ ok: false, code: 'VALIDATION_ERROR', message: error.message })
+        return
+      }
+      const message = clientErrorMessage(error, 'Failed to update table')
+      console.error('Failed to apply table op:', error)
+      socket.emit('error', {
+        event: 'element:table-op',
+        error: 'UPDATE_FAILED',
+        message,
+      })
+      cb?.({ ok: false, code: 'VALIDATION_ERROR', message })
+    }
+  })
+
+  // A client that missed a table op (a revision gap, or an op its table could
+  // not take) asks for the whole element once. Viewers may ask: it is a read.
+  socket.on('element:sync', async (data: unknown, cb: Ack) => {
+    if (isSocketSessionExpired(socket)) {
+      socket.emit('session_expired', {})
+      socket.disconnect(true)
+      cb?.({ ok: false, code: 'SESSION_EXPIRED', message: 'Session expired' })
+      return
+    }
+    const parsed = z.object({ elementId: z.string().uuid() }).safeParse(data)
+    if (!parsed.success) {
+      cb?.({
+        ok: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Invalid element:sync payload',
+      })
+      return
+    }
+    try {
+      const existing = await loadOwnedElement(
+        socket,
+        boardId,
+        parsed.data.elementId,
+        'element:sync',
+        cb,
+      )
+      if (!existing) return
+      cb?.({ ok: true, entity: existing })
+    } catch (error) {
+      console.error('Failed to sync element:', error)
+      cb?.({
+        ok: false,
+        code: 'INTERNAL_ERROR',
+        message: clientErrorMessage(error, 'Failed to load element'),
+      })
+    }
+  })
 
   socket.on('element:delete', async (data: unknown, cb: Ack) => {
     if (await denyMutation(socket, boardId, 'element:delete', cb)) return
@@ -376,6 +676,8 @@ export function registerCanvasElementHandlers(
           revision: existing.revision,
         },
       })
+      // Removing an element never pushes a member out of a frame.
+      noteWrite(socket, boardId, userId, false)
     } catch (error) {
       if (error instanceof RevisionMismatchError) {
         cb?.({ ok: false, code: error.code, message: error.message })
@@ -395,6 +697,44 @@ export function registerCanvasElementHandlers(
 }
 
 /**
+ * Register `board:settings-update` on a canvas socket. Persists the partial
+ * settings change and broadcasts `board:settings-updated` (the full settings)
+ * to every OTHER client on the board.
+ */
+export function registerCanvasBoardSettingsHandlers(
+  socket: CanvasSocket,
+  boardId: string,
+  userId: string,
+): void {
+  socket.on('board:settings-update', async (data: unknown, cb: Ack) => {
+    if (await denyMutation(socket, boardId, 'board:settings-update', cb)) return
+
+    try {
+      // `boardId` comes from the SERVER, never the payload.
+      const patch = canvasBoardSettingsPatchSchema.parse(data)
+      const board = await updateCanvasBoardSettings(boardId, patch)
+      socket.broadcast.emit('board:settings-updated', {
+        settings: board.settings,
+        updatedBy: userId,
+      })
+      cb?.({ ok: true, entity: board.settings })
+    } catch (error) {
+      const message = clientErrorMessage(
+        error,
+        'Failed to update canvas board settings',
+      )
+      console.error('Failed to update canvas board settings:', error)
+      socket.emit('error', {
+        event: 'board:settings-update',
+        error: 'VALIDATION_ERROR',
+        message,
+      })
+      cb?.({ ok: false, code: 'VALIDATION_ERROR', message })
+    }
+  })
+}
+
+/**
  * The `/canvas/:boardId` namespace.
  *
  * Separate from `/whiteboard/:id` because the two board kinds resolve their
@@ -407,32 +747,46 @@ export function setupCanvasNamespace(ioServer: SocketIOServer): void {
 
   canvasNsp.use(authenticateSocketHandshake)
 
-  canvasNsp.on('connection', async (socket) => {
-    const boardId = socket.nsp.name.replace('/canvas/', '')
-    const userId = socket.data.userId as string | undefined
+  canvasNsp.on(
+    'connection',
+    safeConnectionHandler(async (socket) => {
+      guardSocketHandlers(socket)
+      const boardId = socket.nsp.name.replace('/canvas/', '')
+      const userId = socket.data.userId as string | undefined
 
-    if (!userId) {
-      socket.disconnect(true)
-      return
-    }
+      if (!userId) {
+        socket.disconnect(true)
+        return
+      }
 
-    // Authentication is not authorisation: the handshake middleware proved
-    // who this is, not that they may see this board.
-    const admitted = await admitSocket(socket, () =>
-      canvasBoardProjectIfRole(socket, boardId, 'connection', 'VIEWER'),
-    )
-    if (!admitted) return
+      if (!admitUserConnection(socket, userId)) {
+        refuseConnection(socket, userId)
+        return
+      }
 
-    registerCanvasElementHandlers(
-      socket as unknown as CanvasSocket,
-      boardId,
-      userId,
-    )
+      // Authentication is not authorisation: the handshake middleware proved
+      // who this is, not that they may see this board.
+      const admitted = await admitSocket(socket, () =>
+        canvasBoardProjectIfRole(socket, boardId, 'connection', 'VIEWER'),
+      )
+      if (!admitted) return
 
-    // No CollaborationSession row and no active-user list: that table
-    // foreign-keys Whiteboard, and presence is out of scope (plan E2). The
-    // event is emitted last, once every handler exists, because the client
-    // flushes its queued writes on it; it also settles the connection state.
-    socket.emit(CONNECTED_EVENT, { sessionId: null, activeUsers: [] })
-  })
+      registerCanvasElementHandlers(
+        socket,
+        boardId,
+        userId,
+      )
+      registerCanvasBoardSettingsHandlers(
+        socket,
+        boardId,
+        userId,
+      )
+
+      // No CollaborationSession row and no active-user list: that table
+      // foreign-keys Whiteboard, and presence is out of scope (plan E2). The
+      // event is emitted last, once every handler exists, because the client
+      // flushes its queued writes on it; it also settles the connection state.
+      socket.emit(CONNECTED_EVENT, { sessionId: null, activeUsers: [] })
+    }),
+  )
 }

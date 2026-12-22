@@ -16,8 +16,15 @@ import type {
 } from '@/data/table-reference'
 import type { RelationshipWithDetails } from '@/data/relationship'
 import type { Area, CommentWithAuthor, Connector, Shape } from '@/data/models'
-import type { LayoutOptions, LayoutResult } from '@/lib/canvas/layout-engine'
+import type { LayoutOutputPosition } from '@/lib/auto-layout/d3-force-layout'
 import type { EffectiveRole } from '@/data/permission'
+import type { AreaLayoutOutputArea } from '@/lib/auto-layout/area-aware-layout'
+import type { ClientBatch } from '@/lib/schema-changelog/client-batch'
+import {
+  MAX_TEXT_SOURCE_LENGTH,
+  bulkUpdatePositionsSchema,
+  canvasStateSchema,
+} from '@/data/schema'
 import {
   findWhiteboardByIdWithDiagram,
   updateWhiteboardCanvasState,
@@ -27,26 +34,24 @@ import {
   findDiagramTablesByWhiteboardId,
   updateDiagramTablePosition,
 } from '@/data/diagram-table'
-import {
-  createRelationship,
-  findRelationshipsByWhiteboardIdWithDetails,
-} from '@/data/relationship'
-import { findAreasByWhiteboard } from '@/data/area'
+import { findRelationshipsByWhiteboardIdWithDetails } from '@/data/relationship'
+import { applyLayoutPositions, findAreasByWhiteboard } from '@/data/area'
 import { findShapesByWhiteboard } from '@/data/shape'
 import { findConnectorsByWhiteboard } from '@/data/connector'
 import { findCommentsByWhiteboardId } from '@/data/comment'
-import { computeLayout } from '@/lib/canvas/layout-engine'
-import { nowMs, transaction, update } from '@/db'
+import { computeAreaAwareLayout } from '@/lib/auto-layout/area-aware-layout'
+import { buildServerLayoutInput } from '@/lib/auto-layout/server-layout-input'
 import { requireAuth } from '@/lib/auth/middleware'
 import { getOAuthConfig } from '@/lib/oauth/config'
 import {
   getTableProjectId,
+  getTableWhiteboardId,
   getWhiteboardProjectId,
 } from '@/data/resolve-project'
-import { bulkUpdatePositionsSchema } from '@/data/schema'
 import { requireServerFnRole } from '@/lib/auth/require-role'
 import { findEffectiveRole } from '@/data/permission'
 import { createTableHandler } from '@/lib/diagram-table/handlers'
+import { createRelationshipHandler } from '@/lib/diagram-relationship/handlers'
 import {
   createTableReference,
   deleteTableReference,
@@ -54,6 +59,7 @@ import {
   resolveTableReferences,
   updateTableReference,
 } from '@/data/table-reference'
+import { userContext } from '@/lib/schema-changelog'
 
 /**
  * WhiteboardWithDiagram plus the requesting user's effective role on the
@@ -78,7 +84,7 @@ export type WhiteboardWithDiagramAndRole = WhiteboardWithDiagram & {
 export const getWhiteboardWithDiagram = createServerFn({
   method: 'GET',
 })
-  .inputValidator((whiteboardId: string) => whiteboardId)
+  .validator((whiteboardId: string) => whiteboardId)
   .handler(
     requireAuth(
       async (
@@ -109,7 +115,7 @@ export const getWhiteboardWithDiagram = createServerFn({
 export const getWhiteboardRelationships = createServerFn({
   method: 'GET',
 })
-  .inputValidator((whiteboardId: string) => whiteboardId)
+  .validator((whiteboardId: string) => whiteboardId)
   .handler(
     requireAuth(
       async (
@@ -138,7 +144,7 @@ export const getWhiteboardRelationships = createServerFn({
 export const getWhiteboardAreas = createServerFn({
   method: 'GET',
 })
-  .inputValidator((whiteboardId: string) => whiteboardId)
+  .validator((whiteboardId: string) => whiteboardId)
   .handler(
     requireAuth(async ({ user }, whiteboardId): Promise<Array<Area>> => {
       const projectId = await getWhiteboardProjectId(whiteboardId)
@@ -162,7 +168,7 @@ export const getWhiteboardAreas = createServerFn({
 export const getWhiteboardShapes = createServerFn({
   method: 'GET',
 })
-  .inputValidator((whiteboardId: string) => whiteboardId)
+  .validator((whiteboardId: string) => whiteboardId)
   .handler(
     requireAuth(
       async (
@@ -193,7 +199,7 @@ export const getWhiteboardShapes = createServerFn({
 export const getWhiteboardComments = createServerFn({
   method: 'GET',
 })
-  .inputValidator((whiteboardId: string) => whiteboardId)
+  .validator((whiteboardId: string) => whiteboardId)
   .handler(
     requireAuth(
       async ({ user }, whiteboardId): Promise<Array<CommentWithAuthor>> => {
@@ -229,8 +235,15 @@ export const getWhiteboardComments = createServerFn({
 export const createTable = createServerFn({
   method: 'POST',
 })
-  .inputValidator((data: CreateTable) => data)
+  .validator((data: CreateTable & ClientBatch) => data)
   .handler(requireAuth(createTableHandler))
+
+/** The whiteboard a table sits on. The caller has already passed a role check on it. */
+async function requireTableWhiteboardId(tableId: string): Promise<string> {
+  const whiteboardId = await getTableWhiteboardId(tableId)
+  if (!whiteboardId) throw new Error('Table not found')
+  return whiteboardId
+}
 
 /**
  * GH #131: this is the live single-table position-update endpoint since
@@ -244,7 +257,7 @@ export const createTable = createServerFn({
 export const updateTablePosition = createServerFn({
   method: 'POST',
 })
-  .inputValidator((data: unknown) => {
+  .validator((data: unknown) => {
     const schema = z.object({
       id: z.string().uuid(),
       positionX: z.number().finite(),
@@ -261,6 +274,7 @@ export const updateTablePosition = createServerFn({
           data.id,
           data.positionX,
           data.positionY,
+          userContext(await requireTableWhiteboardId(data.id), user.id),
         )
         return table
       } catch (error) {
@@ -273,7 +287,8 @@ export const updateTablePosition = createServerFn({
 /**
  * Server function to bulk-update table positions (used by Auto Layout).
  *
- * Persists N positions atomically in a single SQLite transaction.
+ * Persists N positions atomically in a single SQLite transaction, together
+ * with the new bounds of any areas Auto Layout resized (optional `areas`).
  * Does NOT emit any Socket.IO event — the originator's client emits the
  * table:move:bulk broadcast after this call resolves successfully
  * (mirrors the existing single-table updateTablePositionMutation.onSuccess pattern;
@@ -285,22 +300,26 @@ export const updateTablePosition = createServerFn({
  * @requires editor
  */
 export const updateTablePositionsBulk = createServerFn({ method: 'POST' })
-  .inputValidator((data: BulkUpdatePositions) =>
+  .validator((data: BulkUpdatePositions) =>
     bulkUpdatePositionsSchema.parse(data),
   )
   .handler(
     requireAuth(
       async ({ user }, data): Promise<{ success: true; count: number }> => {
-        const { whiteboardId, positions } = data
+        const { whiteboardId, positions, areas } = data
 
         // IDOR guard: verify the whiteboard exists AND every supplied
-        // position.id belongs to it. Both queries are independent — run in
-        // parallel to avoid a serial round-trip penalty (B2 fix).
+        // position.id (and area id) belongs to it. The queries are
+        // independent — run in parallel to avoid a serial round-trip penalty
+        // (B2 fix).
         // In the rare "whiteboard not found" case the findMany returns [] (wasted
         // query), but the request still rejects correctly on the projectId check.
-        const [projectId, owned] = await Promise.all([
+        const [projectId, owned, ownedAreas] = await Promise.all([
           getWhiteboardProjectId(whiteboardId),
           findDiagramTablesByWhiteboardId(whiteboardId),
+          areas && areas.length > 0
+            ? findAreasByWhiteboard(whiteboardId)
+            : Promise.resolve([]),
         ])
         await requireServerFnRole(user.id, projectId, 'EDITOR')
 
@@ -310,19 +329,21 @@ export const updateTablePositionsBulk = createServerFn({ method: 'POST' })
             throw new Error('Table does not belong to this whiteboard')
           }
         }
+        const ownedAreaIds = new Set(ownedAreas.map((a) => a.id))
+        for (const a of areas ?? []) {
+          if (!ownedAreaIds.has(a.id)) {
+            throw new Error('Area does not belong to this whiteboard')
+          }
+        }
 
         try {
           // Single transaction — all-or-nothing per NFR Reliability.
-          transaction(() => {
-            const ts = nowMs()
-            for (const p of positions) {
-              update('DiagramTable', p.id, {
-                positionX: p.positionX,
-                positionY: p.positionY,
-                updatedAt: ts,
-              })
-            }
-          })
+          await applyLayoutPositions(
+            positions,
+            areas ?? [],
+            userContext(whiteboardId, user.id),
+            data.batchKind ?? 'bulk-move',
+          )
         } catch (error) {
           console.error('Error bulk-updating table positions:', error)
           throw error
@@ -334,25 +355,18 @@ export const updateTablePositionsBulk = createServerFn({ method: 'POST' })
   )
 
 /**
+ * Delegates to `createRelationshipHandler`, which persists the relationship
+ * and broadcasts `relationship:created` to the whiteboard's peers. The import
+ * is referenced only inside `.handler(...)`, so the client bundle drops it
+ * (same pattern as `createTable`).
+ *
  * @requires editor
  */
 export const createRelationshipFn = createServerFn({
   method: 'POST',
 })
-  .inputValidator((data: CreateRelationship) => data)
-  .handler(
-    requireAuth(async ({ user }, data) => {
-      const projectId = await getWhiteboardProjectId(data.whiteboardId)
-      await requireServerFnRole(user.id, projectId, 'EDITOR')
-      try {
-        const relationship = await createRelationship(data)
-        return relationship
-      } catch (error) {
-        console.error('Error creating relationship:', error)
-        throw error
-      }
-    }),
-  )
+  .validator((data: CreateRelationship & ClientBatch) => data)
+  .handler(requireAuth(createRelationshipHandler))
 
 /**
  * @requires editor
@@ -360,7 +374,14 @@ export const createRelationshipFn = createServerFn({
 export const updateWhiteboardTextSourceFn = createServerFn({
   method: 'POST',
 })
-  .inputValidator((data: { whiteboardId: string; textSource: string }) => data)
+  .validator((data: unknown) =>
+    z
+      .object({
+        whiteboardId: z.string().uuid(),
+        textSource: z.string().max(MAX_TEXT_SOURCE_LENGTH),
+      })
+      .parse(data),
+  )
   .handler(
     requireAuth(async ({ user }, data) => {
       const projectId = await getWhiteboardProjectId(data.whiteboardId)
@@ -378,60 +399,89 @@ export const updateWhiteboardTextSourceFn = createServerFn({
     }),
   )
 
+/** Upper bound on tables the O(n^2) force layout will be run on. */
+export const MAX_AUTO_LAYOUT_TABLES = 1000
+
+export const computeAutoLayoutInputSchema = z.object({
+  whiteboardId: z.string().uuid(),
+})
+
 /**
  * Server function to compute automatic layout for whiteboard
- * Runs layout algorithm and updates table positions in database
+ * Runs the area-aware Auto Layout engine and updates table positions and
+ * area bounds in database
  *
  * @requires editor
  */
 export const computeAutoLayout = createServerFn({
   method: 'POST',
 })
-  .inputValidator(
-    (data: { whiteboardId: string; options: LayoutOptions }) => data,
+  .validator((data: { whiteboardId: string }) =>
+    computeAutoLayoutInputSchema.parse(data),
   )
   .handler(
-    requireAuth(async ({ user }, data): Promise<LayoutResult> => {
-      const projectId = await getWhiteboardProjectId(data.whiteboardId)
-      await requireServerFnRole(user.id, projectId, 'EDITOR')
-      try {
-        // Fetch whiteboard with tables and relationships
-        const whiteboard = await findWhiteboardByIdWithDiagram(
-          data.whiteboardId,
-        )
-        if (!whiteboard) {
-          throw new Error('Whiteboard not found')
-        }
-
-        const relationships = await findRelationshipsByWhiteboardIdWithDetails(
-          data.whiteboardId,
-        )
-
-        // Compute layout
-        const layoutResult = computeLayout(
-          whiteboard.tables,
-          relationships,
-          data.options,
-        )
-
-        // Update table positions in database (batch update for performance)
-        transaction(() => {
-          const ts = nowMs()
-          for (const pos of layoutResult.positions) {
-            update('DiagramTable', pos.id, {
-              positionX: pos.x,
-              positionY: pos.y,
-              updatedAt: ts,
-            })
+    requireAuth(
+      async (
+        { user },
+        data,
+      ): Promise<{
+        positions: Array<LayoutOutputPosition>
+        areas: Array<AreaLayoutOutputArea>
+      }> => {
+        const projectId = await getWhiteboardProjectId(data.whiteboardId)
+        await requireServerFnRole(user.id, projectId, 'EDITOR')
+        try {
+          // Fetch whiteboard with tables and relationships
+          const whiteboard = await findWhiteboardByIdWithDiagram(
+            data.whiteboardId,
+          )
+          if (!whiteboard) {
+            throw new Error('Whiteboard not found')
           }
-        })
+          if (whiteboard.tables.length > MAX_AUTO_LAYOUT_TABLES) {
+            throw new Error(
+              `Auto layout supports at most ${MAX_AUTO_LAYOUT_TABLES} tables`,
+            )
+          }
 
-        return layoutResult
-      } catch (error) {
-        console.error('Error computing auto layout:', error)
-        throw error
-      }
-    }),
+          const [relationships, existingAreas] = await Promise.all([
+            findRelationshipsByWhiteboardIdWithDetails(data.whiteboardId),
+            findAreasByWhiteboard(data.whiteboardId),
+          ])
+
+          const { nodes, edges } = buildServerLayoutInput(
+            whiteboard.tables,
+            relationships,
+          )
+          // Each area is one block: members are arranged inside it and the
+          // area is resized around them. Membership is never rewritten.
+          const { tables: positions, areas } =
+            nodes.length === 0
+              ? { tables: [], areas: [] }
+              : await computeAreaAwareLayout({
+                  tables: nodes,
+                  edges,
+                  areas: existingAreas,
+                })
+
+          await applyLayoutPositions(
+            positions.map((p) => ({
+              id: p.id,
+              positionX: p.x,
+              positionY: p.y,
+            })),
+            areas,
+            userContext(data.whiteboardId, user.id),
+            'auto-layout',
+          )
+
+          return { positions, areas }
+        } catch (error) {
+          console.error('Error computing auto layout:', error)
+          throw error
+        }
+      },
+    ),
   )
 
 /**
@@ -440,9 +490,9 @@ export const computeAutoLayout = createServerFn({
  * @requires authenticated (any logged-in user; not scoped to a project/role — the URL is not sensitive)
  */
 export const getMcpEndpointUrl = createServerFn({ method: 'GET' }).handler(
-  requireAuth(async (): Promise<string> => {
+  requireAuth((): Promise<string> => {
     const { mcpResourceUri } = getOAuthConfig()
-    return mcpResourceUri
+    return Promise.resolve(mcpResourceUri)
   }),
 )
 
@@ -455,11 +505,13 @@ export const getMcpEndpointUrl = createServerFn({ method: 'GET' }).handler(
 export const saveCanvasState = createServerFn({
   method: 'POST',
 })
-  .inputValidator(
-    (data: {
-      whiteboardId: string
-      canvasState: { zoom: number; offsetX: number; offsetY: number }
-    }) => data,
+  .validator((data: unknown) =>
+    z
+      .object({
+        whiteboardId: z.string().uuid(),
+        canvasState: canvasStateSchema,
+      })
+      .parse(data),
   )
   .handler(
     requireAuth(async ({ user }, data) => {
@@ -493,7 +545,7 @@ export const saveCanvasState = createServerFn({
 export const getReferenceTargets = createServerFn({
   method: 'GET',
 })
-  .inputValidator((whiteboardId: string) => whiteboardId)
+  .validator((whiteboardId: string) => whiteboardId)
   .handler(
     requireAuth(
       async ({ user }, whiteboardId): Promise<Array<ReferenceTargetFile>> => {
@@ -520,7 +572,7 @@ export const getReferenceTargets = createServerFn({
 export const createTableReferenceFn = createServerFn({
   method: 'POST',
 })
-  .inputValidator((data: unknown) => {
+  .validator((data: unknown) => {
     const schema = z.object({
       whiteboardId: z.string().uuid(),
       sourceWhiteboardId: z.string().uuid(),
@@ -536,7 +588,10 @@ export const createTableReferenceFn = createServerFn({
       const projectId = await getWhiteboardProjectId(data.whiteboardId)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
       try {
-        return await createTableReference(data)
+        return await createTableReference(
+          data,
+          userContext(data.whiteboardId, user.id),
+        )
       } catch (error) {
         console.error('Error creating table reference:', error)
         throw error
@@ -553,7 +608,7 @@ export const createTableReferenceFn = createServerFn({
 export const updateTableReferenceFn = createServerFn({
   method: 'POST',
 })
-  .inputValidator((data: unknown) => {
+  .validator((data: unknown) => {
     const schema = z.object({
       tableId: z.string().uuid(),
       sourceWhiteboardId: z.string().uuid().optional(),
@@ -568,7 +623,11 @@ export const updateTableReferenceFn = createServerFn({
       await requireServerFnRole(user.id, projectId, 'EDITOR')
       try {
         const { tableId, ...changes } = data
-        return await updateTableReference(tableId, changes)
+        return await updateTableReference(
+          tableId,
+          changes,
+          userContext(await requireTableWhiteboardId(tableId), user.id),
+        )
       } catch (error) {
         console.error('Error updating table reference:', error)
         throw error
@@ -584,7 +643,7 @@ export const updateTableReferenceFn = createServerFn({
 export const deleteTableReferenceFn = createServerFn({
   method: 'POST',
 })
-  .inputValidator((data: unknown) => {
+  .validator((data: unknown) => {
     const schema = z.object({ tableId: z.string().uuid() })
     return schema.parse(data)
   })
@@ -593,7 +652,10 @@ export const deleteTableReferenceFn = createServerFn({
       const projectId = await getTableProjectId(data.tableId)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
       try {
-        return await deleteTableReference(data.tableId)
+        return await deleteTableReference(
+          data.tableId,
+          userContext(await requireTableWhiteboardId(data.tableId), user.id),
+        )
       } catch (error) {
         console.error('Error deleting table reference:', error)
         throw error

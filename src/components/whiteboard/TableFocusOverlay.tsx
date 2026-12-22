@@ -6,8 +6,13 @@
  * node data so the sub-canvas is fully read-only.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { ReactFlowProvider } from '@xyflow/react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  ReactFlowProvider,
+  useNodesInitialized,
+  useReactFlow,
+  useStore,
+} from '@xyflow/react'
 import { ReactFlowCanvas } from './ReactFlowCanvas'
 import type {
   RelationshipEdgeType,
@@ -26,6 +31,46 @@ import {
 } from '@/lib/react-flow/highlighting'
 import { computeD3ForceLayout } from '@/lib/auto-layout/d3-force-layout'
 import { calculateTableHeight } from '@/lib/react-flow/layout-adapter'
+import { useT } from '@/lib/i18n/use-t'
+
+const OVERLAY_FIT_PADDING = 0.25
+
+/**
+ * Re-fits the overlay camera once the compact layout's positions have
+ * reached React Flow's store. The sub-canvas's built-in mount fitView runs
+ * against the MAIN-canvas positions; the D3 layout resolves afterwards and
+ * moves every table, so without this re-fit the tables can land outside the
+ * visible pane. Fires once per layout result (a fresh Map per focal change).
+ */
+function FitViewOnLayout({
+  positions,
+}: {
+  positions: Map<string, { x: number; y: number }> | null
+}) {
+  const { fitView } = useReactFlow()
+  const nodesInitialized = useNodesInitialized()
+  // True once every laid-out node in the store sits at its layout position —
+  // i.e. ReactFlowCanvas's initialNodes sync has pushed the new coordinates.
+  const layoutApplied = useStore(
+    (s) =>
+      positions !== null &&
+      s.nodes.length > 0 &&
+      s.nodes.every((n) => {
+        const p = positions.get(n.id)
+        return !p || (n.position.x === p.x && n.position.y === p.y)
+      }),
+  )
+  const fittedFor = useRef<Map<string, { x: number; y: number }> | null>(null)
+
+  useEffect(() => {
+    if (!positions || !layoutApplied || !nodesInitialized) return
+    if (fittedFor.current === positions) return
+    fittedFor.current = positions
+    void fitView({ padding: OVERLAY_FIT_PADDING })
+  }, [positions, layoutApplied, nodesInitialized, fitView])
+
+  return null
+}
 
 export interface TableFocusOverlayProps {
   open: boolean
@@ -42,6 +87,7 @@ export function TableFocusOverlay({
   nodes,
   edges,
 }: TableFocusOverlayProps) {
+  const t = useT()
   // Internal navigation state — seeded from the prop, reset on fresh open.
   const [activeFocusId, setActiveFocusId] = useState<string | null>(
     focusedTableId,
@@ -115,6 +161,7 @@ export function TableFocusOverlay({
             onColumnDelete: undefined,
             onColumnDuplicate: undefined,
             onRequestTableDelete: undefined,
+            onTableDisplayNameSave: undefined,
             // Focal node is not re-targetable via context menu; neighbors are.
             onFocusTable: n.id !== activeFocusId ? handleRefocus : undefined,
             // Column reorder persists via these callbacks — strip so a drag
@@ -162,20 +209,39 @@ export function TableFocusOverlay({
 
     const layoutNodes = focusNodes.map((n) => ({
       id: n.id,
-      width: n.measured?.width ?? (n.width) ?? 250,
+      width: n.measured?.width ?? n.width ?? 250,
       height:
         n.measured?.height ?? calculateTableHeight(n.data.table.columns.length),
     }))
+    const rowOf = (
+      table: { columns: Array<{ id: string }> } | undefined,
+      columnId: string | null | undefined,
+    ): number | undefined => {
+      if (!table || !columnId) return undefined
+      const index = table.columns.findIndex((c) => c.id === columnId)
+      return index >= 0 ? index : undefined
+    }
+    const tableById = new Map(focusNodes.map((n) => [n.id, n.data.table]))
     const layoutEdges = focusEdges.map((e) => ({
       id: e.id,
       source: e.source,
       target: e.target,
       label: e.data?.label ?? undefined,
       cardinality: e.data?.cardinality ? String(e.data.cardinality) : undefined,
+      sourceRow: rowOf(
+        tableById.get(e.source),
+        e.data?.relationship.sourceColumnId,
+      ),
+      targetRow: rowOf(
+        tableById.get(e.target),
+        e.data?.relationship.targetColumnId,
+      ),
     }))
 
     let cancelled = false
-    computeD3ForceLayout(layoutNodes, layoutEdges)
+    computeD3ForceLayout(layoutNodes, layoutEdges, {
+      rootId: activeFocusId ?? undefined,
+    })
       .then((positions) => {
         if (cancelled) return
         setOverlayPositions(
@@ -226,17 +292,24 @@ export function TableFocusOverlay({
                   setActiveFocusId(prev)
                 }}
                 className="text-muted-foreground hover:text-foreground text-sm"
-                aria-label="Go back"
+                aria-label={t('whiteboard.focus.back')}
               >
-                ← Back
+                {t('whiteboard.focus.backButton')}
               </button>
             )}
-            <DialogTitle>Focus: {focusedTableName}</DialogTitle>
+            <DialogTitle>
+              {t('whiteboard.focus.title', { name: focusedTableName })}
+            </DialogTitle>
           </div>
           <DialogDescription>
             {relatedCount === 0
-              ? 'No directly related tables'
-              : `${relatedCount} directly related table${relatedCount === 1 ? '' : 's'}`}
+              ? t('whiteboard.focus.noneRelated')
+              : t(
+                  relatedCount === 1
+                    ? 'whiteboard.focus.relatedOne'
+                    : 'whiteboard.focus.relatedOther',
+                  { count: relatedCount },
+                )}
           </DialogDescription>
         </DialogHeader>
         <div className="flex-1 overflow-hidden relative min-h-0">
@@ -248,11 +321,12 @@ export function TableFocusOverlay({
               showControls={true}
               showMinimap={false}
               showBackground={true}
-              fitViewOptions={{ padding: 0.25 }}
+              fitViewOptions={{ padding: OVERLAY_FIT_PADDING }}
               onNodeClick={(nodeId) => {
                 if (nodeId !== activeFocusId) handleRefocus(nodeId)
               }}
             />
+            <FitViewOnLayout positions={overlayPositions} />
           </ReactFlowProvider>
         </div>
       </DialogContent>

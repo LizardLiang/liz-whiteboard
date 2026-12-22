@@ -24,7 +24,7 @@ import { hasMinimumRole } from '@/lib/auth/permissions'
 import { findEffectiveRole } from '@/data/permission'
 import { getCanvasBoardProjectId } from '@/data/resolve-project'
 import { findCanvasBoardById } from '@/data/canvas-board'
-import { findCanvasElementsByBoard } from '@/data/canvas-element'
+import { findCanvasElementsFitted } from '@/lib/canvas-board/group-refit'
 import {
   createCanvasBoardShareLink,
   findCanvasShareLinkById,
@@ -32,14 +32,14 @@ import {
   findCanvasShareLinksByBoardId,
   revokeCanvasBoardShareLinkById,
 } from '@/data/canvas-board-share-link'
-import { generateInviteToken, hashInviteToken } from '@/lib/auth/invite-token'
+import { generateOpaqueToken, hashOpaqueToken } from '@/lib/auth/opaque-token'
 
 /**
  * Classify a mapped link row against the current time. Returns null when the
  * link is currently valid. Same three-state vocabulary as the whiteboard
  * version so `ShareLinkInvalid` renders both without branching.
  */
-function classifyShareDenial(
+export function classifyShareDenial(
   link: CanvasBoardShareLink,
 ): ShareDenialReason | null {
   if (link.revokedAt !== null) return 'REVOKED'
@@ -103,8 +103,8 @@ export async function createCanvasShareLinkHandler(
   )
   if (denial) return denial
 
-  const rawToken = generateInviteToken()
-  const tokenHash = hashInviteToken(rawToken)
+  const rawToken = generateOpaqueToken()
+  const tokenHash = hashOpaqueToken(rawToken)
 
   const link = await createCanvasBoardShareLink({
     canvasBoardId: data.canvasBoardId,
@@ -198,7 +198,8 @@ export async function listCanvasShareLinksHandler(
 
 /**
  * Public, unauthenticated read of a shared canvas board — used by the
- * logged-out /canvas-share/$token route. Performs no writes.
+ * logged-out /canvas-share/$token route. Serving the board refits its group
+ * frames and persists any frame that grew (`findCanvasElementsFitted`).
  *
  * IDOR: `canvasBoardId` is resolved from the token row EXCLUSIVELY. This
  * handler never accepts a client-supplied board id, so a token for board A
@@ -208,7 +209,7 @@ export async function listCanvasShareLinksHandler(
  * what is needed to render the board read-only.
  */
 export async function getSharedCanvasBoardHandler(token: string) {
-  const tokenHash = hashInviteToken(token)
+  const tokenHash = hashOpaqueToken(token)
   const link = await findCanvasShareLinkByTokenHash(tokenHash)
 
   if (!link) {
@@ -225,12 +226,16 @@ export async function getSharedCanvasBoardHandler(token: string) {
     return { valid: false as const, reason: 'INVALID' as const }
   }
 
-  const elements = await findCanvasElementsByBoard(link.canvasBoardId)
+  const elements = await findCanvasElementsFitted(
+    link.canvasBoardId,
+    link.createdByUserId,
+  )
 
   return {
     valid: true as const,
     canvasBoardId: board.id,
     canvasBoardName: board.name,
+    settings: board.settings,
     elements,
   }
 }

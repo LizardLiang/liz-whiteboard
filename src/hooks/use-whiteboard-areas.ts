@@ -4,11 +4,13 @@
 // single whiteboard connection. Areas are loaded once via getWhiteboardAreas
 // and then kept live through area:created/updated/deleted events.
 
-import { useCallback, useEffect, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useCallback, useEffect, useMemo } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import type { Area } from '@/data/models'
-import type { CreateArea, UpdateArea } from '@/data/schema'
+import type { AreaBounds, CreateArea, UpdateArea } from '@/data/schema'
+import { useT } from '@/lib/i18n/use-t'
+import { tErrorOr } from '@/lib/i18n/t-error'
 import { getWhiteboardAreas } from '@/lib/server-functions'
 import { isUnauthorizedError } from '@/lib/auth/errors'
 
@@ -62,6 +64,12 @@ export interface UseWhiteboardAreasReturn {
     areaId: string,
     position: { positionX: number; positionY: number },
   ) => void
+  /**
+   * Merge area bounds (position + size) into `areas` state. No emit, no
+   * persist. Used by Auto Layout to keep `areas` on the same origin as the
+   * React Flow store, and to roll that back when the save fails.
+   */
+  applyAreaBounds: (bounds: Array<AreaBounds>) => void
 }
 
 export function useWhiteboardAreas(params: {
@@ -72,8 +80,10 @@ export function useWhiteboardAreas(params: {
   off: Off
   emit: Emit
 }): UseWhiteboardAreasReturn {
+  const t = useT()
   const { whiteboardId, userId, enabled, on, off, emit } = params
-  const [areas, setAreas] = useState<Array<Area>>([])
+  const queryClient = useQueryClient()
+  const queryKey = useMemo(() => ['areas', whiteboardId], [whiteboardId])
 
   // Initial load — disabled on the public read-only path (getWhiteboardAreas is
   // requireAuth-gated, mirroring the tables/relationships queries).
@@ -84,11 +94,25 @@ export function useWhiteboardAreas(params: {
     enabled,
   })
 
-  useEffect(() => {
-    // Session expired — root-provider's global handler surfaces the
-    // session-expired modal; nothing to reconcile locally.
-    if (data && !isUnauthorizedError(data)) setAreas(data)
-  }, [data])
+  // The query cache is the single owner of area state: every writer below
+  // updates it, so a remount reads the same rects the screen showed.
+  // Session expired — root-provider's global handler surfaces the
+  // session-expired modal; nothing to reconcile locally.
+  const areas = useMemo<Array<Area>>(
+    () => (data && !isUnauthorizedError(data) ? data : []),
+    [data],
+  )
+
+  const setAreas = useCallback(
+    (updater: (prev: Array<Area>) => Array<Area>) => {
+      queryClient.setQueryData(queryKey, (old: unknown) =>
+        !old || isUnauthorizedError(old)
+          ? old
+          : updater(old as Array<Area>),
+      )
+    },
+    [queryClient, queryKey],
+  )
 
   // Live sync from other collaborators.
   useEffect(() => {
@@ -121,7 +145,7 @@ export function useWhiteboardAreas(params: {
       off('area:updated', onUpdated)
       off('area:deleted', onDeleted)
     }
-  }, [enabled, on, off, userId])
+  }, [enabled, on, off, userId, setAreas])
 
   // Create — waits for the server ack so we get the real id, then appends.
   const createArea = useCallback(
@@ -133,11 +157,11 @@ export function useWhiteboardAreas(params: {
             prev.some((a) => a.id === created.id) ? prev : [...prev, created],
           )
         } else {
-          toast.error(res.message ?? 'Failed to create area')
+          toast.error(tErrorOr(t, res, 'hooks.area.createFailed'))
         }
       })
     },
-    [emit, whiteboardId],
+    [emit, whiteboardId, t, setAreas],
   )
 
   // Update — optimistic local merge, then emit.
@@ -148,7 +172,7 @@ export function useWhiteboardAreas(params: {
       )
       emit('area:update', { areaId, ...patch })
     },
-    [emit],
+    [emit, setAreas],
   )
 
   // Delete — optimistic remove, then emit.
@@ -157,7 +181,7 @@ export function useWhiteboardAreas(params: {
       setAreas((prev) => prev.filter((a) => a.id !== areaId))
       emit('area:delete', { areaId })
     },
-    [emit],
+    [emit, setAreas],
   )
 
   // Merge a position into `areas` state only — no emit. Shared by the local
@@ -168,7 +192,28 @@ export function useWhiteboardAreas(params: {
         prev.map((a) => (a.id === areaId ? { ...a, ...position } : a)),
       )
     },
-    [],
+    [setAreas],
+  )
+
+  const applyAreaBounds = useCallback(
+    (bounds: Array<AreaBounds>) => {
+      const byId = new Map(bounds.map((b) => [b.id, b]))
+      setAreas((prev) =>
+        prev.map((a) => {
+          const b = byId.get(a.id)
+          return b
+            ? {
+                ...a,
+                positionX: b.positionX,
+                positionY: b.positionY,
+                width: b.width,
+                height: b.height,
+              }
+            : a
+        }),
+      )
+    },
+    [setAreas],
   )
 
   // Atomic move (area-atomic-move fix) — area position + member positions
@@ -205,5 +250,6 @@ export function useWhiteboardAreas(params: {
     deleteArea,
     moveArea,
     applyRemoteAreaMove,
+    applyAreaBounds,
   }
 }

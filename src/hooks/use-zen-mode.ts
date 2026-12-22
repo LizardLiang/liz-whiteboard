@@ -2,6 +2,7 @@
 // Hook to manage "zen mode" — hides all UI chrome so only the canvas is visible
 
 import { useCallback, useEffect, useState } from 'react'
+import { safeGetItem, safeSetItem } from '@/lib/safe-storage'
 
 /**
  * Local storage key for zen-mode preference
@@ -15,9 +16,16 @@ const ZEN_MODE_KEY = 'liz-whiteboard:zen-mode'
  */
 const ZEN_MODE_CHANGE_EVENT = 'zen-mode-change'
 
+/**
+ * The in-memory value serves this tab when storage rejects writes, so every
+ * hook instance still agrees. A storage event from another tab resets it.
+ */
+let zenModeInMemory: boolean | null = null
+
 function readZenMode(): boolean {
   if (typeof window === 'undefined') return false
-  return localStorage.getItem(ZEN_MODE_KEY) === 'true'
+  if (zenModeInMemory !== null) return zenModeInMemory
+  return safeGetItem(ZEN_MODE_KEY) === 'true'
 }
 
 /**
@@ -43,7 +51,8 @@ export function useZenMode() {
    */
   const setZenMode = useCallback((enabled: boolean) => {
     if (typeof window !== 'undefined') {
-      localStorage.setItem(ZEN_MODE_KEY, String(enabled))
+      zenModeInMemory = enabled
+      safeSetItem(ZEN_MODE_KEY, String(enabled))
       window.dispatchEvent(new CustomEvent(ZEN_MODE_CHANGE_EVENT))
     }
     setIsZenMode(enabled)
@@ -66,7 +75,9 @@ export function useZenMode() {
 
     const handleChange = () => setIsZenMode(readZenMode())
     const handleStorage = (event: StorageEvent) => {
-      if (event.key === ZEN_MODE_KEY) setIsZenMode(readZenMode())
+      if (event.key !== ZEN_MODE_KEY) return
+      zenModeInMemory = null
+      setIsZenMode(readZenMode())
     }
 
     window.addEventListener(ZEN_MODE_CHANGE_EVENT, handleChange)

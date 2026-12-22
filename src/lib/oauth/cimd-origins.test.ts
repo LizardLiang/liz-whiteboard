@@ -5,7 +5,7 @@
 // so an id the URL parser rewrites would escape all three.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { grantKeyFor } from './grants'
+import { appKeyFor } from './grants'
 import { isCimdUrl } from './cimd-origins'
 
 afterEach(() => {
@@ -54,7 +54,7 @@ describe('isCimdUrl', () => {
 
   it('every accepted id has its origin as a prefix, so the app key is the same', () => {
     const id = 'https://app.example:8443/c.json'
-    expect(grantKeyFor(id)).toBe('https://app.example:8443')
-    expect(id.startsWith(`${grantKeyFor(id)}/`)).toBe(true)
+    expect(appKeyFor(id)).toBe('https://app.example:8443')
+    expect(id.startsWith(`${appKeyFor(id)}/`)).toBe(true)
   })
 })

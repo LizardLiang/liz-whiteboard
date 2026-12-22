@@ -15,18 +15,28 @@
 
 import { z } from 'zod'
 
-import type { Column, DiagramTable } from './models'
+import { claimClientId, refuseTakenIdAfterInsertError } from './already-exists'
+import type { Column, DiagramTable, Relationship } from './models'
+import type { ChangeContext } from '@/lib/schema-changelog'
+import { hasReferenceSource, partitionStubs } from '@/lib/table-reference-rules'
 import {
   db,
   genId,
   insert,
   mapColumn,
   mapDiagramTable,
+  mapRelationship,
   nowMs,
   toDbBool,
   transaction,
   update,
 } from '@/db'
+import {
+  ensureBatch,
+  eventRow,
+  recordChange,
+  relationshipDisplayName,
+} from '@/lib/schema-changelog'
 
 // ============================================================================
 // Types
@@ -103,6 +113,7 @@ export interface UpdateTableReferenceResult {
 // ============================================================================
 
 export const createTableReferenceSchema = z.object({
+  id: z.string().uuid().optional(),
   whiteboardId: z.string().uuid(),
   sourceWhiteboardId: z.string().uuid(),
   sourceTableId: z.string().uuid(),
@@ -130,7 +141,7 @@ export type UpdateTableReferenceInput = z.input<
 
 /** True when this DiagramTable row is a cross-file reference, not a real table. */
 export function isTableReference(table: DiagramTable): boolean {
-  return table.sourceWhiteboardId !== null && table.sourceTableId !== null
+  return hasReferenceSource(table)
 }
 
 function projectIdOf(whiteboardId: string): string | null {
@@ -253,6 +264,10 @@ function insertStubColumn(
     isUnique: toDbBool(source.isUnique),
     isNullable: toDbBool(source.isNullable),
     description: source.description ?? null,
+    displayName: source.displayName ?? null,
+    length: source.length ?? null,
+    defaultValue: source.defaultValue ?? null,
+    codeTable: source.codeTable ?? null,
     order,
     sourceColumnId: source.id,
     createdAt: ts,
@@ -266,6 +281,14 @@ function readReference(tableId: string): TableReference {
   )
   if (!table) throw new Error('Table reference not found')
   return { table, columns: stubColumnsOf(tableId) }
+}
+
+/** What a reference event stores: the node's name, its source and its stub columns. */
+function referenceEventRow(reference: TableReference): Record<string, unknown> {
+  return {
+    ...eventRow(reference.table),
+    columns: reference.columns.map((c) => c.name),
+  }
 }
 
 function requireReference(tableId: string): DiagramTable {
@@ -284,7 +307,9 @@ function requireReference(tableId: string): DiagramTable {
 // ============================================================================
 
 /**
- * Create a cross-file reference node on `whiteboardId`.
+ * Create a cross-file reference node on `whiteboardId`. A given `id` is stored
+ * as the node's DiagramTable id; an id any table already has is refused (see
+ * already-exists.ts).
  *
  * The DiagramTable row and every stub column are written in ONE transaction:
  * a half-built reference (a node with no connectable column) would render as a
@@ -292,6 +317,7 @@ function requireReference(tableId: string): DiagramTable {
  */
 export async function createTableReference(
   data: CreateTableReferenceInput,
+  ctx: ChangeContext,
 ): Promise<TableReference> {
   const validated = createTableReferenceSchema.parse(data)
   const { sourceTable, sourceColumns } = loadSource(validated)
@@ -303,7 +329,11 @@ export async function createTableReference(
         .get(validated.sourceWhiteboardId) as { name?: string } | undefined
     )?.name ?? null
 
-  const id = genId()
+  const { id, claim } = claimClientId(
+    'DiagramTable',
+    'table reference',
+    validated,
+  )
   const ts = nowMs()
   const name = uniqueNameOn(
     validated.whiteboardId,
@@ -311,26 +341,42 @@ export async function createTableReference(
     sourceFileName,
   )
 
-  return transaction(() => {
-    insert('DiagramTable', {
-      id,
-      whiteboardId: validated.whiteboardId,
-      name,
-      description: sourceTable.description ?? null,
-      positionX: validated.positionX ?? null,
-      positionY: validated.positionY ?? null,
-      width: null,
-      height: null,
-      sourceWhiteboardId: validated.sourceWhiteboardId,
-      sourceTableId: validated.sourceTableId,
-      createdAt: ts,
-      updatedAt: ts,
+  try {
+    return transaction(() => {
+      insert('DiagramTable', {
+        id,
+        whiteboardId: validated.whiteboardId,
+        name,
+        description: sourceTable.description ?? null,
+        positionX: validated.positionX ?? null,
+        positionY: validated.positionY ?? null,
+        width: null,
+        height: null,
+        sourceWhiteboardId: validated.sourceWhiteboardId,
+        sourceTableId: validated.sourceTableId,
+        createdAt: ts,
+        updatedAt: ts,
+      })
+      sourceColumns.forEach((column, index) => {
+        insertStubColumn(id, column, index)
+      })
+      const created = readReference(id)
+      recordChange(ctx, {
+        category: 'schema',
+        entityType: 'reference',
+        action: 'create',
+        entityId: id,
+        entityName: created.table.name,
+        tableId: id,
+        tableName: created.table.name,
+        after: referenceEventRow(created),
+      })
+      return created
     })
-    sourceColumns.forEach((column, index) => {
-      insertStubColumn(id, column, index)
-    })
-    return readReference(id)
-  })
+  } catch (error) {
+    refuseTakenIdAfterInsertError(error, claim)
+    throw error
+  }
 }
 
 /**
@@ -448,7 +494,11 @@ export async function resolveTableReferences(
               .get(stub.sourceColumnId),
           )
         : null
-      const liveBelongs = live !== null && live.tableId === table.sourceTableId
+      // The live column counts only when it sits on the source table AND that
+      // table is the live table on the source whiteboard: a squatter on another
+      // whiteboard can re-use a deleted table/column id.
+      const liveBelongs =
+        sourceIsLive && live !== null && live.tableId === table.sourceTableId
       return {
         id: stub.id,
         sourceColumnId: stub.sourceColumnId,
@@ -483,6 +533,7 @@ export async function resolveTableReferences(
 export async function updateTableReference(
   tableId: string,
   data: UpdateTableReferenceInput,
+  ctx: ChangeContext,
 ): Promise<UpdateTableReferenceResult> {
   const validated = updateTableReferenceSchema.parse(data)
   const existing = requireReference(tableId)
@@ -512,21 +563,26 @@ export async function updateTableReference(
   // column of the same name is a different thing entirely.
   const tableUnchanged = sourceTableId === existing.sourceTableId
   const keptIds = new Set(sourceColumnIds)
-  const survivors = tableUnchanged
-    ? currentStubs.filter(
-        (c) => c.sourceColumnId !== null && keptIds.has(c.sourceColumnId),
-      )
-    : []
-  const doomed = currentStubs.filter((c) => !survivors.includes(c))
+  const { survivors, doomed } = partitionStubs(currentStubs, {
+    tableUnchanged,
+    keptSourceColumnIds: keptIds,
+  })
 
-  const deletedRelationships = doomed.reduce((total, column) => {
-    const row = db
+  // A relationship whose two ends are both dropped stubs is one relationship,
+  // so collect distinct ids across every dropped stub.
+  const doomedRelationships = new Map<string, Relationship>()
+  for (const column of doomed) {
+    const rows = db
       .prepare(
-        'SELECT COUNT(*) AS n FROM "Relationship" WHERE "sourceColumnId" = ? OR "targetColumnId" = ?',
+        'SELECT * FROM "Relationship" WHERE "sourceColumnId" = ? OR "targetColumnId" = ?',
       )
-      .get(column.id, column.id) as { n: number }
-    return total + Number(row.n)
-  }, 0)
+      .all(column.id, column.id)
+      .map((r) => mapRelationship(r)!)
+    for (const relationship of rows) {
+      doomedRelationships.set(relationship.id, relationship)
+    }
+  }
+  const deletedRelationships = doomedRelationships.size
 
   const sourceFileName =
     (
@@ -536,6 +592,20 @@ export async function updateTableReference(
     )?.name ?? null
 
   const reference = transaction(() => {
+    const beforeReference = readReference(tableId)
+    const batchCtx = ensureBatch(ctx, 'reference')
+    for (const relationship of doomedRelationships.values()) {
+      recordChange(batchCtx, {
+        category: 'schema',
+        entityType: 'relationship',
+        action: 'delete',
+        entityId: relationship.id,
+        entityName: relationshipDisplayName(relationship),
+        tableId,
+        tableName: existing.name,
+        before: eventRow(relationship),
+      })
+    }
     for (const column of doomed) {
       // Relationship's ON DELETE CASCADE on sourceColumnId/targetColumnId
       // removes the edges with the column.
@@ -566,7 +636,19 @@ export async function updateTableReference(
       updatedAt: nowMs(),
     })
 
-    return readReference(tableId)
+    const afterReference = readReference(tableId)
+    recordChange(batchCtx, {
+      category: 'schema',
+      entityType: 'reference',
+      action: 'update',
+      entityId: tableId,
+      entityName: afterReference.table.name,
+      tableId,
+      tableName: afterReference.table.name,
+      before: referenceEventRow(beforeReference),
+      after: referenceEventRow(afterReference),
+    })
+    return afterReference
   })
 
   return { reference, deletedRelationships }
@@ -578,9 +660,42 @@ export async function updateTableReference(
  */
 export async function deleteTableReference(
   tableId: string,
+  ctx: ChangeContext,
 ): Promise<TableReference> {
   requireReference(tableId)
-  const existing = readReference(tableId)
-  db.prepare('DELETE FROM "DiagramTable" WHERE "id" = ?').run(tableId)
-  return existing
+  return transaction(() => {
+    const existing = readReference(tableId)
+    const batchCtx = ensureBatch(ctx, 'reference')
+    // The DELETE cascades the stub columns and every relationship on them.
+    const relationships = db
+      .prepare(
+        'SELECT * FROM "Relationship" WHERE "sourceTableId" = ? OR "targetTableId" = ?',
+      )
+      .all(tableId, tableId)
+      .map((r) => mapRelationship(r)!)
+    for (const relationship of relationships) {
+      recordChange(batchCtx, {
+        category: 'schema',
+        entityType: 'relationship',
+        action: 'delete',
+        entityId: relationship.id,
+        entityName: relationshipDisplayName(relationship),
+        tableId,
+        tableName: existing.table.name,
+        before: eventRow(relationship),
+      })
+    }
+    recordChange(batchCtx, {
+      category: 'schema',
+      entityType: 'reference',
+      action: 'delete',
+      entityId: tableId,
+      entityName: existing.table.name,
+      tableId,
+      tableName: existing.table.name,
+      before: referenceEventRow(existing),
+    })
+    db.prepare('DELETE FROM "DiagramTable" WHERE "id" = ?').run(tableId)
+    return existing
+  })
 }

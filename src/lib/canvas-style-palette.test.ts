@@ -13,24 +13,57 @@
 import { describe, expect, it } from 'vitest'
 import {
   CANVAS_CORNER_RADII,
+  CANVAS_FONT_SIZES,
   CANVAS_STROKE_WIDTHS,
   CANVAS_SWATCHES,
+  CANVAS_TEXT_COLORS,
   DEFAULT_STROKE_WIDTH,
+  DEFAULT_TEXT_COLOR,
   FILL_NONE,
   swatchForFill,
   swatchForStroke,
 } from './canvas-style-palette'
+import {
+  LEGACY_FILLS,
+  PRESET_IDS,
+  PRESET_RAMPS,
+} from './canvas-engine/colour-ramps'
 import { DEFAULT_ELEMENT_STYLE } from './canvas-engine/scene'
 import { SHAPE_STROKE_WIDTHS } from '@/data/schema'
 
 describe('the palette and the engine default agree', () => {
-  it('has a blue swatch whose fill and stroke ARE the default element style', () => {
-    // If this fails, a never-styled shape shows no active swatch and the
-    // toolbar looks broken on the most common board there is.
-    const blue = CANVAS_SWATCHES.find((swatch) => swatch.id === 'blue')
-    expect(blue).toBeDefined()
-    expect(blue!.fill).toBe(DEFAULT_ELEMENT_STYLE.fill)
-    expect(blue!.stroke).toBe(DEFAULT_ELEMENT_STYLE.stroke)
+  it('reads the engine default fill and stroke as the Slate swatch', () => {
+    // A never-styled shape is painted with the slate ramp, so the toolbar must
+    // show Slate active instead of no selection at all.
+    expect(swatchForFill(DEFAULT_ELEMENT_STYLE.fill)?.id).toBe('slate')
+    expect(swatchForStroke(DEFAULT_ELEMENT_STYLE.stroke)?.id).toBe('slate')
+  })
+
+  it('stores the same preset values as the colour ramps module', () => {
+    // This module imports nothing, so the ramp module cannot be derived from it.
+    expect(CANVAS_SWATCHES.map((s) => [s.id, s.fill, s.stroke])).toEqual(
+      PRESET_IDS.map((id) => [
+        id,
+        PRESET_RAMPS[id].value,
+        PRESET_RAMPS[id].value,
+      ]),
+    )
+  })
+
+  it('lists the presets in picker order and offers no amber or yellow', () => {
+    expect(CANVAS_SWATCHES.map((s) => s.label)).toEqual([
+      'Blue',
+      'Indigo',
+      'Violet',
+      'Plum',
+      'Pink',
+      'Tomato',
+      'Orange',
+      'Green',
+      'Teal',
+      'Cyan',
+      'Slate',
+    ])
   })
 
   it('restores the default width when a cleared stroke is re-enabled', () => {
@@ -43,6 +76,24 @@ describe('the palette and the engine default agree', () => {
     // broken on the most common shape on the board.
     expect([...CANVAS_CORNER_RADII]).toContain(
       DEFAULT_ELEMENT_STYLE.cornerRadius,
+    )
+  })
+
+  it('includes the default font size among the offered ones', () => {
+    expect(CANVAS_FONT_SIZES.map((option) => option.size)).toContain(
+      DEFAULT_ELEMENT_STYLE.fontSize,
+    )
+  })
+
+  it('leads the text colours with the engine default, then the eleven presets', () => {
+    expect(DEFAULT_TEXT_COLOR).toBe(DEFAULT_ELEMENT_STYLE.color)
+    expect(CANVAS_TEXT_COLORS[0]).toEqual({
+      label: 'Default',
+      value: DEFAULT_ELEMENT_STYLE.color,
+    })
+    expect(CANVAS_TEXT_COLORS).toHaveLength(12)
+    expect(CANVAS_TEXT_COLORS.slice(1).map((option) => option.value)).toEqual(
+      CANVAS_SWATCHES.map((swatch) => swatch.stroke),
     )
   })
 
@@ -84,11 +135,11 @@ describe('the palette and the engine default agree', () => {
 })
 
 describe('the palette itself', () => {
-  it('offers eight distinct swatches with unique ids, fills and strokes', () => {
-    expect(CANVAS_SWATCHES).toHaveLength(8)
-    expect(new Set(CANVAS_SWATCHES.map((s) => s.id)).size).toBe(8)
-    expect(new Set(CANVAS_SWATCHES.map((s) => s.fill)).size).toBe(8)
-    expect(new Set(CANVAS_SWATCHES.map((s) => s.stroke)).size).toBe(8)
+  it('offers eleven distinct swatches with unique ids, fills and strokes', () => {
+    expect(CANVAS_SWATCHES).toHaveLength(11)
+    expect(new Set(CANVAS_SWATCHES.map((s) => s.id)).size).toBe(11)
+    expect(new Set(CANVAS_SWATCHES.map((s) => s.fill)).size).toBe(11)
+    expect(new Set(CANVAS_SWATCHES.map((s) => s.stroke)).size).toBe(11)
   })
 
   it('gives every swatch a label for the picker', () => {
@@ -114,11 +165,36 @@ describe('lookups', () => {
     expect(swatchForFill(FILL_NONE)).toBeNull()
   })
 
-  it('does not match a fill value against a stroke value', () => {
-    // The two halves store different strings for the same swatch (translucent
-    // versus solid); crossing them would light up the wrong row.
-    const blue = CANVAS_SWATCHES.find((s) => s.id === 'blue')!
-    expect(swatchForStroke(blue.fill)).toBeNull()
-    expect(swatchForFill(blue.stroke)).toBeNull()
+  it('matches a preset against both rows, since fill and stroke store one value', () => {
+    const cyan = CANVAS_SWATCHES.find((s) => s.id === 'cyan')!
+    expect(swatchForFill(cyan.fill)?.id).toBe('cyan')
+    expect(swatchForStroke(cyan.stroke)?.id).toBe('cyan')
+  })
+
+  it('shows the preset a legacy swatch fill and stroke paint as', () => {
+    const legacy: Array<[string, string, string]> = [
+      ['rgba(100, 116, 139, 0.10)', '#64748b', 'slate'],
+      ['rgba(239, 68, 68, 0.10)', '#ef4444', 'tomato'],
+      ['rgba(249, 115, 22, 0.10)', '#f97316', 'orange'],
+      ['rgba(245, 158, 11, 0.10)', '#f59e0b', 'orange'],
+      ['rgba(34, 197, 94, 0.10)', '#22c55e', 'green'],
+      ['rgba(20, 184, 166, 0.10)', '#14b8a6', 'teal'],
+      ['rgba(139, 92, 246, 0.10)', '#8b5cf6', 'violet'],
+    ]
+    for (const [fill, stroke, id] of legacy) {
+      expect(swatchForFill(fill)?.id).toBe(id)
+      expect(swatchForStroke(stroke)?.id).toBe(id)
+    }
+  })
+
+  it('maps every legacy fill to the preset the ramp module paints it as', () => {
+    for (const [fill, id] of LEGACY_FILLS) {
+      expect(swatchForFill(fill)?.id).toBe(id)
+    }
+  })
+
+  it('still reports Custom for a near-legacy value', () => {
+    expect(swatchForFill('rgba(245, 158, 11, 0.20)')).toBeNull()
+    expect(swatchForStroke('#f59e0c')).toBeNull()
   })
 })

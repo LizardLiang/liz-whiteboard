@@ -93,7 +93,7 @@ export interface IssueBoardPageData {
  * @requires viewer
  */
 export const getIssueBoardPage = createServerFn({ method: 'GET' })
-  .inputValidator((boardId: unknown) => idSchema.parse(boardId))
+  .validator((boardId: unknown) => idSchema.parse(boardId))
   .handler(
     requireAuth(
       async ({ user }, boardId): Promise<IssueBoardPageData | null> => {
@@ -117,7 +117,7 @@ export const getIssueBoardPage = createServerFn({ method: 'GET' })
  * @requires viewer
  */
 export const listIssueBoardKeysFn = createServerFn({ method: 'GET' })
-  .inputValidator((projectId: unknown) => idSchema.parse(projectId))
+  .validator((projectId: unknown) => idSchema.parse(projectId))
   .handler(
     requireAuth(async ({ user }, projectId) => {
       await requireServerFnRole(user.id, projectId, 'VIEWER')
@@ -130,7 +130,7 @@ export const listIssueBoardKeysFn = createServerFn({ method: 'GET' })
  * @requires editor
  */
 export const createIssueBoardFn = createServerFn({ method: 'POST' })
-  .inputValidator((data: unknown) => createIssueBoardSchema.parse(data))
+  .validator((data: unknown) => createIssueBoardSchema.parse(data))
   .handler(
     requireAuth(async ({ user }, data) => {
       await requireServerFnRole(user.id, data.projectId, 'EDITOR')
@@ -143,7 +143,7 @@ export const createIssueBoardFn = createServerFn({ method: 'POST' })
  * @requires editor
  */
 export const updateIssueBoardFn = createServerFn({ method: 'POST' })
-  .inputValidator((params: unknown) =>
+  .validator((params: unknown) =>
     z.object({ id: idSchema, data: updateIssueBoardSchema }).parse(params),
   )
   .handler(
@@ -161,7 +161,7 @@ export const updateIssueBoardFn = createServerFn({ method: 'POST' })
  * @requires editor
  */
 export const deleteIssueBoardFn = createServerFn({ method: 'POST' })
-  .inputValidator((boardId: unknown) => idSchema.parse(boardId))
+  .validator((boardId: unknown) => idSchema.parse(boardId))
   .handler(
     requireAuth(async ({ user }, boardId) => {
       const projectId = await getIssueBoardProjectId(boardId)
@@ -177,7 +177,7 @@ export const deleteIssueBoardFn = createServerFn({ method: 'POST' })
  * @requires editor
  */
 export const createIssueFn = createServerFn({ method: 'POST' })
-  .inputValidator((data: unknown) => createIssueSchema.parse(data))
+  .validator((data: unknown) => createIssueSchema.parse(data))
   .handler(
     requireAuth(async ({ user }, data) => {
       const projectId = await getIssueBoardProjectId(data.boardId)
@@ -196,7 +196,7 @@ export const createIssueFn = createServerFn({ method: 'POST' })
  * @requires editor
  */
 export const updateIssueFn = createServerFn({ method: 'POST' })
-  .inputValidator((params: unknown) =>
+  .validator((params: unknown) =>
     z.object({ id: idSchema, data: updateIssueSchema }).parse(params),
   )
   .handler(
@@ -214,7 +214,7 @@ export const updateIssueFn = createServerFn({ method: 'POST' })
  * @requires editor
  */
 export const moveIssuesFn = createServerFn({ method: 'POST' })
-  .inputValidator((params: unknown) =>
+  .validator((params: unknown) =>
     z
       .object({
         boardId: idSchema,
@@ -242,7 +242,7 @@ export const moveIssuesFn = createServerFn({ method: 'POST' })
  * @requires editor
  */
 export const deleteIssueFn = createServerFn({ method: 'POST' })
-  .inputValidator((issueId: unknown) => idSchema.parse(issueId))
+  .validator((issueId: unknown) => idSchema.parse(issueId))
   .handler(
     requireAuth(async ({ user }, issueId) => {
       const projectId = await getIssueProjectId(issueId)
@@ -258,7 +258,7 @@ export const deleteIssueFn = createServerFn({ method: 'POST' })
  * @requires editor
  */
 export const deleteIssuesFn = createServerFn({ method: 'POST' })
-  .inputValidator((params: unknown) =>
+  .validator((params: unknown) =>
     z
       .object({
         boardId: idSchema,
@@ -281,7 +281,7 @@ export const deleteIssuesFn = createServerFn({ method: 'POST' })
  * @requires editor
  */
 export const clearCompletedIssuesFn = createServerFn({ method: 'POST' })
-  .inputValidator((boardId: unknown) => idSchema.parse(boardId))
+  .validator((boardId: unknown) => idSchema.parse(boardId))
   .handler(
     requireAuth(async ({ user }, boardId) => {
       const projectId = await getIssueBoardProjectId(boardId)
@@ -297,7 +297,7 @@ export const clearCompletedIssuesFn = createServerFn({ method: 'POST' })
  * @requires viewer
  */
 export const getIssueFn = createServerFn({ method: 'GET' })
-  .inputValidator((issueId: unknown) => idSchema.parse(issueId))
+  .validator((issueId: unknown) => idSchema.parse(issueId))
   .handler(
     requireAuth(async ({ user }, issueId) => {
       const projectId = await getIssueProjectId(issueId)
@@ -311,7 +311,7 @@ export const getIssueFn = createServerFn({ method: 'GET' })
  * @requires editor
  */
 export const createIssueStateFn = createServerFn({ method: 'POST' })
-  .inputValidator((data: unknown) => createIssueStateSchema.parse(data))
+  .validator((data: unknown) => createIssueStateSchema.parse(data))
   .handler(
     requireAuth(async ({ user }, data) => {
       const projectId = await getIssueBoardProjectId(data.boardId)
@@ -327,7 +327,7 @@ export const createIssueStateFn = createServerFn({ method: 'POST' })
  * @requires editor
  */
 export const updateIssueStateFn = createServerFn({ method: 'POST' })
-  .inputValidator((params: unknown) =>
+  .validator((params: unknown) =>
     z.object({ id: idSchema, data: updateIssueStateSchema }).parse(params),
   )
   .handler(
@@ -345,7 +345,7 @@ export const updateIssueStateFn = createServerFn({ method: 'POST' })
  * @requires editor
  */
 export const moveIssueStateFn = createServerFn({ method: 'POST' })
-  .inputValidator((params: unknown) =>
+  .validator((params: unknown) =>
     z.object({ id: idSchema, direction: z.enum(['up', 'down']) }).parse(params),
   )
   .handler(
@@ -364,7 +364,7 @@ export const moveIssueStateFn = createServerFn({ method: 'POST' })
  * @requires viewer
  */
 export const getIssueStateUsageFn = createServerFn({ method: 'GET' })
-  .inputValidator((stateId: unknown) => idSchema.parse(stateId))
+  .validator((stateId: unknown) => idSchema.parse(stateId))
   .handler(
     requireAuth(async ({ user }, stateId) => {
       const projectId = await getIssueStateProjectId(stateId)
@@ -378,7 +378,7 @@ export const getIssueStateUsageFn = createServerFn({ method: 'GET' })
  * @requires editor
  */
 export const deleteIssueStateFn = createServerFn({ method: 'POST' })
-  .inputValidator((params: unknown) =>
+  .validator((params: unknown) =>
     z.object({ id: idSchema, reassignTo: idSchema.optional() }).parse(params),
   )
   .handler(
@@ -397,7 +397,7 @@ export const deleteIssueStateFn = createServerFn({ method: 'POST' })
  * @requires editor
  */
 export const createIssueLabelFn = createServerFn({ method: 'POST' })
-  .inputValidator((data: unknown) => createIssueLabelSchema.parse(data))
+  .validator((data: unknown) => createIssueLabelSchema.parse(data))
   .handler(
     requireAuth(async ({ user }, data) => {
       const projectId = await getIssueBoardProjectId(data.boardId)
@@ -413,7 +413,7 @@ export const createIssueLabelFn = createServerFn({ method: 'POST' })
  * @requires editor
  */
 export const updateIssueLabelFn = createServerFn({ method: 'POST' })
-  .inputValidator((params: unknown) =>
+  .validator((params: unknown) =>
     z.object({ id: idSchema, data: updateIssueLabelSchema }).parse(params),
   )
   .handler(
@@ -431,7 +431,7 @@ export const updateIssueLabelFn = createServerFn({ method: 'POST' })
  * @requires viewer
  */
 export const getIssueLabelUsageFn = createServerFn({ method: 'GET' })
-  .inputValidator((labelId: unknown) => idSchema.parse(labelId))
+  .validator((labelId: unknown) => idSchema.parse(labelId))
   .handler(
     requireAuth(async ({ user }, labelId) => {
       const projectId = await getIssueLabelProjectId(labelId)
@@ -445,7 +445,7 @@ export const getIssueLabelUsageFn = createServerFn({ method: 'GET' })
  * @requires editor
  */
 export const deleteIssueLabelFn = createServerFn({ method: 'POST' })
-  .inputValidator((params: unknown) =>
+  .validator((params: unknown) =>
     z.object({ id: idSchema, reassignTo: idSchema.optional() }).parse(params),
   )
   .handler(
@@ -464,7 +464,7 @@ export const deleteIssueLabelFn = createServerFn({ method: 'POST' })
  * @requires viewer
  */
 export const listIssueAttachmentsFn = createServerFn({ method: 'GET' })
-  .inputValidator((issueId: unknown) => idSchema.parse(issueId))
+  .validator((issueId: unknown) => idSchema.parse(issueId))
   .handler(
     requireAuth(
       async ({ user }, issueId): Promise<Array<IssueAttachmentRecord>> => {
@@ -480,7 +480,7 @@ export const listIssueAttachmentsFn = createServerFn({ method: 'GET' })
  * @requires editor
  */
 export const deleteIssueAttachmentFn = createServerFn({ method: 'POST' })
-  .inputValidator((attachmentId: unknown) => idSchema.parse(attachmentId))
+  .validator((attachmentId: unknown) => idSchema.parse(attachmentId))
   .handler(
     requireAuth(async ({ user }, attachmentId) => {
       const projectId = await getIssueAttachmentProjectId(attachmentId)

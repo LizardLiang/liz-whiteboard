@@ -83,7 +83,7 @@ describe('Invite landing page', () => {
       projectName: 'Test Project',
       role: 'EDITOR',
     } as any)
-    vi.mocked(getCurrentUser).mockResolvedValue(null as any)
+    vi.mocked(getCurrentUser).mockResolvedValue(null)
 
     const InvitePage = await importInvitePage()
     renderInvitePage(InvitePage)
@@ -111,7 +111,7 @@ describe('Invite landing page', () => {
     } as any)
     vi.mocked(getCurrentUser).mockResolvedValue({
       user: { id: 'user-1', username: 'alice', email: 'alice@example.com' },
-    } as any)
+    })
     vi.mocked(redeemInvite).mockResolvedValue({
       success: true,
       projectId: 'proj-1',
@@ -134,12 +134,33 @@ describe('Invite landing page', () => {
     })
   })
 
+  it('landing on a valid invite while logged in does not join until Accept is clicked', async () => {
+    vi.mocked(redeemInvite).mockClear()
+    mockNavigate.mockClear()
+    vi.mocked(getInvitePreview).mockResolvedValue({
+      valid: true,
+      projectName: 'Test Project',
+      role: 'EDITOR',
+    } as any)
+    vi.mocked(getCurrentUser).mockResolvedValue({
+      user: { id: 'user-1', username: 'alice', email: 'alice@example.com' },
+    })
+
+    const InvitePage = await importInvitePage()
+    renderInvitePage(InvitePage)
+
+    await screen.findByRole('button', { name: /accept invite/i })
+    await new Promise((r) => setTimeout(r, 50))
+    expect(redeemInvite).not.toHaveBeenCalled()
+    expect(mockNavigate).not.toHaveBeenCalled()
+  })
+
   it('invalid/expired/revoked states render InviteInvalid with no accept button offered', async () => {
     vi.mocked(getInvitePreview).mockResolvedValue({
       valid: false,
       reason: 'EXPIRED',
     } as any)
-    vi.mocked(getCurrentUser).mockResolvedValue(null as any)
+    vi.mocked(getCurrentUser).mockResolvedValue(null)
 
     const InvitePage = await importInvitePage()
     renderInvitePage(InvitePage)

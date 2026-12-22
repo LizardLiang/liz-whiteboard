@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 
 import type { AuthContext } from '@/lib/auth/middleware'
 import {
+  compareVersionsHandler,
   getSnapshotHandler,
   listSnapshotsHandler,
   restoreSnapshotHandler,
@@ -22,7 +23,7 @@ import {
   createDiagramTable,
   findDiagramTablesByWhiteboardId,
 } from '@/data/diagram-table'
-import { createColumn } from '@/data/column'
+import { createColumn, updateColumn } from '@/data/column'
 import { createRelationship } from '@/data/relationship'
 import { createArea } from '@/data/area'
 import {
@@ -31,6 +32,7 @@ import {
   makeWhiteboard,
   resetDb,
 } from '@/test/db-helpers'
+import { SYSTEM } from '@/lib/schema-changelog'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Test helpers
@@ -52,56 +54,74 @@ function ctxFor(userId: string): AuthContext {
 
 /** Seed a small but representative diagram: 2 tables, 1 relationship, 1 area. */
 async function seedDiagram(whiteboardId: string) {
-  const t1 = await createDiagramTable({
-    whiteboardId,
-    name: 'users',
-    positionX: 0,
-    positionY: 0,
-  })
-  const c1 = await createColumn({
-    tableId: t1.id,
-    name: 'id',
-    dataType: 'uuid',
-    isPrimaryKey: true,
-    isForeignKey: false,
-    isUnique: true,
-    isNullable: false,
-    order: 0,
-  })
-  const t2 = await createDiagramTable({
-    whiteboardId,
-    name: 'posts',
-    positionX: 100,
-    positionY: 100,
-  })
-  const c2 = await createColumn({
-    tableId: t2.id,
-    name: 'user_id',
-    dataType: 'uuid',
-    isForeignKey: true,
-    isPrimaryKey: false,
-    isUnique: false,
-    isNullable: false,
-    order: 0,
-  })
-  const rel = await createRelationship({
-    whiteboardId,
-    sourceTableId: t1.id,
-    targetTableId: t2.id,
-    sourceColumnId: c1.id,
-    targetColumnId: c2.id,
-    cardinality: 'ONE_TO_MANY',
-  })
-  const area = await createArea({
-    whiteboardId,
-    name: 'Core',
-    color: 'blue',
-    positionX: 0,
-    positionY: 0,
-    width: 400,
-    height: 300,
-    memberTableIds: [t1.id, t2.id],
-  })
+  const t1 = await createDiagramTable(
+    {
+      whiteboardId,
+      name: 'users',
+      positionX: 0,
+      positionY: 0,
+    },
+    SYSTEM,
+  )
+  const c1 = await createColumn(
+    {
+      tableId: t1.id,
+      name: 'id',
+      dataType: 'uuid',
+      isPrimaryKey: true,
+      isForeignKey: false,
+      isUnique: true,
+      isNullable: false,
+      order: 0,
+    },
+    SYSTEM,
+  )
+  const t2 = await createDiagramTable(
+    {
+      whiteboardId,
+      name: 'posts',
+      positionX: 100,
+      positionY: 100,
+    },
+    SYSTEM,
+  )
+  const c2 = await createColumn(
+    {
+      tableId: t2.id,
+      name: 'user_id',
+      dataType: 'uuid',
+      isForeignKey: true,
+      isPrimaryKey: false,
+      isUnique: false,
+      isNullable: false,
+      order: 0,
+    },
+    SYSTEM,
+  )
+  const rel = await createRelationship(
+    {
+      whiteboardId,
+      sourceTableId: t1.id,
+      targetTableId: t2.id,
+      sourceColumnId: c1.id,
+      targetColumnId: c2.id,
+      cardinality: 'ONE_TO_MANY',
+    },
+    SYSTEM,
+  )
+  const area = await createArea(
+    {
+      whiteboardId,
+      name: 'Core',
+      color: 'blue',
+      positionX: 0,
+      positionY: 0,
+      width: 400,
+      height: 300,
+      memberTableIds: [t1.id, t2.id],
+    },
+    SYSTEM,
+  )
   return { t1, c1, t2, c2, rel, area }
 }
 
@@ -282,10 +302,13 @@ describe('restoreSnapshotHandler', () => {
     const v1Id = (v1 as any).snapshot.id
 
     // Mutate live state after v1 was saved.
-    await createDiagramTable({
-      whiteboardId: WHITEBOARD_ID,
-      name: 'extra_table',
-    })
+    await createDiagramTable(
+      {
+        whiteboardId: WHITEBOARD_ID,
+        name: 'extra_table',
+      },
+      SYSTEM,
+    )
 
     const restoreResult = await restoreSnapshotHandler(ctxFor(EDITOR_ID), {
       snapshotId: v1Id,
@@ -338,10 +361,13 @@ describe('restoreSnapshotHandler', () => {
       userId: EDITOR_ID,
       role: 'EDITOR',
     })
-    const tableB = await createDiagramTable({
-      whiteboardId: whiteboardB,
-      name: 'b_table',
-    })
+    const tableB = await createDiagramTable(
+      {
+        whiteboardId: whiteboardB,
+        name: 'b_table',
+      },
+      SYSTEM,
+    )
 
     await seedDiagram(WHITEBOARD_ID)
     const savedA = await saveSnapshotHandler(ctxFor(EDITOR_ID), {
@@ -365,6 +391,87 @@ describe('restoreSnapshotHandler', () => {
     await expect(
       restoreSnapshotHandler(ctxFor(strangerId), {
         snapshotId: (saved as any).snapshot.id,
+      }),
+    ).rejects.toThrow(ForbiddenError)
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// compareVersionsHandler (version compare)
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('compareVersionsHandler', () => {
+  async function save(label: string): Promise<string> {
+    const saved = await saveSnapshotHandler(ctxFor(EDITOR_ID), {
+      whiteboardId: WHITEBOARD_ID,
+      label,
+    })
+    return (saved as any).snapshot.id
+  }
+
+  it('VIEWER compares a version with the current board', async () => {
+    const { c1 } = await seedDiagram(WHITEBOARD_ID)
+    const v1 = await save('v1')
+    await updateColumn(c1.id, { name: 'uid' }, SYSTEM)
+
+    const result: any = await compareVersionsHandler(ctxFor(VIEWER_ID), {
+      whiteboardId: WHITEBOARD_ID,
+      leftSnapshotId: v1,
+      rightSnapshotId: 'current',
+    })
+    expect(result.right).toBeNull()
+    expect(result.diff.changed).toHaveLength(1)
+    expect(result.diff.changed[0].fields[0]).toMatchObject({
+      field: 'name',
+      before: 'id',
+      after: 'uid',
+    })
+  })
+
+  it('compares two versions and reports an empty diff for identical ones', async () => {
+    await seedDiagram(WHITEBOARD_ID)
+    const v1 = await save('v1')
+    const v2 = await save('v2')
+    const result: any = await compareVersionsHandler(ctxFor(VIEWER_ID), {
+      whiteboardId: WHITEBOARD_ID,
+      leftSnapshotId: v1,
+      rightSnapshotId: v2,
+    })
+    expect(result.right.label).toBe('v2')
+    expect(result.diff).toEqual({ added: [], removed: [], changed: [] })
+  })
+
+  it('treats a snapshot of another whiteboard as not found (IDOR)', async () => {
+    const other = makeWhiteboard({ projectId: PROJECT_ID, name: 'Other' }).id
+    const foreign = await saveSnapshotHandler(ctxFor(EDITOR_ID), {
+      whiteboardId: other,
+    })
+    const mine = await save('mine')
+    const foreignId = (foreign as any).snapshot.id
+    expect(
+      await compareVersionsHandler(ctxFor(VIEWER_ID), {
+        whiteboardId: WHITEBOARD_ID,
+        leftSnapshotId: foreignId,
+        rightSnapshotId: 'current',
+      }),
+    ).toMatchObject({ error: 'NOT_FOUND' })
+    expect(
+      await compareVersionsHandler(ctxFor(VIEWER_ID), {
+        whiteboardId: WHITEBOARD_ID,
+        leftSnapshotId: mine,
+        rightSnapshotId: foreignId,
+      }),
+    ).toMatchObject({ error: 'NOT_FOUND' })
+  })
+
+  it('denies a user with no project access', async () => {
+    const strangerId = makeUser({ username: 'stranger2' }).id
+    const v1 = await save('v1')
+    await expect(
+      compareVersionsHandler(ctxFor(strangerId), {
+        whiteboardId: WHITEBOARD_ID,
+        leftSnapshotId: v1,
+        rightSnapshotId: 'current',
       }),
     ).rejects.toThrow(ForbiddenError)
   })

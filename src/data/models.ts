@@ -6,6 +6,7 @@
 // row-mapping (see src/db.ts): datetimes as `Date`, integer booleans as
 // `boolean`, and JSONB text columns parsed into values.
 
+import type { CanvasBoardSettings } from './canvas-board-settings'
 import type {
   CanvasElementKind,
   CanvasElementProps,
@@ -32,7 +33,9 @@ export interface User {
   username: string
   email: string
   passwordHash: string
+  /** Legacy and unused: login no longer locks accounts. The column stays because boot cannot drop it. */
   failedLoginAttempts: number
+  /** Legacy and unused: see failedLoginAttempts. */
   lockedUntil: Date | null
   createdAt: Date
   updatedAt: Date
@@ -43,6 +46,42 @@ export interface Session {
   tokenHash: string
   userId: string
   expiresAt: Date
+  createdAt: Date
+}
+
+/** One issued (or attempted) forgot-password reset link. */
+export interface PasswordResetToken {
+  id: string
+  userId: string
+  tokenHash: string
+  expiresAt: Date
+  usedAt: Date | null
+  createdAt: Date
+}
+
+/** One pending (or attempted) email-link signup. No User row exists yet. */
+export interface SignupToken {
+  id: string
+  email: string
+  username: string
+  redirectTo: string | null
+  tokenHash: string
+  expiresAt: Date
+  usedAt: Date | null
+  createdAt: Date
+}
+
+/** One emailed role grant. The row exists until accepted, revoked or expired. */
+export interface ProjectEmailInvite {
+  id: string
+  projectId: string
+  email: string
+  role: ProjectRoleValue
+  tokenHash: string
+  invitedByUserId: string
+  expiresAt: Date
+  acceptedAt: Date | null
+  revokedAt: Date | null
   createdAt: Date
 }
 
@@ -233,6 +272,8 @@ export interface DiagramTable {
   whiteboardId: string
   name: string
   description: string | null
+  /** Table 中文名稱 (table-definition export). */
+  displayName?: string | null
   positionX: number | null
   positionY: number | null
   width: number | null
@@ -262,6 +303,11 @@ export interface Column {
   isUnique: boolean
   isNullable: boolean
   description: string | null
+  /** 中文名稱, 長度, 初始值, 代碼檔 (table-definition export). */
+  displayName?: string | null
+  length?: string | null
+  defaultValue?: string | null
+  codeTable?: string | null
   order: number
   /**
    * Set only on a stub column of a cross-file reference node (LizMeter #83):
@@ -388,7 +434,6 @@ export interface Comment {
  */
 export interface CommentWithAuthor extends Comment {
   authorName: string
-  authorEmail: string
 }
 
 /**
@@ -404,6 +449,8 @@ export interface CanvasBoard {
   name: string
   projectId: string
   folderId: string | null
+  /** Board-level canvas settings; a row with none stored reads as the defaults. */
+  settings: CanvasBoardSettings
   createdAt: Date
   updatedAt: Date
 }

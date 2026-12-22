@@ -194,6 +194,10 @@ export function useColumnCollaboration(
       isForeignKey?: boolean
       isUnique?: boolean
       isNullable?: boolean
+      displayName?: string
+      length?: string
+      defaultValue?: string
+      codeTable?: string
     }) => {
       if (!isConnected) {
         console.warn('Cannot emit column:create: not connected')

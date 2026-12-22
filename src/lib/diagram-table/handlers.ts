@@ -14,10 +14,13 @@
 // header comments for the real `bun run build` failure this pattern avoids).
 import type { AuthContext } from '@/lib/auth/middleware'
 import type { CreateTable } from '@/data/schema'
+import type { ClientBatch } from '@/lib/schema-changelog/client-batch'
+import { clientErrorMessage } from '@/lib/client-error'
 import { createDiagramTable } from '@/data/diagram-table'
 import { getWhiteboardProjectId } from '@/data/resolve-project'
 import { requireServerFnRole } from '@/lib/auth/require-role'
 import { emitToWhiteboard } from '@/routes/api/collaboration'
+import { userContext, withClientBatch } from '@/lib/schema-changelog'
 
 /**
  * Create a new table, then broadcast `table:created` to every client
@@ -44,12 +47,16 @@ import { emitToWhiteboard } from '@/routes/api/collaboration'
  */
 export async function createTableHandler(
   { user }: AuthContext,
-  data: CreateTable,
+  input: CreateTable & ClientBatch,
 ) {
+  const { rest: data, ctx } = withClientBatch(
+    userContext(input.whiteboardId, user.id),
+    input,
+  )
   const projectId = await getWhiteboardProjectId(data.whiteboardId)
   await requireServerFnRole(user.id, projectId, 'EDITOR')
   try {
-    const table = await createDiagramTable(data)
+    const table = await createDiagramTable(data, ctx)
     // Best-effort live broadcast: the table is already persisted, so a
     // broadcast failure must never surface as a create failure (which would
     // roll back the client's optimistic insert and then collide with the
@@ -68,7 +75,7 @@ export async function createTableHandler(
     return table
   } catch (error) {
     throw new Error(
-      `Failed to create table: ${error instanceof Error ? error.message : 'Unknown error'}`,
+      `Failed to create table: ${clientErrorMessage(error, 'Unknown error')}`,
     )
   }
 }

@@ -8,9 +8,11 @@
 // for board CREATION. Without this the route is reachable only by
 // hand-written SQL.
 //
-// The read path is read-only. Element mutations and the Socket.IO vocabulary
-// are Wave 4; this module gained a `handlers.ts` sibling there, matching how
-// `src/lib/share/` and `src/lib/diagram-table/` are laid out. Create/
+// Serving a board refits its group frames and persists any frame that grew
+// (`findCanvasElementsFitted`, group-refit.ts). Element mutations and the
+// Socket.IO vocabulary are Wave 4; this module gained a `handlers.ts`
+// sibling there, matching how `src/lib/share/` and `src/lib/diagram-table/`
+// are laid out. Create/
 // rename/delete below are BOARD-level (row) mutations, not element
 // mutations, so they stay here as ordinary server functions rather than
 // socket events — mirroring how `createWhiteboardFn` /
@@ -24,10 +26,15 @@
 
 import { createServerFn } from '@tanstack/react-start'
 import { z } from 'zod'
+import { findCanvasElementsFitted } from './group-refit'
 import type { EffectiveRole } from '@/data/permission'
 import type { CanvasBoard, CanvasElementRecord } from '@/data/models'
+import { clientErrorMessage } from '@/lib/client-error'
 import { requireAuth } from '@/lib/auth/middleware'
-import { requireServerFnRole } from '@/lib/auth/require-role'
+import {
+  assertFolderInProject,
+  requireServerFnRole,
+} from '@/lib/auth/require-role'
 import { findEffectiveRole } from '@/data/permission'
 import { getCanvasBoardProjectId } from '@/data/resolve-project'
 import {
@@ -35,9 +42,13 @@ import {
   deleteCanvasBoard,
   findCanvasBoardById,
   updateCanvasBoard,
+  updateCanvasBoardSettings,
 } from '@/data/canvas-board'
-import { createCanvasBoardSchema, updateCanvasBoardSchema } from '@/data/schema'
-import { findCanvasElementsByBoard } from '@/data/canvas-element'
+import {
+  canvasBoardSettingsPatchSchema,
+  createCanvasBoardSchema,
+  updateCanvasBoardSchema,
+} from '@/data/schema'
 
 /**
  * Everything the canvas route needs in one round-trip: the board, its
@@ -60,8 +71,8 @@ export interface CanvasBoardPageData {
  *
  * @requires viewer
  */
-export const getCanvasBoardPage = createServerFn({ method: 'GET' })
-  .inputValidator((boardId: string) => boardId)
+export const getCanvasBoardPage = createServerFn({ method: 'POST' })
+  .validator((boardId: string) => boardId)
   .handler(
     requireAuth(
       async ({ user }, boardId): Promise<CanvasBoardPageData | null> => {
@@ -74,7 +85,9 @@ export const getCanvasBoardPage = createServerFn({ method: 'GET' })
         try {
           const board = await findCanvasBoardById(boardId)
           if (!board) return null
-          const elements = await findCanvasElementsByBoard(boardId)
+          // Group frames are fitted to their members before serving,
+          // including rows another writer (the MCP service) left too small.
+          const elements = await findCanvasElementsFitted(boardId, user.id)
           // projectId is guaranteed non-null here — requireServerFnRole
           // throws above when it is null.
           const viewerRole = await findEffectiveRole(user.id, projectId!)
@@ -93,16 +106,17 @@ export const getCanvasBoardPage = createServerFn({ method: 'GET' })
  * @requires editor
  */
 export const createCanvasBoardFn = createServerFn({ method: 'POST' })
-  .inputValidator((data: unknown) => createCanvasBoardSchema.parse(data))
+  .validator((data: unknown) => createCanvasBoardSchema.parse(data))
   .handler(
     requireAuth(async ({ user }, data) => {
       await requireServerFnRole(user.id, data.projectId, 'EDITOR')
+      await assertFolderInProject(data.folderId, data.projectId)
       try {
         const board = await createCanvasBoard(data)
         return board
       } catch (error) {
         throw new Error(
-          `Failed to create canvas board: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to create canvas board: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -114,7 +128,7 @@ export const createCanvasBoardFn = createServerFn({ method: 'POST' })
  * @requires editor
  */
 export const updateCanvasBoardFn = createServerFn({ method: 'POST' })
-  .inputValidator((params: unknown) => {
+  .validator((params: unknown) => {
     const schema = z.object({
       id: z.string().uuid(),
       data: updateCanvasBoardSchema,
@@ -125,12 +139,44 @@ export const updateCanvasBoardFn = createServerFn({ method: 'POST' })
     requireAuth(async ({ user }, params) => {
       const projectId = await getCanvasBoardProjectId(params.id)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
+      await assertFolderInProject(params.data.folderId, projectId as string)
       try {
         const board = await updateCanvasBoard(params.id, params.data)
         return board
       } catch (error) {
         throw new Error(
-          `Failed to update canvas board: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to update canvas board: ${clientErrorMessage(error, 'Unknown error')}`,
+        )
+      }
+    }),
+  )
+
+/**
+ * Change board-level canvas settings (diagram style, flow dots).
+ * Requires EDITOR+ role on the board's project.
+ * @requires editor
+ */
+export const updateCanvasBoardSettingsFn = createServerFn({ method: 'POST' })
+  .validator((params: unknown) => {
+    const schema = z.object({
+      id: z.string().uuid(),
+      settings: canvasBoardSettingsPatchSchema,
+    })
+    return schema.parse(params)
+  })
+  .handler(
+    requireAuth(async ({ user }, params) => {
+      const projectId = await getCanvasBoardProjectId(params.id)
+      await requireServerFnRole(user.id, projectId, 'EDITOR')
+      try {
+        const board = await updateCanvasBoardSettings(
+          params.id,
+          params.settings,
+        )
+        return board
+      } catch (error) {
+        throw new Error(
+          `Failed to update canvas board settings: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -143,7 +189,7 @@ export const updateCanvasBoardFn = createServerFn({ method: 'POST' })
  * @requires editor
  */
 export const deleteCanvasBoardFn = createServerFn({ method: 'POST' })
-  .inputValidator((boardId: string) => {
+  .validator((boardId: string) => {
     const idSchema = z.string().uuid()
     return idSchema.parse(boardId)
   })
@@ -156,7 +202,7 @@ export const deleteCanvasBoardFn = createServerFn({ method: 'POST' })
         return board
       } catch (error) {
         throw new Error(
-          `Failed to delete canvas board: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to delete canvas board: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),

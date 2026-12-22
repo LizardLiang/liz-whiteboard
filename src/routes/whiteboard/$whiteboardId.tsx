@@ -12,9 +12,17 @@ import type { ZoomControls } from '@/components/whiteboard/Toolbar'
 import type { CommentActions } from '@/components/whiteboard/ReactFlowWhiteboard'
 import type { CommentWithAuthor } from '@/data/models'
 import type { ShowMode } from '@/lib/react-flow/types'
+import type { TableHistoryRequest } from '@/components/whiteboard/WhiteboardChangesTab'
+import {
+  insertOptimisticTable,
+  removeOptimisticTable,
+  settleOptimisticTableAfterReload,
+} from '@/lib/react-flow/optimistic-table'
 import { ReactFlowWhiteboard } from '@/components/whiteboard/ReactFlowWhiteboard'
+import { BoardChip, BoardNavFallback } from '@/components/layout/BoardChip'
 import { WhiteboardAccessDenied } from '@/components/whiteboard/WhiteboardAccessDenied'
 import { WhiteboardHistoryPanel } from '@/components/whiteboard/WhiteboardHistoryPanel'
+import { TableHistoryProvider } from '@/components/whiteboard/table-history-context'
 import { WhiteboardCommentsPanel } from '@/components/whiteboard/WhiteboardCommentsPanel'
 import { useCollaboration } from '@/hooks/use-collaboration'
 import { useSqlImport } from '@/hooks/use-sql-import'
@@ -34,6 +42,7 @@ import {
   isUnauthorizedError,
 } from '@/lib/auth/errors'
 import { hasMinimumRole } from '@/lib/auth/permissions'
+import { useT } from '@/lib/i18n/use-t'
 
 /**
  * Whiteboard editor page component
@@ -61,6 +70,7 @@ export const Route = createFileRoute('/whiteboard/$whiteboardId')({
  * Whiteboard Editor component
  */
 function WhiteboardEditor() {
+  const t = useT()
   const { whiteboardId } = Route.useParams()
   const { focusTable } = Route.useSearch()
   const queryClient = useQueryClient()
@@ -80,6 +90,23 @@ function WhiteboardEditor() {
   // ReactFlowWhiteboard, and rendering the panel from within
   // ReactFlowWhiteboard/Toolbar would create a circular import.
   const [historyOpen, setHistoryOpen] = useState(false)
+  // Table menu "View history": open the panel on its Changes tab, filtered to
+  // the table. `seq` re-applies the filter when the same table is asked twice while the
+  // panel stays open.
+  const [tableHistoryRequest, setTableHistoryRequest] =
+    useState<TableHistoryRequest | null>(null)
+  const openTableHistory = useCallback((tableName: string) => {
+    setTableHistoryRequest((prev) => ({
+      tableName,
+      seq: (prev?.seq ?? 0) + 1,
+    }))
+    setHistoryOpen(true)
+  }, [])
+  // Closing the panel drops the request, so the next open starts unfiltered.
+  const handleHistoryOpenChange = useCallback((open: boolean) => {
+    setHistoryOpen(open)
+    if (!open) setTableHistoryRequest(null)
+  }, [])
   // Canvas comments (GH #110) — panel + header badge state owned here for
   // the same circular-import reason as historyOpen above. `comments`/
   // `commentActions` are fed from ReactFlowWhiteboard's onCommentsChange/
@@ -90,9 +117,6 @@ function WhiteboardEditor() {
   const [commentActions, setCommentActions] = useState<CommentActions | null>(
     null,
   )
-  const commentUnreadCount = comments.filter(
-    (c) => c.parentId === null && !c.resolved,
-  ).length
   const [textSource, setTextSource] = useState<string>('')
   const [isTextSyncEnabled] = useState(true)
   // React Flow display mode controls (set via callback)
@@ -139,18 +163,6 @@ function WhiteboardEditor() {
     },
   })
 
-  // SQL DDL import orchestration (Issue #105) — threaded through as a prop to
-  // the Toolbar ReactFlowWhiteboard renders internally. Toolbar's onImportSql
-  // contract discards the resolved summary (void | Promise<void>) —
-  // ImportSqlDialog only needs to know success/failure.
-  const { importDiagram } = useSqlImport(whiteboardId)
-  const handleImportSql = useCallback(
-    async (ast: DiagramAST) => {
-      await importDiagram(ast)
-    },
-    [importDiagram],
-  )
-
   /**
    * Toggle zen mode with the `z` shortcut. Ignored when a modifier is held
    * (so Ctrl/Cmd+Z undo is never hijacked) and while typing in a form field
@@ -182,42 +194,48 @@ function WhiteboardEditor() {
     triggerSessionExpired,
   )
 
+  // SQL DDL import orchestration (Issue #105) — threaded through as a prop to
+  // the Toolbar ReactFlowWhiteboard renders internally. Toolbar's onImportSql
+  // contract discards the resolved summary (void | Promise<void>) —
+  // ImportSqlDialog only needs to know success/failure.
+  // The import's layout pass moves tables and resizes areas; peers learn both
+  // through one table:move:bulk, the event the toolbar Auto Layout also emits.
+  const { importDiagram } = useSqlImport(whiteboardId)
+  const handleImportSql = useCallback(
+    async (ast: DiagramAST) => {
+      await importDiagram(ast, {
+        onLayoutApplied: (positions, areas) => {
+          // The broadcast schema caps positions at 500 per message; an import
+          // can lay out up to 1000 tables, so send the area bounds with the
+          // first chunk and the remaining positions after it.
+          for (let i = 0; i < positions.length; i += 500) {
+            emit('table:move:bulk', {
+              positions: positions.slice(i, i + 500).map((p) => ({
+                tableId: p.id,
+                positionX: p.x,
+                positionY: p.y,
+              })),
+              ...(i === 0 && areas.length > 0 ? { areas } : {}),
+              userId,
+            })
+          }
+        },
+      })
+    },
+    [importDiagram, emit, userId],
+  )
+
   // Mutations
   const createTableMutation = useMutation({
     mutationFn: async (data: CreateTable) => {
       return await createTableFn({ data })
     },
-    onMutate: async (newTable: CreateTable) => {
-      // Optimistic update
-      await queryClient.cancelQueries({
-        queryKey: ['whiteboard', whiteboardId],
-      })
-
-      const previousData = queryClient.getQueryData([
-        'whiteboard',
-        whiteboardId,
-      ])
-
-      // Optimistically add table to cache
-      queryClient.setQueryData(['whiteboard', whiteboardId], (old: any) => {
-        if (!old) return old
-        return {
-          ...old,
-          tables: [
-            ...(old.tables ?? []),
-            {
-              id: 'temp-' + Date.now(),
-              ...newTable,
-              columns: [],
-              outgoingRelationships: [],
-              createdAt: new Date(),
-              updatedAt: new Date(),
-            },
-          ],
-        }
-      })
-
-      return { previousData }
+    onMutate: (newTable: CreateTable) => {
+      // Optimistic insert. No cancelQueries: a running board reload (for
+      // example the reconnect resync) must run to its end.
+      return {
+        tempId: insertOptimisticTable(queryClient, whiteboardId, newTable),
+      }
     },
     // GH #125: no longer re-emits 'table:create' here. That re-submitted the
     // already-persisted row (DB nulls) back through the socket's
@@ -230,26 +248,29 @@ function WhiteboardEditor() {
     // createTableFn's handler (src/lib/diagram-table/handlers.ts), right
     // after persisting — this callback only needs to keep the local caches
     // fresh for the creating client.
-    onSuccess: () => {
+    onSuccess: (_result, _newTable, context) => {
       // Invalidate and refetch
       queryClient.invalidateQueries({
         queryKey: ['whiteboard-page', whiteboardId],
       })
-      queryClient.invalidateQueries({ queryKey: ['whiteboard', whiteboardId] })
+      // When this reload has landed, the real table is in the data; a pending
+      // row that is still there was renamed or deleted by a peer meanwhile.
+      void settleOptimisticTableAfterReload(
+        queryClient,
+        whiteboardId,
+        context.tempId,
+      )
     },
     onError: (err, _newTable, context) => {
       // Rollback on error
-      if (context?.previousData) {
-        queryClient.setQueryData(
-          ['whiteboard', whiteboardId],
-          context.previousData,
-        )
+      if (context) {
+        removeOptimisticTable(queryClient, whiteboardId, context.tempId)
       }
       console.error('Failed to create table:', err)
       toast.error(
         isThrownForbiddenError(err)
-          ? 'You do not have permission to add tables to this whiteboard.'
-          : 'Failed to create table. Please try again.',
+          ? t('whiteboard.page.createTableForbidden')
+          : t('whiteboard.page.createTableFailed'),
       )
     },
   })
@@ -258,22 +279,24 @@ function WhiteboardEditor() {
     mutationFn: async (data: CreateRelationship) => {
       return await createRelationshipFn({ data })
     },
-    onSuccess: (createdRelationship) => {
-      // Emit WebSocket event for other users
-      emit('relationship:create', createdRelationship)
-
-      // Invalidate and refetch
+    // Peers learn of the new relationship from the server function's own
+    // relationship:created broadcast (src/lib/diagram-relationship/handlers.ts).
+    // ['relationships', id] is the query the canvas draws its edges from.
+    onSuccess: () => {
       queryClient.invalidateQueries({
         queryKey: ['whiteboard-page', whiteboardId],
       })
       queryClient.invalidateQueries({ queryKey: ['whiteboard', whiteboardId] })
+      queryClient.invalidateQueries({
+        queryKey: ['relationships', whiteboardId],
+      })
     },
     onError: (err) => {
       console.error('Failed to create relationship:', err)
       toast.error(
         isThrownForbiddenError(err)
-          ? 'You do not have permission to add relationships to this whiteboard.'
-          : 'Failed to create relationship. Please try again.',
+          ? t('whiteboard.page.createRelationshipForbidden')
+          : t('whiteboard.page.createRelationshipFailed'),
       )
     },
   })
@@ -359,10 +382,9 @@ function WhiteboardEditor() {
   // table-creation sync is now handled entirely by
   // useWhiteboardCollaboration's table:created effect + ReactFlowWhiteboard's
   // handleTableCreated, which patch the canvas's own query cache. Removed
-  // rather than reinstated here. The sibling handlers below
-  // (relationship:created, text:updated, whiteboard:restored) share the same
-  // family of non-firing-subscription risk but are explicitly out of scope
-  // for #125 — flagged as a follow-up, not touched in this change.
+  // rather than reinstated here. The relationship:created handler below does
+  // fire live: e2e/coedit-relationship-create.spec.ts proves it against the
+  // prod build.
   useEffect(() => {
     const handleTableMoved = (data: {
       tableId: string
@@ -381,14 +403,14 @@ function WhiteboardEditor() {
             ...old,
             whiteboard: {
               ...old.whiteboard,
-              tables: old.whiteboard.tables.map((t: any) =>
-                t.id === data.tableId
+              tables: old.whiteboard.tables.map((table: any) =>
+                table.id === data.tableId
                   ? {
-                      ...t,
+                      ...table,
                       positionX: data.positionX,
                       positionY: data.positionY,
                     }
-                  : t,
+                  : table,
               ),
             },
           }
@@ -458,8 +480,11 @@ function WhiteboardEditor() {
   // Early returns AFTER all hooks have been called
   if (isLoading) {
     return (
-      <div className="flex items-center justify-center h-full">
-        <p className="text-lg text-muted-foreground">Loading whiteboard...</p>
+      <div className="relative flex items-center justify-center h-full">
+        <BoardNavFallback />
+        <p className="text-lg text-muted-foreground">
+          {t('whiteboard.page.loading')}
+        </p>
       </div>
     )
   }
@@ -469,7 +494,8 @@ function WhiteboardEditor() {
   // FORBIDDEN denial, so it's always an access-denied case.
   if (isUnauthorized) {
     return (
-      <div className="flex items-center justify-center h-full">
+      <div className="relative flex items-center justify-center h-full">
+        <BoardNavFallback />
         <WhiteboardAccessDenied />
       </div>
     )
@@ -483,22 +509,26 @@ function WhiteboardEditor() {
   if (isError) {
     if (classifyQueryFailure({ error: whiteboardPageError }) === 'forbidden') {
       return (
-        <div className="flex items-center justify-center h-full">
+        <div className="relative flex items-center justify-center h-full">
+          <BoardNavFallback />
           <WhiteboardAccessDenied />
         </div>
       )
     }
     return (
-      <div className="flex flex-col items-center justify-center h-full gap-4">
-        <p className="text-lg font-semibold">Failed to load whiteboard</p>
+      <div className="relative flex flex-col items-center justify-center h-full gap-4">
+        <BoardNavFallback />
+        <p className="text-lg font-semibold">
+          {t('whiteboard.page.loadFailed')}
+        </p>
         <p className="text-sm text-muted-foreground">
-          Something went wrong loading this whiteboard. Please try again.
+          {t('whiteboard.page.loadFailedDescription')}
         </p>
         <Link
           to="/"
           className="text-sm text-primary underline underline-offset-4"
         >
-          Back to dashboard
+          {t('common.backToDashboard')}
         </Link>
       </div>
     )
@@ -506,8 +536,11 @@ function WhiteboardEditor() {
 
   if (!whiteboardData) {
     return (
-      <div className="flex items-center justify-center h-full">
-        <p className="text-lg text-muted-foreground">Loading whiteboard...</p>
+      <div className="relative flex items-center justify-center h-full">
+        <BoardNavFallback />
+        <p className="text-lg text-muted-foreground">
+          {t('whiteboard.page.loading')}
+        </p>
       </div>
     )
   }
@@ -519,9 +552,10 @@ function WhiteboardEditor() {
   // .tables/.relationships off an { error, status } payload.
   if (isUnauthorizedError(whiteboardData)) {
     return (
-      <div className="flex items-center justify-center h-full">
+      <div className="relative flex items-center justify-center h-full">
+        <BoardNavFallback />
         <p className="text-lg text-muted-foreground">
-          Your session expired. Please sign in again.
+          {t('whiteboard.page.sessionExpired')}
         </p>
       </div>
     )
@@ -533,16 +567,17 @@ function WhiteboardEditor() {
 
   if (!whiteboard) {
     return (
-      <div className="flex flex-col items-center justify-center h-full gap-4">
-        <p className="text-lg font-semibold">Whiteboard not found</p>
+      <div className="relative flex flex-col items-center justify-center h-full gap-4">
+        <BoardNavFallback />
+        <p className="text-lg font-semibold">{t('whiteboard.page.notFound')}</p>
         <p className="text-sm text-muted-foreground">
-          This whiteboard does not exist or you don't have access to it.
+          {t('whiteboard.page.notFoundDescription')}
         </p>
         <Link
           to="/"
           className="text-sm text-primary underline underline-offset-4"
         >
-          Back to dashboard
+          {t('common.backToDashboard')}
         </Link>
       </div>
     )
@@ -550,74 +585,53 @@ function WhiteboardEditor() {
 
   return (
     <div className="flex flex-col h-full bg-background">
-      {/* Header — hidden in zen mode */}
-      {!isZenMode && (
-        <div className="flex items-center justify-between px-4 py-2 border-b">
-          <h1 className="text-xl font-semibold">{whiteboard.name}</h1>
-          <div className="flex items-center gap-2">
-            {commentUnreadCount > 0 && (
-              <span
-                className="rounded-full bg-destructive px-2 py-0.5 text-xs font-medium text-destructive-foreground"
-                title={`${commentUnreadCount} unresolved comment thread${commentUnreadCount === 1 ? '' : 's'}`}
-              >
-                {commentUnreadCount} unresolved
-              </span>
-            )}
-            <span
-              className={`text-sm ${
-                connectionState === 'connected'
-                  ? 'text-green-600'
-                  : connectionState === 'connecting'
-                    ? 'text-yellow-600'
-                    : 'text-red-600'
-              }`}
-            >
-              {connectionState === 'connected'
-                ? 'Connected'
-                : connectionState === 'connecting'
-                  ? 'Connecting...'
-                  : 'Disconnected'}
-            </span>
-          </div>
-        </div>
-      )}
-
       {/* Whiteboard canvas */}
       <div className="flex-1 flex flex-col overflow-hidden">
-        {/* Canvas — React Flow renders its own Toolbar internally. */}
+        {/* Canvas — React Flow renders its own floating dock internally. */}
         <div className="flex-1 overflow-hidden relative">
-          <ReactFlowWhiteboard
-            // S3 (Hermes code review): `key` forces a full remount on
-            // board switch (client-side navigation reuses this route
-            // component across different `whiteboardId`s) rather than
-            // letting `useWhiteboardShapes`'s local state carry the
-            // PREVIOUS board's shapes/connectors across the switch — the
-            // cache-sync effect added for FR-035a would otherwise write
-            // that stale data into the NEW board's `['shapes', newId]`
-            // query cache for one render cycle before its own fetch
-            // resolves. Self-healing either way (confirmed by Hermes),
-            // but eliminating the possibility outright is cheap and
-            // correct: a different `whiteboardId` is a materially
-            // different canvas, not a prop update to an existing one.
-            key={whiteboardId}
-            whiteboardId={whiteboardId}
-            userId={userId}
-            showMinimap={whiteboard.tables.length > 0}
-            showControls={true}
-            nodesDraggable={canEdit}
-            focusTableId={focusTable}
-            viewerRole={viewerRole}
-            onCreateTable={handleCreateTable}
-            onCreateRelationship={handleCreateRelationship}
-            onImportSql={handleImportSql}
-            onDisplayModeReady={handleDisplayModeReady}
-            onZoomControlsReady={handleZoomControlsReady}
-            onZoomChange={handleZoomChange}
-            onOpenHistory={() => setHistoryOpen(true)}
-            onOpenComments={() => setCommentsOpen(true)}
-            onCommentsChange={setComments}
-            onCommentActionsReady={setCommentActions}
-          />
+          {!isZenMode && (
+            <BoardChip
+              boardId={whiteboardId}
+              boardName={whiteboard.name}
+              connectionState={connectionState}
+            />
+          )}
+          <TableHistoryProvider value={openTableHistory}>
+            <ReactFlowWhiteboard
+              // S3 (Hermes code review): `key` forces a full remount on
+              // board switch (client-side navigation reuses this route
+              // component across different `whiteboardId`s) rather than
+              // letting `useWhiteboardShapes`'s local state carry the
+              // PREVIOUS board's shapes/connectors across the switch — the
+              // cache-sync effect added for FR-035a would otherwise write
+              // that stale data into the NEW board's `['shapes', newId]`
+              // query cache for one render cycle before its own fetch
+              // resolves. Self-healing either way (confirmed by Hermes),
+              // but eliminating the possibility outright is cheap and
+              // correct: a different `whiteboardId` is a materially
+              // different canvas, not a prop update to an existing one.
+              key={whiteboardId}
+              whiteboardId={whiteboardId}
+              userId={userId}
+              showMinimap={whiteboard.tables.length > 0}
+              // The dock carries zoom; zen mode hides the dock, so React Flow's
+              // own controls take over there.
+              showControls={isZenMode}
+              nodesDraggable={canEdit}
+              focusTableId={focusTable}
+              viewerRole={viewerRole}
+              onCreateTable={handleCreateTable}
+              onCreateRelationship={handleCreateRelationship}
+              onImportSql={handleImportSql}
+              onDisplayModeReady={handleDisplayModeReady}
+              onZoomControlsReady={handleZoomControlsReady}
+              onZoomChange={handleZoomChange}
+              onOpenHistory={() => setHistoryOpen(true)}
+              onOpenComments={() => setCommentsOpen(true)}
+              onCommentsChange={setComments}
+              onCommentActionsReady={setCommentActions}
+            />
+          </TableHistoryProvider>
         </div>
       </div>
 
@@ -628,7 +642,8 @@ function WhiteboardEditor() {
         whiteboardId={whiteboardId}
         viewerRole={viewerRole}
         open={historyOpen}
-        onOpenChange={setHistoryOpen}
+        onOpenChange={handleHistoryOpenChange}
+        tableRequest={tableHistoryRequest}
       />
 
       {/* Canvas comments panel (GH #110) */}

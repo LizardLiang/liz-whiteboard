@@ -48,8 +48,9 @@
 // its own public route, both covered by the last describe block below.
 import { execFileSync } from 'node:child_process'
 import { expect, test } from '@playwright/test'
-import { BASE_URL, E2E_VIEWER_USER, IDS, STORAGE_STATE } from './fixtures'
-import { signIn } from './helpers'
+import { settle, trackAcks } from './canvas-helpers'
+import { BASE_URL, IDS, STORAGE_STATE, markTourSeen } from './fixtures'
+import { openViewerPage } from './viewer-session'
 import type { Browser, Page } from '@playwright/test'
 
 const BOARD_URL = `/canvas/${IDS.canvasBoard}`
@@ -100,6 +101,7 @@ async function engine(page: Page): Promise<EngineState> {
 
 /** Wait for the board to mount and publish its state. */
 async function openBoard(page: Page, url = BOARD_URL): Promise<EngineState> {
+  trackAcks(page)
   await page.goto(url)
   await page.waitForSelector('canvas')
   await page.waitForFunction(() => window.__canvasEngine !== undefined, null, {
@@ -220,46 +222,10 @@ function byId(state: EngineState, id: string) {
 
 /** Mirrors global-setup.ts's login flow — real form, cookie is ground truth. */
 async function loginAsViewer(browser: Browser): Promise<Page> {
-  // An EXPLICITLY empty storage state is load-bearing. `browser.newContext()`
-  // here picks up the config's ADMIN `use.storageState`, so without this the
-  // context arrives already signed in as the owner: /login redirects away, the
-  // credentials below never take effect, and the cookie check passes on its
-  // first iteration against the OWNER's cookie. The test then asserts
-  // "read-only" against a session that can edit everything, and fails in a way
-  // that looks like a permissions bug in the app.
-  const context = await browser.newContext({
-    baseURL: BASE_URL,
-    storageState: { cookies: [], origins: [] },
-  })
-  const page = await context.newPage()
-
-  await signIn(page, E2E_VIEWER_USER)
-
-  // Wait for the session cookie rather than any redirect — global-setup.ts
-  // records the same rationale: the post-login client redirect can bounce, so
-  // the cookie, not the URL, is the ground truth.
-  const deadline = Date.now() + 15_000
-  while (Date.now() < deadline) {
-    const cookies = await context.cookies()
-    if (cookies.some((c) => c.name === 'session_token' && c.value.length > 0)) {
-      // Hand back a FRESH page in the now-authenticated context rather than
-      // the one that submitted the form.
-      //
-      // The app bounces back to `/login?redirect=%2F` after sign-in (the
-      // known, pre-existing redirect bounce global-setup.ts documents) and
-      // then client-redirects again. Navigating that page supersedes the
-      // in-flight navigation and Playwright reports `net::ERR_ABORTED`, which
-      // reads like a broken route rather than a race — and `networkidle` does
-      // not settle it, because the redirect is client-side. A brand-new page
-      // in the same context carries the session cookie and has no pending
-      // navigation to lose to.
-      const fresh = await context.newPage()
-      await page.close()
-      return fresh
-    }
-    await page.waitForTimeout(250)
-  }
-  throw new Error('viewer login failed: session_token cookie was never set')
+  // No form login here: global-setup.ts logs the viewer in once per stack and
+  // saves the session. A form login per test spent the login IP limiter (30
+  // per 15 min, one shared bucket per server process). See viewer-session.ts.
+  return openViewerPage(browser)
 }
 
 // ── regressions that shipped green and were only caught by hand ─────────────
@@ -319,7 +285,7 @@ test.describe('regressions', () => {
       .not.toBeNull()
 
     await page.keyboard.press('Escape')
-    await page.waitForTimeout(800)
+    await settle(page)
 
     const after = await openBoard(page)
     const created = after.elements.filter(
@@ -368,22 +334,26 @@ test.describe('draw, move, persist', () => {
   test('moves an element and the move survives a reload', async ({ page }) => {
     await openBoard(page)
 
+    // The drop keeps every edge and centre line of the rectangle more than
+    // the 6 px alignment tolerance away from the seeded text's lines (x 300,
+    // 420, 540; y 520, 544, 568), so no guide snaps it and the stored
+    // position is the plain drag offset.
     await dragMouse(
       page,
       await worldToPage(page, { x: 400, y: 370 }), // inside canvasRect
-      await worldToPage(page, { x: 700, y: 620 }),
+      await worldToPage(page, { x: 700, y: 720 }),
     )
 
     await expect
       .poll(async () => byId(await engine(page), IDS.canvasRect)?.x ?? 0)
       .toBeGreaterThan(500)
-    await page.waitForTimeout(800)
+    await settle(page)
 
     const after = await openBoard(page)
     const moved = byId(after, IDS.canvasRect)!
-    // Dragged by +300/+250 world units from 300,300.
+    // Dragged by +300/+350 world units from 300,300.
     expect(moved.x).toBeCloseTo(600, 0)
-    expect(moved.y).toBeCloseTo(550, 0)
+    expect(moved.y).toBeCloseTo(650, 0)
     // Geometry must not drift while moving.
     expect(moved.width).toBeCloseTo(200, 0)
     expect(moved.height).toBeCloseTo(140, 0)
@@ -400,7 +370,7 @@ test.describe('draw, move, persist', () => {
       .toEqual([IDS.canvasRect])
 
     await page.keyboard.press('Delete')
-    await page.waitForTimeout(800)
+    await settle(page)
 
     const after = await openBoard(page)
     expect(byId(after, IDS.canvasRect)).toBeUndefined()
@@ -421,22 +391,25 @@ test.describe('selection and transform', () => {
       .toBe(1)
 
     // The south-east grip sits ON the element's bottom-right corner in SCREEN
-    // space, a constant 8px regardless of zoom (plan decision B7).
+    // space, a constant 8px regardless of zoom (plan decision B7). The drop
+    // keeps the moving edges and centre lines more than the 6 px alignment
+    // tolerance away from the seeded text's lines (x 300, 420, 540; y 520,
+    // 544, 568), so no guide snaps the new size.
     await dragMouse(
       page,
       await worldToPage(page, { x: 500, y: 440 }),
-      await worldToPage(page, { x: 620, y: 540 }),
+      await worldToPage(page, { x: 640, y: 600 }),
     )
 
     await expect
       .poll(async () => byId(await engine(page), IDS.canvasRect)?.width ?? 0)
       .toBeGreaterThan(280)
-    await page.waitForTimeout(800)
+    await settle(page)
 
     const after = await openBoard(page)
     const resized = byId(after, IDS.canvasRect)!
-    expect(resized.width).toBeCloseTo(320, 0)
-    expect(resized.height).toBeCloseTo(240, 0)
+    expect(resized.width).toBeCloseTo(340, 0)
+    expect(resized.height).toBeCloseTo(300, 0)
     // Resizing from the SE corner must not move the origin.
     expect(resized.x).toBeCloseTo(300, 0)
     expect(resized.y).toBeCloseTo(300, 0)
@@ -754,8 +727,11 @@ test.describe('touch input', () => {
     const page = await context.newPage()
     try {
       await openBoard(page)
+      // The drop keeps the rectangle's lines more than the 6 px alignment
+      // tolerance away from the seeded text's lines (x 300, 420, 540; y 520,
+      // 544, 568), so the stored position is the plain drag offset.
       const from = await worldToPage(page, { x: 400, y: 370 })
-      const to = await worldToPage(page, { x: 650, y: 570 })
+      const to = await worldToPage(page, { x: 650, y: 720 })
 
       const cdp = await context.newCDPSession(page)
       const touch = (x: number, y: number) => [{ x, y, id: 1 }]
@@ -772,6 +748,16 @@ test.describe('touch input', () => {
           ),
         })
       }
+      // Let two frames pass so the browser delivers the last touchMove as a
+      // pointermove before the lift. Pointer moves are coalesced to one per
+      // frame; under load a touchEnd sent straight after the loop can win,
+      // and the drop then lands one step short.
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          ),
+      )
       await cdp.send('Input.dispatchTouchEvent', {
         type: 'touchEnd',
         touchPoints: [],
@@ -782,7 +768,7 @@ test.describe('touch input', () => {
         .toBeCloseTo(550, 0)
       await expect
         .poll(async () => byId(await engine(page), IDS.canvasRect)?.y ?? 0)
-        .toBeCloseTo(500, 0)
+        .toBeCloseTo(650, 0)
     } finally {
       await context.close()
     }
@@ -804,6 +790,7 @@ async function anonymousPage(browser: Browser): Promise<Page> {
     baseURL: BASE_URL,
     storageState: { cookies: [], origins: [] },
   })
+  await markTourSeen(context)
   return context.newPage()
 }
 

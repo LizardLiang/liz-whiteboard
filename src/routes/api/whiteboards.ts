@@ -3,6 +3,7 @@
 
 import { createServerFn } from '@tanstack/react-start'
 import { z } from 'zod'
+import { clientErrorMessage } from '@/lib/client-error'
 import {
   createWhiteboard,
   deleteWhiteboard,
@@ -15,8 +16,10 @@ import {
   updateWhiteboardTextSource,
 } from '@/data/whiteboard'
 import {
+  MAX_TEXT_SOURCE_LENGTH,
   canvasStateSchema,
   createWhiteboardSchema,
+  recentBoardsLimitSchema,
   updateWhiteboardSchema,
 } from '@/data/schema'
 import { requireAuth } from '@/lib/auth/middleware'
@@ -27,7 +30,10 @@ import {
   getWhiteboardProjectId,
 } from '@/data/resolve-project'
 import { db } from '@/db'
-import { requireServerFnRole } from '@/lib/auth/require-role'
+import {
+  assertFolderInProject,
+  requireServerFnRole,
+} from '@/lib/auth/require-role'
 
 /**
  * Get all whiteboards in a project
@@ -36,7 +42,7 @@ import { requireServerFnRole } from '@/lib/auth/require-role'
  * @requires viewer
  */
 export const getWhiteboardsByProject = createServerFn({ method: 'GET' })
-  .inputValidator((projectId: string) => {
+  .validator((projectId: string) => {
     const idSchema = z.string().uuid()
     return idSchema.parse(projectId)
   })
@@ -55,7 +61,7 @@ export const getWhiteboardsByProject = createServerFn({ method: 'GET' })
         return whiteboards
       } catch (error) {
         throw new Error(
-          `Failed to fetch whiteboards: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to fetch whiteboards: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -68,7 +74,7 @@ export const getWhiteboardsByProject = createServerFn({ method: 'GET' })
  * @requires viewer
  */
 export const getWhiteboardsByFolder = createServerFn({ method: 'GET' })
-  .inputValidator((folderId: string) => {
+  .validator((folderId: string) => {
     const idSchema = z.string().uuid()
     return idSchema.parse(folderId)
   })
@@ -91,7 +97,7 @@ export const getWhiteboardsByFolder = createServerFn({ method: 'GET' })
         return whiteboards
       } catch (error) {
         throw new Error(
-          `Failed to fetch whiteboards: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to fetch whiteboards: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -105,7 +111,7 @@ export const getWhiteboardsByFolder = createServerFn({ method: 'GET' })
  * @requires viewer
  */
 export const getWhiteboard = createServerFn({ method: 'GET' })
-  .inputValidator((whiteboardId: string) => {
+  .validator((whiteboardId: string) => {
     const idSchema = z.string().uuid()
     return idSchema.parse(whiteboardId)
   })
@@ -131,7 +137,7 @@ export const getWhiteboard = createServerFn({ method: 'GET' })
         return whiteboard
       } catch (error) {
         throw new Error(
-          `Failed to fetch whiteboard: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to fetch whiteboard: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -144,7 +150,7 @@ export const getWhiteboard = createServerFn({ method: 'GET' })
  * @requires viewer
  */
 export const getWhiteboardById = createServerFn({ method: 'GET' })
-  .inputValidator((whiteboardId: string) => {
+  .validator((whiteboardId: string) => {
     const idSchema = z.string().uuid()
     return idSchema.parse(whiteboardId)
   })
@@ -170,7 +176,7 @@ export const getWhiteboardById = createServerFn({ method: 'GET' })
         return whiteboard
       } catch (error) {
         throw new Error(
-          `Failed to fetch whiteboard: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to fetch whiteboard: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -183,16 +189,17 @@ export const getWhiteboardById = createServerFn({ method: 'GET' })
  * @requires editor
  */
 export const createWhiteboardFn = createServerFn({ method: 'POST' })
-  .inputValidator((data: unknown) => createWhiteboardSchema.parse(data))
+  .validator((data: unknown) => createWhiteboardSchema.parse(data))
   .handler(
     requireAuth(async ({ user }, data) => {
       await requireServerFnRole(user.id, data.projectId, 'EDITOR')
+      await assertFolderInProject(data.folderId, data.projectId)
       try {
         const whiteboard = await createWhiteboard(data)
         return whiteboard
       } catch (error) {
         throw new Error(
-          `Failed to create whiteboard: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to create whiteboard: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -205,7 +212,7 @@ export const createWhiteboardFn = createServerFn({ method: 'POST' })
  * @requires editor
  */
 export const updateWhiteboardFn = createServerFn({ method: 'POST' })
-  .inputValidator((params: unknown) => {
+  .validator((params: unknown) => {
     const schema = z.object({
       id: z.string().uuid(),
       data: updateWhiteboardSchema,
@@ -216,12 +223,13 @@ export const updateWhiteboardFn = createServerFn({ method: 'POST' })
     requireAuth(async ({ user }, params) => {
       const projectId = await getWhiteboardProjectId(params.id)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
+      await assertFolderInProject(params.data.folderId, projectId as string)
       try {
         const whiteboard = await updateWhiteboard(params.id, params.data)
         return whiteboard
       } catch (error) {
         throw new Error(
-          `Failed to update whiteboard: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to update whiteboard: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -234,7 +242,7 @@ export const updateWhiteboardFn = createServerFn({ method: 'POST' })
  * @requires editor
  */
 export const updateCanvasState = createServerFn({ method: 'POST' })
-  .inputValidator((params: unknown) => {
+  .validator((params: unknown) => {
     const schema = z.object({
       id: z.string().uuid(),
       canvasState: canvasStateSchema,
@@ -253,7 +261,7 @@ export const updateCanvasState = createServerFn({ method: 'POST' })
         return whiteboard
       } catch (error) {
         throw new Error(
-          `Failed to update canvas state: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to update canvas state: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -266,10 +274,10 @@ export const updateCanvasState = createServerFn({ method: 'POST' })
  * @requires editor
  */
 export const updateTextSource = createServerFn({ method: 'POST' })
-  .inputValidator((params: unknown) => {
+  .validator((params: unknown) => {
     const schema = z.object({
       id: z.string().uuid(),
-      textSource: z.string(),
+      textSource: z.string().max(MAX_TEXT_SOURCE_LENGTH),
     })
     return schema.parse(params)
   })
@@ -285,7 +293,7 @@ export const updateTextSource = createServerFn({ method: 'POST' })
         return whiteboard
       } catch (error) {
         throw new Error(
-          `Failed to update text source: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to update text source: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -299,7 +307,7 @@ export const updateTextSource = createServerFn({ method: 'POST' })
  * @requires editor
  */
 export const deleteWhiteboardFn = createServerFn({ method: 'POST' })
-  .inputValidator((whiteboardId: string) => {
+  .validator((whiteboardId: string) => {
     const idSchema = z.string().uuid()
     return idSchema.parse(whiteboardId)
   })
@@ -312,7 +320,7 @@ export const deleteWhiteboardFn = createServerFn({ method: 'POST' })
         return whiteboard
       } catch (error) {
         throw new Error(
-          `Failed to delete whiteboard: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to delete whiteboard: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -341,7 +349,7 @@ export interface RecentBoardRow {
  * @requires authenticated
  */
 export const getRecentWhiteboards = createServerFn({ method: 'GET' })
-  .inputValidator((limit: number = 10) => limit)
+  .validator((limit: unknown = 10) => recentBoardsLimitSchema.parse(limit))
   .handler(
     requireAuth(async ({ user }, limit) => {
       try {
@@ -389,7 +397,7 @@ export const getRecentWhiteboards = createServerFn({ method: 'GET' })
         return boards
       } catch (error) {
         throw new Error(
-          `Failed to fetch recent whiteboards: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to fetch recent whiteboards: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),

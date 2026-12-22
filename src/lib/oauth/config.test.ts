@@ -130,7 +130,7 @@ describe('publishedAddress: only the parsed address is published (R20-8)', () =>
   const at = (value: string | undefined) =>
     publishedAddress('OAUTH_ISSUER', 'http://localhost:3000', {
       OAUTH_ISSUER: value,
-    } as NodeJS.ProcessEnv)
+    })
 
   it('treats an empty or blank value as unset', () => {
     expect(at('')).toBe('http://localhost:3000')

@@ -40,7 +40,38 @@ const SERVER_SNAPSHOT: PerfSnapshot = {
   hideEdges: false,
 }
 
-export function PerfTrackerPanel() {
+export interface PerfTrackerPanelProps {
+  /** Live viewport zoom, seeds the tracker's pan/zoom baseline on Record. */
+  getZoom: () => number
+  /** Element count stamped into the report's meta.tableCount. */
+  getItemCount: () => number
+  /**
+   * Show the "Edges: on/off" ablation toggle. Only the React Flow board has an
+   * edge layer to drop; canvas boards pass false so the button is not offered
+   * where it does nothing.
+   */
+  showEdgeToggle?: boolean
+}
+
+/**
+ * The panel for a React Flow board. It reads zoom and node count from the
+ * React Flow instance, so it must render inside the React Flow provider.
+ */
+export function ReactFlowPerfTrackerPanel() {
+  const { getZoom } = useReactFlow()
+  return (
+    <PerfTrackerPanel
+      getZoom={getZoom}
+      getItemCount={() => document.querySelectorAll('.react-flow__node').length}
+    />
+  )
+}
+
+export function PerfTrackerPanel({
+  getZoom,
+  getItemCount,
+  showEdgeToggle = true,
+}: PerfTrackerPanelProps) {
   const [fps, setFps] = useState(0)
   const [frameTimeMs, setFrameTimeMs] = useState(0)
   const [gesture, setGesture] = useState<Gesture>('idle')
@@ -48,10 +79,8 @@ export function PerfTrackerPanel() {
     renders: 0,
     setNodesCalls: 0,
   })
+  const [liveStats, setLiveStats] = useState({ avg: 0, low1: 0 })
   const frameTimestampsRef = useRef<Array<number>>([])
-  // Live viewport zoom — passed to startRecording so noteMove's first-move
-  // pan/zoom disambiguation has a real baseline (avoids first-move mis-tag).
-  const { getZoom } = useReactFlow()
 
   // isRecording flips rarely (start/stop) — cheap to source from the store.
   const isRecording = useSyncExternalStore(
@@ -97,6 +126,10 @@ export function PerfTrackerPanel() {
           renders: live.renders,
           setNodesCalls: live.setNodesCalls,
         })
+        if (live.isRecording) {
+          const { fps: recorded } = perfTracker.getLiveStats()
+          setLiveStats({ avg: recorded.avg, low1: recorded.low1 })
+        }
       }
 
       rafId = requestAnimationFrame(tick)
@@ -115,11 +148,9 @@ export function PerfTrackerPanel() {
       perfTracker.downloadReport(report)
       return
     }
-    const tableCount =
-      typeof document !== 'undefined'
-        ? document.querySelectorAll('.react-flow__node').length
-        : 0
-    perfTracker.startRecording({ tableCount, zoom: getZoom() })
+    // Live zoom gives noteMove's first-move pan/zoom disambiguation a real
+    // baseline (avoids first-move mis-tag).
+    perfTracker.startRecording({ tableCount: getItemCount(), zoom: getZoom() })
   }
 
   return (
@@ -150,19 +181,21 @@ export function PerfTrackerPanel() {
           record-with-edges vs record-without-edges pair attributes pan/zoom
           cost to the edges. Only the main canvas honors it (its
           `enableEdgeAblation` prop); the focus overlay ignores it. */}
-      <button
-        type="button"
-        data-testid="perf-tracker-hide-edges"
-        aria-pressed={hideEdges}
-        onClick={() => perfTracker.setHideEdges(!hideEdges)}
-        className={`nodrag nowheel pointer-events-auto flex cursor-pointer items-center gap-1 rounded border border-[var(--rf-table-border,#404040)] bg-[var(--rf-table-header-bg,#1a1a1a)] px-1.5 py-0.5 font-semibold ${
-          hideEdges
-            ? 'text-[#eab308]'
-            : 'text-[var(--rf-table-header-text,#9ca3af)]'
-        }`}
-      >
-        {hideEdges ? 'Edges: off' : 'Edges: on'}
-      </button>
+      {showEdgeToggle && (
+        <button
+          type="button"
+          data-testid="perf-tracker-hide-edges"
+          aria-pressed={hideEdges}
+          onClick={() => perfTracker.setHideEdges(!hideEdges)}
+          className={`nodrag nowheel pointer-events-auto flex cursor-pointer items-center gap-1 rounded border border-[var(--rf-table-border,#404040)] bg-[var(--rf-table-header-bg,#1a1a1a)] px-1.5 py-0.5 font-semibold ${
+            hideEdges
+              ? 'text-[#eab308]'
+              : 'text-[var(--rf-table-header-text,#9ca3af)]'
+          }`}
+        >
+          {hideEdges ? 'Edges: off' : 'Edges: on'}
+        </button>
+      )}
 
       <div className="nodrag nowheel pointer-events-auto min-w-32 rounded border border-[var(--rf-table-border,#404040)] bg-[var(--rf-table-header-bg,#1a1a1a)] px-2 py-1 text-right">
         <div className="font-semibold" style={{ color: fpsColor(fps) }}>
@@ -177,6 +210,12 @@ export function PerfTrackerPanel() {
             className="mt-1 border-t border-[var(--rf-table-border,#404040)] pt-1 text-[var(--rf-table-header-text,#9ca3af)] opacity-[0.85]"
           >
             <div>gesture: {gesture}</div>
+            <div data-testid="perf-tracker-avg">
+              avg: {liveStats.avg.toFixed(1)} fps
+            </div>
+            <div data-testid="perf-tracker-low1">
+              1% low: {liveStats.low1.toFixed(1)} fps
+            </div>
             <div>renders: {liveCounters.renders}</div>
             <div>setNodes: {liveCounters.setNodesCalls}</div>
           </div>

@@ -447,7 +447,7 @@ describe('entitiesToText', () => {
       },
     ]
 
-    const text = entitiesToText(tables, relationships as any)
+    const text = entitiesToText(tables, relationships)
     expect(text).not.toContain('->')
   })
 })
@@ -500,5 +500,39 @@ Users.id -> Orders.user_id (one-to-many)
     // Verify structure matches
     expect(reparsed.ast?.tables).toHaveLength(2)
     expect(reparsed.ast?.relationships).toHaveLength(1)
+  })
+})
+
+describe('nvarchar and nchar types', () => {
+  it('parses nvarchar and nchar and round-trips them through entitiesToText', () => {
+    const result = parseDiagram(`table T {
+  a nvarchar
+  b nchar
+}`)
+    expect(result.success).toBe(true)
+    const columns = result.ast!.tables[0].columns
+    expect(columns.map((c) => c.dataType)).toEqual(['nvarchar', 'nchar'])
+    const text = entitiesToText(
+      [
+        {
+          name: 'T',
+          columns: columns.map((c) => ({
+            name: c.name,
+            dataType: c.dataType,
+            isPrimaryKey: false,
+            isForeignKey: false,
+            isUnique: false,
+            isNullable: false,
+          })),
+        },
+      ],
+      [],
+    )
+    const again = parseDiagram(text)
+    expect(again.success).toBe(true)
+    expect(again.ast!.tables[0].columns.map((c) => c.dataType)).toEqual([
+      'nvarchar',
+      'nchar',
+    ])
   })
 })

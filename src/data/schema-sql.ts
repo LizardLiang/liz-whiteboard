@@ -17,6 +17,9 @@ CREATE TABLE IF NOT EXISTS "User" (
     "username" TEXT NOT NULL,
     "email" TEXT NOT NULL,
     "passwordHash" TEXT NOT NULL,
+    -- failedLoginAttempts and lockedUntil are legacy and unused: login no longer
+    -- locks accounts (a per-email Turnstile challenge replaced the lock). Boot
+    -- cannot drop columns, so they stay.
     "failedLoginAttempts" INTEGER NOT NULL DEFAULT 0,
     "lockedUntil" DATETIME,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -82,6 +85,8 @@ CREATE TABLE IF NOT EXISTS "DiagramTable" (
     "whiteboardId" TEXT NOT NULL,
     "name" TEXT NOT NULL,
     "description" TEXT,
+    -- Table 中文名稱 for the table-definition export.
+    "displayName" TEXT,
     "positionX" REAL,
     "positionY" REAL,
     "width" REAL,
@@ -109,6 +114,11 @@ CREATE TABLE IF NOT EXISTS "Column" (
     "isUnique" BOOLEAN NOT NULL DEFAULT false,
     "isNullable" BOOLEAN NOT NULL DEFAULT false,
     "description" TEXT,
+    -- Table-definition export fields (檔案定義表): 中文名稱, 長度, 初始值, 代碼檔.
+    "displayName" TEXT,
+    "length" TEXT,
+    "defaultValue" TEXT,
+    "codeTable" TEXT,
     "order" INTEGER NOT NULL DEFAULT 0,
     -- Set on the stub columns of a cross-file reference node (LizMeter #83):
     -- the id of the column in the source file this stub mirrors. Not a foreign
@@ -153,6 +163,9 @@ CREATE TABLE IF NOT EXISTS "CollaborationSession" (
 CREATE UNIQUE INDEX IF NOT EXISTS "User_username_key" ON "User"("username");
 CREATE UNIQUE INDEX IF NOT EXISTS "User_email_key" ON "User"("email");
 CREATE INDEX IF NOT EXISTS "User_email_idx" ON "User"("email");
+-- Case-insensitive lookups (findUserByEmail uses lower(email)). Non-unique on
+-- purpose: existing rows may differ only by case and must not break boot.
+CREATE INDEX IF NOT EXISTS "User_email_lower_idx" ON "User"(lower("email"));
 CREATE UNIQUE INDEX IF NOT EXISTS "Session_tokenHash_key" ON "Session"("tokenHash");
 CREATE INDEX IF NOT EXISTS "Session_userId_idx" ON "Session"("userId");
 CREATE INDEX IF NOT EXISTS "Session_expiresAt_idx" ON "Session"("expiresAt");
@@ -199,7 +212,7 @@ CREATE TABLE IF NOT EXISTS "OauthRefreshToken" (
     -- supersededAt] for the generations still answered inside the grace window,
     -- "familyCreatedAt" when the family began (the 90-day limit counts from it). All
     -- three are NULL on a legacy row, which is one token stored by its hash.
-    -- "appKey" is grantKeyFor(clientId) on every row; revoke, the per-app cap and
+    -- "appKey" is appKeyFor(clientId) on every row; revoke, the per-app cap and
     -- the Settings listing match by equality on it. See src/lib/oauth/tokens.ts.
     "gen"             INTEGER,
     "superseded"      TEXT,
@@ -239,7 +252,7 @@ CREATE INDEX IF NOT EXISTS "OauthClient_lastAuthorizedAt_idx" ON "OauthClient"("
 -- — they auto-approve and never reach the consent branch.
 CREATE TABLE IF NOT EXISTS "OauthGrant" (
     "userId"     TEXT    NOT NULL,
-    -- Grant key: a CIMD document ORIGIN, or a static/DCR client id verbatim.
+    -- Grant key: CIMD full client_id + "#" + redirect_uris hash (legacy rows: origin), or a static/DCR client id verbatim.
     -- See src/lib/oauth/grants.ts (grantKeyFor).
     "clientId"   TEXT    NOT NULL,
     "scope"      TEXT    NOT NULL,
@@ -374,6 +387,31 @@ CREATE TABLE IF NOT EXISTS "WhiteboardSnapshot" (
 CREATE INDEX IF NOT EXISTS "WhiteboardSnapshot_whiteboardId_idx" ON "WhiteboardSnapshot"("whiteboardId");
 CREATE INDEX IF NOT EXISTS "WhiteboardSnapshot_whiteboardId_createdAt_idx" ON "WhiteboardSnapshot"("whiteboardId", "createdAt");
 
+CREATE TABLE IF NOT EXISTS "SchemaChangeEvent" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "whiteboardId" TEXT NOT NULL,
+    "batchId" TEXT,
+    "batchKind" TEXT,
+    "actorUserId" TEXT,
+    "actorName" TEXT NOT NULL,
+    "viaAgent" INTEGER NOT NULL DEFAULT 0,
+    "category" TEXT NOT NULL,
+    "entityType" TEXT NOT NULL,
+    "action" TEXT NOT NULL,
+    "entityId" TEXT NOT NULL,
+    "entityName" TEXT,
+    "tableId" TEXT,
+    "tableName" TEXT,
+    "before" JSONB,
+    "after" JSONB,
+    "createdAt" INTEGER NOT NULL DEFAULT (unixepoch('now') * 1000),
+    CONSTRAINT "SchemaChangeEvent_whiteboardId_fkey" FOREIGN KEY ("whiteboardId") REFERENCES "Whiteboard" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT "SchemaChangeEvent_actorUserId_fkey" FOREIGN KEY ("actorUserId") REFERENCES "User" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+);
+CREATE INDEX IF NOT EXISTS "SchemaChangeEvent_whiteboardId_createdAt_idx" ON "SchemaChangeEvent"("whiteboardId", "createdAt");
+CREATE INDEX IF NOT EXISTS "SchemaChangeEvent_whiteboardId_tableId_idx" ON "SchemaChangeEvent"("whiteboardId", "tableId");
+CREATE INDEX IF NOT EXISTS "SchemaChangeEvent_batchId_idx" ON "SchemaChangeEvent"("batchId");
+
 CREATE TABLE IF NOT EXISTS "Comment" (
     "id" TEXT NOT NULL PRIMARY KEY,
     "whiteboardId" TEXT NOT NULL,
@@ -411,6 +449,7 @@ CREATE TABLE IF NOT EXISTS "CanvasBoard" (
     "folderId"  TEXT,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" DATETIME NOT NULL,
+    "settings"  JSONB,
     CONSTRAINT "CanvasBoard_projectId_fkey" FOREIGN KEY ("projectId")
         REFERENCES "Project" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT "CanvasBoard_folderId_fkey" FOREIGN KEY ("folderId")
@@ -459,6 +498,33 @@ CREATE INDEX IF NOT EXISTS "CanvasElement_boardId_idx" ON "CanvasElement"("board
 -- Elements are always read back in paint order, so the board+z pair is the
 -- index the list query actually uses.
 CREATE INDEX IF NOT EXISTS "CanvasElement_boardId_zIndex_idx" ON "CanvasElement"("boardId", "zIndex");
+
+-- Uploaded image bytes for the canvas "image" element kind. One row per
+-- uploaded file; an image element stores only this row's id in its props, so
+-- the element rows and the socket stay small. The bytes are immutable once
+-- written, and a row is kept after the element that points at it is deleted
+-- so that undo can bring the element back. Rows go away with their board.
+-- "createdByUserId" is nullable and SET NULL on user delete: removing a user
+-- must not remove pictures other people still see on the board.
+-- "sanitizedAt" is the time the bytes were re-encoded to pixels only
+-- (src/lib/canvas-asset/sanitize.ts). NULL means "not cleaned yet": the boot
+-- pass (sanitize-stored.ts) cleans those rows.
+CREATE TABLE IF NOT EXISTS "CanvasAsset" (
+    "id"              TEXT NOT NULL PRIMARY KEY,
+    "boardId"         TEXT NOT NULL,
+    "mime"            TEXT NOT NULL,
+    "byteSize"        INTEGER NOT NULL,
+    "bytes"           BLOB NOT NULL,
+    "sanitizedAt"     INTEGER,
+    "createdByUserId" TEXT,
+    "createdAt"       INTEGER NOT NULL DEFAULT (unixepoch('now') * 1000),
+    CONSTRAINT "CanvasAsset_boardId_fkey" FOREIGN KEY ("boardId")
+        REFERENCES "CanvasBoard" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT "CanvasAsset_createdByUserId_fkey" FOREIGN KEY ("createdByUserId")
+        REFERENCES "User" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS "CanvasAsset_boardId_idx" ON "CanvasAsset"("boardId");
 
 -- Public read-only share links for canvas boards.
 --
@@ -619,4 +685,151 @@ CREATE UNIQUE INDEX IF NOT EXISTS "IssueAttachment_issueId_sha256_key" ON "Issue
 CREATE INDEX IF NOT EXISTS "IssueAttachment_boardId_idx" ON "IssueAttachment"("boardId");
 CREATE INDEX IF NOT EXISTS "IssueAttachment_sha256_idx" ON "IssueAttachment"("sha256");
 CREATE INDEX IF NOT EXISTS "IssueAttachment_createdById_idx" ON "IssueAttachment"("createdById");
+
+-- Forgot-password reset links. Each row is one issued (or
+-- attempted) reset email. The Resend abuse limits in
+-- src/lib/auth/reset-limits.ts count these rows by userId/createdAt, so a row
+-- is never deleted when it is voided (usedAt set) -- only the lazy cleanup in
+-- src/data/password-reset.ts (deleteResetTokensOlderThan) removes rows, once
+-- they are more than 7 days old. Only the SHA-256 hash of the raw token is
+-- ever stored, matching every other token table in this schema.
+CREATE TABLE IF NOT EXISTS "PasswordResetToken" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "userId" TEXT NOT NULL,
+    "tokenHash" TEXT NOT NULL,
+    "expiresAt" INTEGER NOT NULL,
+    "usedAt" INTEGER,
+    "createdAt" INTEGER NOT NULL DEFAULT (unixepoch('now') * 1000),
+    CONSTRAINT "PasswordResetToken_userId_fkey" FOREIGN KEY ("userId")
+        REFERENCES "User" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS "PasswordResetToken_tokenHash_key" ON "PasswordResetToken"("tokenHash");
+CREATE INDEX IF NOT EXISTS "PasswordResetToken_userId_idx" ON "PasswordResetToken"("userId");
+CREATE INDEX IF NOT EXISTS "PasswordResetToken_createdAt_idx" ON "PasswordResetToken"("createdAt");
+
+-- Email-link signup. register stores one row per (attempted) signup; no User row
+-- exists until the emailed link sets the password. An attempt for an email that
+-- already has an account is stored already voided (usedAt set), so the per-email
+-- send limits count both cases the same way. redirectTo carries a same-origin
+-- return path (an invite link) through the email. Only the SHA-256 hash of the
+-- raw token is stored. src/data/signup-token.ts sweeps rows after 7 days.
+CREATE TABLE IF NOT EXISTS "SignupToken" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "email" TEXT NOT NULL,
+    "username" TEXT NOT NULL,
+    "redirectTo" TEXT,
+    "tokenHash" TEXT NOT NULL,
+    "expiresAt" INTEGER NOT NULL,
+    "usedAt" INTEGER,
+    "createdAt" INTEGER NOT NULL DEFAULT (unixepoch('now') * 1000)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS "SignupToken_tokenHash_key" ON "SignupToken"("tokenHash");
+CREATE INDEX IF NOT EXISTS "SignupToken_email_idx" ON "SignupToken"("email");
+CREATE INDEX IF NOT EXISTS "SignupToken_createdAt_idx" ON "SignupToken"("createdAt");
+
+-- Grant-by-email invites. Granting a role to an email stores one row here and
+-- emails a link; no ProjectMember row exists until the invited user accepts
+-- while logged in with that same email. Only the SHA-256 hash of the raw token
+-- is stored. A re-invite of the same (project, email) revokes the older pending
+-- row (src/data/project-email-invite.ts). Boot cannot ALTER ProjectInvite, so
+-- this is its own table.
+CREATE TABLE IF NOT EXISTS "ProjectEmailInvite" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "projectId" TEXT NOT NULL,
+    "email" TEXT NOT NULL,
+    "role" TEXT NOT NULL,
+    "tokenHash" TEXT NOT NULL,
+    "invitedByUserId" TEXT NOT NULL,
+    "expiresAt" INTEGER NOT NULL,
+    "acceptedAt" INTEGER,
+    "revokedAt" INTEGER,
+    "createdAt" INTEGER NOT NULL DEFAULT (unixepoch('now') * 1000),
+    CONSTRAINT "ProjectEmailInvite_projectId_fkey" FOREIGN KEY ("projectId") REFERENCES "Project" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT "ProjectEmailInvite_invitedByUserId_fkey" FOREIGN KEY ("invitedByUserId") REFERENCES "User" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS "ProjectEmailInvite_tokenHash_key" ON "ProjectEmailInvite"("tokenHash");
+CREATE INDEX IF NOT EXISTS "ProjectEmailInvite_projectId_email_idx" ON "ProjectEmailInvite"("projectId", "email");
+CREATE INDEX IF NOT EXISTS "ProjectEmailInvite_expiresAt_idx" ON "ProjectEmailInvite"("expiresAt");
+CREATE INDEX IF NOT EXISTS "ProjectEmailInvite_email_createdAt_idx" ON "ProjectEmailInvite"("email", "createdAt");
+CREATE INDEX IF NOT EXISTS "ProjectEmailInvite_invitedByUserId_createdAt_idx" ON "ProjectEmailInvite"("invitedByUserId", "createdAt");
+
+-- Send log for email invites. It has NO foreign key to Project or User, so
+-- deleting a project (which cascades ProjectEmailInvite) or an account cannot
+-- reset the send limits. One row per invite stored, including silent-ceiling
+-- rows. Swept after 24 h (src/lib/auth/session-sweep.ts).
+CREATE TABLE IF NOT EXISTS "EmailInviteSend" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "inviterId" TEXT NOT NULL,
+    "email" TEXT NOT NULL,
+    "projectId" TEXT NOT NULL,
+    "createdAt" INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS "EmailInviteSend_email_createdAt_idx" ON "EmailInviteSend"("email", "createdAt");
+CREATE INDEX IF NOT EXISTS "EmailInviteSend_inviterId_createdAt_idx" ON "EmailInviteSend"("inviterId", "createdAt");
+CREATE INDEX IF NOT EXISTS "EmailInviteSend_projectId_email_createdAt_idx" ON "EmailInviteSend"("projectId", "email", "createdAt");
+
+-- Tombstones for ids a client may choose (RetiredId). A create can name its own
+-- id, so a deleted row's id must not be claimable from another whiteboard: a
+-- later restore of the home whiteboard would then collide with the squatter.
+-- Each row records the whiteboard (or canvas board) an id last belonged to;
+-- src/data/already-exists.ts refuses a create whose id is retired on ANOTHER
+-- board. The triggers also see FK cascade deletes. SQLite fires the cascaded
+-- child triggers after the parent row is already gone, so a table's columns are
+-- recorded by the table's BEFORE DELETE trigger (the column trigger finds no
+-- parent then and records nothing). The Whiteboard/CanvasBoard AFTER DELETE
+-- trigger runs last and prunes the tombstones of the dead board.
+CREATE TABLE IF NOT EXISTS "RetiredId" (
+    "id" TEXT NOT NULL,
+    "entity" TEXT NOT NULL,
+    "whiteboardId" TEXT NOT NULL,
+    "retiredAt" INTEGER NOT NULL DEFAULT (unixepoch('now') * 1000),
+    PRIMARY KEY ("id", "entity")
+);
+CREATE INDEX IF NOT EXISTS "RetiredId_whiteboardId_idx" ON "RetiredId"("whiteboardId");
+
+CREATE TRIGGER IF NOT EXISTS "RetiredId_DiagramTable_delete" BEFORE DELETE ON "DiagramTable"
+BEGIN
+    INSERT OR REPLACE INTO "RetiredId" ("id", "entity", "whiteboardId")
+        VALUES (OLD."id", 'DiagramTable', OLD."whiteboardId");
+    INSERT OR REPLACE INTO "RetiredId" ("id", "entity", "whiteboardId")
+        SELECT "id", 'Column', OLD."whiteboardId" FROM "Column" WHERE "tableId" = OLD."id";
+END;
+
+CREATE TRIGGER IF NOT EXISTS "RetiredId_Column_delete" AFTER DELETE ON "Column"
+BEGIN
+    INSERT OR REPLACE INTO "RetiredId" ("id", "entity", "whiteboardId")
+        SELECT OLD."id", 'Column', "whiteboardId" FROM "DiagramTable" WHERE "id" = OLD."tableId";
+END;
+
+CREATE TRIGGER IF NOT EXISTS "RetiredId_Relationship_delete" AFTER DELETE ON "Relationship"
+BEGIN
+    INSERT OR REPLACE INTO "RetiredId" ("id", "entity", "whiteboardId")
+        VALUES (OLD."id", 'Relationship', OLD."whiteboardId");
+END;
+
+CREATE TRIGGER IF NOT EXISTS "RetiredId_Area_delete" AFTER DELETE ON "Area"
+BEGIN
+    INSERT OR REPLACE INTO "RetiredId" ("id", "entity", "whiteboardId")
+        VALUES (OLD."id", 'Area', OLD."whiteboardId");
+END;
+
+CREATE TRIGGER IF NOT EXISTS "RetiredId_CanvasElement_delete" AFTER DELETE ON "CanvasElement"
+BEGIN
+    INSERT OR REPLACE INTO "RetiredId" ("id", "entity", "whiteboardId")
+        VALUES (OLD."id", 'CanvasElement', OLD."boardId");
+END;
+
+CREATE TRIGGER IF NOT EXISTS "RetiredId_Whiteboard_delete" AFTER DELETE ON "Whiteboard"
+BEGIN
+    DELETE FROM "RetiredId" WHERE "whiteboardId" = OLD."id";
+END;
+
+CREATE TRIGGER IF NOT EXISTS "RetiredId_CanvasBoard_delete" AFTER DELETE ON "CanvasBoard"
+BEGIN
+    DELETE FROM "RetiredId" WHERE "whiteboardId" = OLD."id";
+END;
 `

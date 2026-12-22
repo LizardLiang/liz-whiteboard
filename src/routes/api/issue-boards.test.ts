@@ -42,7 +42,7 @@ async function mintCollabToken(
 ): Promise<string> {
   const { kid, privateKey } = await getSigningKeyPair()
   const now = Math.floor(Date.now() / 1000)
-  return new SignJWT({ sub })
+  return new SignJWT({ sub, token_use: 'collab' })
     .setProtectedHeader({ alg: 'RS256', kid })
     .setIssuer(TEST_ISSUER)
     .setAudience(opts.audience ?? TEST_COLLAB_URI)

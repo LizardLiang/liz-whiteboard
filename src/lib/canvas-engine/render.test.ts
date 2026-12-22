@@ -30,10 +30,16 @@ import {
   HIGHLIGHT_COLOR,
   HIGHLIGHT_INSET,
   RESIZE_HANDLES,
+  TABLE_TEXT_MIN_SCREEN_PX,
   TEXT_PADDING,
+  canvasFont,
   drawScene,
+  fittedTextHeight,
+  fontSpecOf,
+  grabberRect,
   handleRects,
   layoutElementText,
+  renderPersistentScene,
   resolveTextColor,
   syncBackingStore,
   textFrame,
@@ -41,6 +47,15 @@ import {
   worldRectToScreen,
 } from './render'
 import { DEFAULT_ELEMENT_STYLE, sceneFrom } from './scene'
+import { CanvasRenderTarget } from './render-target'
+import {
+  TABLE_GRIP_PX,
+  cellKey,
+  createTable,
+  gripAtPoint,
+  tableCellRects,
+  tableSize,
+} from './table'
 import { worldToScreen } from './camera'
 import type { RenderSelection, Viewport } from './render'
 import type { Camera } from './camera'
@@ -1090,22 +1105,26 @@ describe('drawScene: shape kinds', () => {
     expect(rec.opsOfType('stroke')).toHaveLength(0)
   })
 
-  it('lays a label out in the same frame for every shape kind', () => {
-    // The text frame is the element RECT for all four kinds — a shape's label
-    // must not shift when its outline changes.
-    const texts = (
-      ['rectangle', 'ellipse', 'diamond', 'triangle'] as const
-    ).map(
-      (kind) =>
-        draw(makeElement({ kind, text: 'hi' })).opsOfType('fillText')[0],
-    )
-    for (const entry of texts) {
-      expect(entry.args.slice(0, 3)).toEqual([
-        'hi',
-        100 + TEXT_PADDING,
-        50 + TEXT_PADDING,
-      ])
-    }
+  it('lays a label out in the inscribed frame of each shape kind', () => {
+    // Rectangle and ellipse use the element RECT; a diamond and a triangle
+    // only have room for their half-size inscribed box.
+    const origin = (kind: 'rectangle' | 'ellipse' | 'diamond' | 'triangle') =>
+      draw(makeElement({ kind, text: 'hi' }))
+        .opsOfType('fillText')[0]
+        .args.slice(0, 3)
+    const full = ['hi', 100 + TEXT_PADDING, 50 + TEXT_PADDING]
+    expect(origin('rectangle')).toEqual(full)
+    expect(origin('ellipse')).toEqual(full)
+    expect(origin('diamond')).toEqual([
+      'hi',
+      150 + TEXT_PADDING,
+      80 + TEXT_PADDING,
+    ])
+    expect(origin('triangle')).toEqual([
+      'hi',
+      150 + TEXT_PADDING,
+      110 + TEXT_PADDING,
+    ])
   })
 })
 
@@ -1372,4 +1391,236 @@ describe('text alignment', () => {
     expect(caretMoves.at(-1)?.args[0]).toBe(text.args[1])
     expect(caretMoves.at(-1)?.args[1]).toBe(text.args[2])
   })
+})
+
+describe('text style font and fit', () => {
+  const plain = { fontSize: 16, fontWeight: 'normal', fontStyle: 'normal' }
+
+  it('builds the canvas font string from size, weight and style', () => {
+    expect(canvasFont(plain as never)).toMatch(/^16px /)
+    expect(canvasFont({ ...plain, fontWeight: 'bold' } as never)).toMatch(
+      /^bold 16px /,
+    )
+    expect(
+      canvasFont({
+        ...plain,
+        fontWeight: 'bold',
+        fontStyle: 'italic',
+      } as never),
+    ).toMatch(/^italic bold 16px /)
+  })
+
+  it('derives the font spec from a style in one place', () => {
+    expect(
+      fontSpecOf({
+        ...DEFAULT_ELEMENT_STYLE,
+        fontSize: 24,
+        fontWeight: 'bold',
+        fontStyle: 'italic',
+      }),
+    ).toEqual({ fontSize: 24, fontWeight: 'bold', fontStyle: 'italic' })
+  })
+
+  it('fits a one-line text element to its line height plus padding', () => {
+    const measure = (text: string) => text.length * 8
+    const element = makeElement({ kind: 'text', text: 'abc' })
+    expect(fittedTextHeight(element, measure)).toBeCloseTo(
+      16 * 1.4 + TEXT_PADDING * 2,
+    )
+    const xl = {
+      ...element,
+      style: { ...element.style, fontSize: 36 },
+    }
+    expect(fittedTextHeight(xl, measure)).toBeCloseTo(
+      36 * 1.4 + TEXT_PADDING * 2,
+    )
+  })
+})
+
+describe('drawScene — table level of detail', () => {
+  // A 2 x 2 table at 14 px with text in every cell and a cell fill of its own.
+  function tableElement(
+    runs: Array<{ start: number; end: number; fontSize: number }> = [],
+  ): CanvasElement {
+    return makeElement({
+      id: 't',
+      kind: 'table',
+      x: 0,
+      y: 0,
+      width: 200,
+      height: 80,
+      style: {
+        ...DEFAULT_ELEMENT_STYLE,
+        cornerRadius: 0,
+        fontSize: 14,
+        strokeWidth: 1,
+      },
+      table: {
+        rows: [
+          { id: 'r1', height: 40 },
+          { id: 'r2', height: 40 },
+        ],
+        cols: [
+          { id: 'c1', width: 100 },
+          { id: 'c2', width: 100 },
+        ],
+        cells: {
+          [cellKey('r1', 'c1')]: { text: 'id', fill: '#fde68a' },
+          [cellKey('r1', 'c2')]: { text: 'name', textRuns: runs },
+          [cellKey('r2', 'c1')]: { text: '1' },
+          [cellKey('r2', 'c2')]: { text: 'Ada' },
+        },
+        headerRow: false,
+      },
+    })
+  }
+
+  function drawAt(zoom: number, element = tableElement()) {
+    const rec = createRecorder()
+    drawScene(
+      rec.ctx,
+      sceneFrom([element]),
+      { x: 0, y: 0, zoom },
+      viewport(),
+      NO_SELECTION,
+    )
+    return rec
+  }
+
+  it('draws cell text, fills and grid at zoom 1.0', () => {
+    const rec = drawAt(1)
+    const texts = rec.opsOfType('fillText').map((op) => op.args[0])
+    expect(texts).toEqual(expect.arrayContaining(['id', 'name', '1', 'Ada']))
+    // Four cell surfaces plus the one cell fill of its own.
+    expect(rec.opsOfType('fillRect')).toHaveLength(5)
+    expect(rec.opsOfType('stroke')).toHaveLength(1)
+    expect(rec.opsOfType('strokeRect')).toHaveLength(1)
+  })
+
+  it('skips cell text at zoom 0.2 but still draws fills and grid', () => {
+    const near = drawAt(1)
+    const far = drawAt(0.2)
+    expect(far.opsOfType('fillText')).toHaveLength(0)
+    expect(far.opsOfType('fillRect')).toEqual(near.opsOfType('fillRect'))
+    expect(far.opsOfType('stroke')).toHaveLength(1)
+    expect(far.opsOfType('strokeRect')).toEqual(near.opsOfType('strokeRect'))
+  })
+
+  it('switches at fontSize x zoom = TABLE_TEXT_MIN_SCREEN_PX screen px', () => {
+    const edge = TABLE_TEXT_MIN_SCREEN_PX / 14
+    expect(drawAt(edge).opsOfType('fillText').length).toBeGreaterThan(0)
+    expect(drawAt(edge * 0.99).opsOfType('fillText')).toHaveLength(0)
+  })
+
+  it('keeps a cell whose larger run would still draw tall enough', () => {
+    const element = tableElement([{ start: 0, end: 4, fontSize: 40 }])
+    const texts = drawAt(0.2, element)
+      .opsOfType('fillText')
+      .map((op) => op.args[0])
+    expect(texts).toEqual(['name'])
+  })
+
+  it('export (renderPersistentScene with no zoom) keeps every cell text', () => {
+    const rec = createRecorder()
+    renderPersistentScene(
+      new CanvasRenderTarget(rec.ctx),
+      sceneFrom([tableElement()]),
+      'light',
+    )
+    const texts = rec.opsOfType('fillText').map((op) => op.args[0])
+    expect(texts).toEqual(expect.arrayContaining(['id', 'name', '1', 'Ada']))
+  })
+})
+
+describe('grabberRect', () => {
+  /** A 3 x 3 table: its middle row and column sit on the edges' middle handles. */
+  function table3x3(): CanvasElement {
+    let n = 0
+    const grid = createTable(3, 3, () => `id${(n += 1)}`)
+    return {
+      id: 'table',
+      kind: 'table',
+      x: 100,
+      y: 100,
+      ...tableSize(grid),
+      rotation: 0,
+      zIndex: 0,
+      text: null,
+      style: { ...DEFAULT_ELEMENT_STYLE },
+      table: grid,
+    }
+  }
+
+  function overlaps(
+    a: { x: number; y: number; width: number; height: number },
+    b: { x: number; y: number; width: number; height: number },
+  ): boolean {
+    return (
+      a.x < b.x + b.width &&
+      b.x < a.x + a.width &&
+      a.y < b.y + b.height &&
+      b.y < a.y + a.height
+    )
+  }
+
+  it('puts every corner of every pill inside the strip a press hits', () => {
+    // Drawing (`grabberRect`) and hit-testing (`gripAtPoint`) must agree: a
+    // pill the press misses would look pressable and do nothing.
+    const element = table3x3()
+    const grid = element.table!
+    const camera: Camera = { x: 0, y: 0, zoom: 1 }
+    const cells = tableCellRects(element)
+    const world = (x: number, y: number) => ({ x, y })
+    for (const [axis, cell] of [
+      ['row', cells.find((c) => c.colId === grid.cols[0].id)!],
+      ['col', cells.find((c) => c.rowId === grid.rows[0].id)!],
+    ] as const) {
+      const pill = grabberRect(axis, worldRectToScreen(camera, cell.rect))
+      const hit = (x: number, y: number) =>
+        gripAtPoint(element, world(x, y), TABLE_GRIP_PX)
+      const inset = 0.01
+      for (const [x, y] of [
+        [pill.x + inset, pill.y + inset],
+        [pill.x + pill.width - inset, pill.y + pill.height - inset],
+      ]) {
+        expect(hit(x, y)?.kind).toBe(axis)
+      }
+    }
+  })
+
+  for (const zoom of [0.5, 1, 2]) {
+    it(`keeps every pill off the resize handles and inside the grip strip at zoom ${zoom}`, () => {
+      const camera: Camera = { x: 0, y: 0, zoom }
+      const element = table3x3()
+      const grid = element.table!
+      const edge = worldRectToScreen(camera, element)
+      const handles = handleRects(camera, element)
+      const cells = tableCellRects(element)
+      const firstCell = (rowId: string, colId: string) =>
+        worldRectToScreen(
+          camera,
+          cells.find((c) => c.rowId === rowId && c.colId === colId)!.rect,
+        )
+
+      for (const row of grid.rows) {
+        const pill = grabberRect('row', firstCell(row.id, grid.cols[0].id))
+        for (const handle of RESIZE_HANDLES) {
+          expect(overlaps(pill, handles[handle])).toBe(false)
+        }
+        expect(pill.x).toBeGreaterThanOrEqual(edge.x - TABLE_GRIP_PX)
+        expect(pill.x + pill.width).toBeLessThanOrEqual(edge.x)
+      }
+      for (const col of grid.cols) {
+        const cell = firstCell(grid.rows[0].id, col.id)
+        const pill = grabberRect('col', cell)
+        for (const handle of RESIZE_HANDLES) {
+          expect(overlaps(pill, handles[handle])).toBe(false)
+        }
+        expect(pill.y).toBeGreaterThanOrEqual(edge.y - TABLE_GRIP_PX)
+        expect(pill.y + pill.height).toBeLessThanOrEqual(edge.y)
+        // Centred on its column, the FigJam placement.
+        expect(pill.x + pill.width / 2).toBeCloseTo(cell.x + cell.width / 2, 6)
+      }
+    })
+  }
 })

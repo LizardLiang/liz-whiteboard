@@ -12,12 +12,14 @@
 
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
+import { BoardChip, BoardNavFallback } from '@/components/layout/BoardChip'
 import { CanvasBoard } from '@/components/canvas/CanvasBoard'
 import { CanvasShareDialog } from '@/components/canvas/CanvasShareDialog'
 import { getCanvasBoardPage } from '@/lib/canvas-board/server-functions'
 import { hasMinimumRole } from '@/lib/auth/permissions'
 import { getSessionUserId } from '@/lib/session-user-id'
 import { classifyQueryFailure, isUnauthorizedError } from '@/lib/auth/errors'
+import { useT } from '@/lib/i18n/use-t'
 
 export const Route = createFileRoute('/canvas/$boardId')({
   component: CanvasBoardPage,
@@ -32,8 +34,10 @@ function CenteredMessage({
   detail?: string
   withHomeLink?: boolean
 }) {
+  const t = useT()
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-3 bg-background">
+    <div className="relative flex h-full flex-col items-center justify-center gap-3 bg-background">
+      <BoardNavFallback />
       <p className="text-lg font-semibold">{title}</p>
       {detail && <p className="text-sm text-muted-foreground">{detail}</p>}
       {withHomeLink && (
@@ -41,7 +45,7 @@ function CenteredMessage({
           to="/"
           className="text-sm text-primary underline underline-offset-4"
         >
-          Back to dashboard
+          {t('common.backToDashboard')}
         </Link>
       )}
     </div>
@@ -49,6 +53,7 @@ function CenteredMessage({
 }
 
 function CanvasBoardPage() {
+  const t = useT()
   const { boardId } = Route.useParams()
 
   // The authenticated user's DB id, so the server's `createdBy` on broadcasts
@@ -58,18 +63,13 @@ function CanvasBoardPage() {
   const { user } = Route.useRouteContext()
   const userId = user?.id ?? getSessionUserId()
 
-  const {
-    data,
-    isLoading,
-    isError,
-    error,
-  } = useQuery({
+  const { data, isLoading, isError, error } = useQuery({
     queryKey: ['canvas-board', boardId],
     queryFn: () => getCanvasBoardPage({ data: boardId }),
   })
 
   if (isLoading) {
-    return <CenteredMessage title="Loading board..." />
+    return <CenteredMessage title={t('share.loadingBoard')} />
   }
 
   // A rejected query is not automatically a permissions denial — it can be a
@@ -79,16 +79,16 @@ function CanvasBoardPage() {
     if (classifyQueryFailure({ error }) === 'forbidden') {
       return (
         <CenteredMessage
-          title="You do not have access to this board"
-          detail="Ask a project admin for access, then reload."
+          title={t('canvas.board.noAccessTitle')}
+          detail={t('canvas.board.noAccessDetail')}
           withHomeLink
         />
       )
     }
     return (
       <CenteredMessage
-        title="Failed to load board"
-        detail="Something went wrong loading this canvas board. Please try again."
+        title={t('canvas.board.loadFailedTitle')}
+        detail={t('canvas.board.loadFailedDetail')}
         withHomeLink
       />
     )
@@ -101,8 +101,8 @@ function CanvasBoardPage() {
   if (isUnauthorizedError(data)) {
     return (
       <CenteredMessage
-        title="Your session expired"
-        detail="Please sign in again."
+        title={t('canvas.board.sessionExpiredTitle')}
+        detail={t('canvas.board.sessionExpiredDetail')}
       />
     )
   }
@@ -110,8 +110,8 @@ function CanvasBoardPage() {
   if (!data) {
     return (
       <CenteredMessage
-        title="Board not found"
-        detail="This canvas board does not exist or you don't have access to it."
+        title={t('canvas.board.notFoundTitle')}
+        detail={t('canvas.board.notFoundDetail')}
         withHomeLink
       />
     )
@@ -125,18 +125,24 @@ function CanvasBoardPage() {
 
   return (
     <div className="flex h-full flex-col bg-background">
-      <div className="flex items-center justify-between border-b px-4 py-2">
-        <h1 className="text-xl font-semibold">{data.board.name}</h1>
-        <div className="flex items-center gap-2">
-          {!canEdit && (
-            <span className="rounded-full border px-2 py-0.5 text-xs font-medium text-muted-foreground">
-              Read-only
-            </span>
-          )}
-          {canShare && <CanvasShareDialog boardId={boardId} />}
-        </div>
-      </div>
       <div className="relative flex-1 overflow-hidden">
+        <BoardChip
+          boardId={boardId}
+          boardName={data.board.name}
+          // The board draws its tool palette at the top-left and its
+          // connection badge at the top-right, so the chip sits top-centre.
+          className="left-1/2 -translate-x-1/2"
+          trailing={
+            <>
+              {!canEdit && (
+                <span className="rounded-full border px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                  {t('common.readOnly')}
+                </span>
+              )}
+              {canShare && <CanvasShareDialog boardId={boardId} />}
+            </>
+          }
+        />
         <CanvasBoard
           // A different boardId is a different canvas, not a prop update:
           // remounting resets the scene and camera rather than letting the
@@ -144,8 +150,10 @@ function CanvasBoardPage() {
           // navigation. Same reasoning as the ER route's `key`.
           key={boardId}
           boardId={boardId}
+          boardName={data.board.name}
           userId={userId}
           initialElements={data.elements}
+          initialSettings={data.board.settings}
           readOnly={!canEdit}
         />
       </div>

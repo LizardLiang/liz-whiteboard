@@ -13,6 +13,7 @@
 
 import { repairGroupMembership, sceneFrom } from './canvas-engine/scene'
 import { ANCHOR_ATTACH } from './canvas-engine/connector-geometry'
+import { normalizeTable } from './canvas-engine/table'
 import type {
   CanvasConnector,
   CanvasElement,
@@ -190,6 +191,32 @@ function toEngineGroup(
 }
 
 /**
+ * The engine's `table` field for a stored row, or `undefined`.
+ *
+ * Reads through `normalizeTable`, so a row whose table is missing a field (a
+ * hand-edited row, or a table written before a field existed) still loads and
+ * draws. Same null/undefined tolerance as `toEngineConnector`.
+ */
+function toEngineTable(
+  props: CanvasElementProps | null | undefined,
+): CanvasElement['table'] {
+  if (!props || props.kind !== 'table') return undefined
+  return normalizeTable(props.table)
+}
+
+/** An image element's picture reference, read back from stored props. */
+function toEngineImage(
+  props: CanvasElementProps | null | undefined,
+): CanvasElement['image'] {
+  if (!props || props.kind !== 'image') return undefined
+  return {
+    assetId: props.assetId,
+    naturalWidth: props.naturalWidth,
+    naturalHeight: props.naturalHeight,
+  }
+}
+
+/**
  * The stored `props` for an engine element — the inverse of
  * `toEngineConnector`/`toEngineGroup`.
  *
@@ -206,6 +233,18 @@ function toEngineGroup(
  * schema's own cross-validation on the way back in.
  */
 function toStoredProps(element: CanvasElement): CanvasElementProps {
+  if (element.kind === 'table') {
+    if (!element.table) {
+      throw new Error(`Table element ${element.id} has no table`)
+    }
+    return { kind: 'table', table: normalizeTable(element.table) }
+  }
+  if (element.kind === 'image') {
+    if (!element.image) {
+      throw new Error(`Image element ${element.id} has no image`)
+    }
+    return { kind: 'image', ...element.image }
+  }
   if (element.kind === 'group') {
     if (!element.group) {
       throw new Error(`Group element ${element.id} has no childIds`)
@@ -264,6 +303,8 @@ function legacyAttach(
 export function toEngineElement(record: CanvasElementRecord): CanvasElement {
   const connector = toEngineConnector(record.props)
   const group = toEngineGroup(record.props)
+  const table = toEngineTable(record.props)
+  const image = toEngineImage(record.props)
   return {
     id: record.id,
     kind: record.kind,
@@ -281,6 +322,8 @@ export function toEngineElement(record: CanvasElementRecord): CanvasElement {
     // two.
     ...(connector ? { connector } : {}),
     ...(group ? { group } : {}),
+    ...(table ? { table } : {}),
+    ...(image ? { image } : {}),
   }
 }
 
@@ -336,8 +379,11 @@ export function toUpdatePatch(element: CanvasElement): UpdateCanvasElement {
   return {
     positionX: element.x,
     positionY: element.y,
-    width: element.width,
-    height: element.height,
+    // A table's size follows its rows and columns, which only a table op
+    // changes; a stale pre-edit snapshot written back must not undo that.
+    ...(element.kind === 'table'
+      ? {}
+      : { width: element.width, height: element.height }),
     zIndex: element.zIndex,
     text: element.text,
     style: element.style,
@@ -345,7 +391,10 @@ export function toUpdatePatch(element: CanvasElement): UpdateCanvasElement {
     // "what the client believes the element is now", not a diff. It also
     // carries the ONLY editable props any kind has — a connector's `routing`
     // — so without it a routing change would have no way to reach storage.
-    props: toStoredProps(element),
+    //
+    // A table's grid changes through `element:table-op` only, so its update
+    // patch carries no `props`.
+    ...(element.kind === 'table' ? {} : { props: toStoredProps(element) }),
   }
 }
 
@@ -412,6 +461,8 @@ export function fromElementSnapshot(
 ): CanvasElement {
   const connector = toEngineConnector(snapshot.props)
   const group = toEngineGroup(snapshot.props)
+  const table = toEngineTable(snapshot.props)
+  const image = toEngineImage(snapshot.props)
   return {
     id: snapshot.id,
     kind: snapshot.kind,
@@ -430,5 +481,8 @@ export function fromElementSnapshot(
     // deleted row had them.
     ...(connector ? { connector } : {}),
     ...(group ? { group } : {}),
+    ...(table ? { table } : {}),
+    // An undone image delete gets its picture reference back from the props.
+    ...(image ? { image } : {}),
   }
 }

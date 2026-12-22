@@ -3,6 +3,7 @@
 
 import { createServerFn } from '@tanstack/react-start'
 import { z } from 'zod'
+import { clientErrorMessage } from '@/lib/client-error'
 import {
   createProject,
   deleteProject,
@@ -30,7 +31,7 @@ export const getProjects = createServerFn({ method: 'GET' }).handler(
       return projects
     } catch (error) {
       throw new Error(
-        `Failed to fetch projects: ${error instanceof Error ? error.message : 'Unknown error'}`,
+        `Failed to fetch projects: ${clientErrorMessage(error, 'Unknown error')}`,
       )
     }
   }),
@@ -51,7 +52,7 @@ export const getProjectsWithTree = createServerFn({
       return projects
     } catch (error) {
       throw new Error(
-        `Failed to fetch project tree: ${error instanceof Error ? error.message : 'Unknown error'}`,
+        `Failed to fetch project tree: ${clientErrorMessage(error, 'Unknown error')}`,
       )
     }
   }),
@@ -63,7 +64,7 @@ export const getProjectsWithTree = createServerFn({
  * @requires viewer
  */
 export const getProject = createServerFn({ method: 'GET' })
-  .inputValidator((projectId: string) => {
+  .validator((projectId: string) => {
     // Accept any non-empty id, not just UUIDs: seed/legacy projects (e.g.
     // "test-project-id") have non-UUID ids and must remain operable. The id is
     // an opaque key used only in parameterized lookups; authz is enforced
@@ -90,7 +91,7 @@ export const getProject = createServerFn({ method: 'GET' })
         return project
       } catch (error) {
         throw new Error(
-          `Failed to fetch project: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to fetch project: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -102,7 +103,7 @@ export const getProject = createServerFn({ method: 'GET' })
  * @requires authenticated
  */
 export const createProjectFn = createServerFn({ method: 'POST' })
-  .inputValidator((data: unknown) => createProjectSchema.parse(data))
+  .validator((data: unknown) => createProjectSchema.parse(data))
   .handler(
     requireAuth(async ({ user }, data) => {
       try {
@@ -110,7 +111,7 @@ export const createProjectFn = createServerFn({ method: 'POST' })
         return project
       } catch (error) {
         throw new Error(
-          `Failed to create project: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to create project: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -122,7 +123,7 @@ export const createProjectFn = createServerFn({ method: 'POST' })
  * @requires admin
  */
 export const updateProjectFn = createServerFn({ method: 'POST' })
-  .inputValidator((params: unknown) => {
+  .validator((params: unknown) => {
     const schema = z.object({
       id: z.string().min(1),
       data: updateProjectSchema,
@@ -145,7 +146,7 @@ export const updateProjectFn = createServerFn({ method: 'POST' })
         return project
       } catch (error) {
         throw new Error(
-          `Failed to update project: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to update project: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -157,7 +158,7 @@ export const updateProjectFn = createServerFn({ method: 'POST' })
  * @requires viewer
  */
 export const getProjectPageContent = createServerFn({ method: 'GET' })
-  .inputValidator((params: unknown) => {
+  .validator((params: unknown) => {
     const schema = z.object({
       projectId: z.string().min(1),
       folderId: z.string().uuid().optional(),
@@ -194,7 +195,7 @@ export const getProjectPageContent = createServerFn({ method: 'GET' })
  * @requires owner
  */
 export const deleteProjectFn = createServerFn({ method: 'POST' })
-  .inputValidator((projectId: string) => {
+  .validator((projectId: string) => {
     // Accept any non-empty id, not just UUIDs: seed/legacy projects (e.g.
     // "test-project-id") have non-UUID ids and must remain operable. The id is
     // an opaque key used only in parameterized lookups; authz is enforced
@@ -218,7 +219,7 @@ export const deleteProjectFn = createServerFn({ method: 'POST' })
         return project
       } catch (error) {
         throw new Error(
-          `Failed to delete project: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to delete project: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),

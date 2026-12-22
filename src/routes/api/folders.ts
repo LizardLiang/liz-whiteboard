@@ -3,6 +3,7 @@
 
 import { createServerFn } from '@tanstack/react-start'
 import { z } from 'zod'
+import { clientErrorMessage } from '@/lib/client-error'
 import {
   createFolder,
   deleteFolder,
@@ -17,6 +18,7 @@ import { requireAuth } from '@/lib/auth/middleware'
 import { findEffectiveRole } from '@/data/permission'
 import { hasMinimumRole } from '@/lib/auth/permissions'
 import { getFolderProjectId } from '@/data/resolve-project'
+import { assertFolderInProject } from '@/lib/auth/require-role'
 
 /**
  * Get all folders in a project
@@ -25,7 +27,7 @@ import { getFolderProjectId } from '@/data/resolve-project'
  * @requires viewer
  */
 export const getFoldersByProject = createServerFn({ method: 'GET' })
-  .inputValidator((projectId: string) => {
+  .validator((projectId: string) => {
     const idSchema = z.string().uuid()
     return idSchema.parse(projectId)
   })
@@ -44,7 +46,7 @@ export const getFoldersByProject = createServerFn({ method: 'GET' })
         return folders
       } catch (error) {
         throw new Error(
-          `Failed to fetch folders: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to fetch folders: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -57,7 +59,7 @@ export const getFoldersByProject = createServerFn({ method: 'GET' })
  * @requires viewer
  */
 export const getChildFolders = createServerFn({ method: 'GET' })
-  .inputValidator((parentFolderId: string) => {
+  .validator((parentFolderId: string) => {
     const idSchema = z.string().uuid()
     return idSchema.parse(parentFolderId)
   })
@@ -80,7 +82,7 @@ export const getChildFolders = createServerFn({ method: 'GET' })
         return folders
       } catch (error) {
         throw new Error(
-          `Failed to fetch child folders: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to fetch child folders: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -93,7 +95,7 @@ export const getChildFolders = createServerFn({ method: 'GET' })
  * @requires viewer
  */
 export const getFolder = createServerFn({ method: 'GET' })
-  .inputValidator((folderId: string) => {
+  .validator((folderId: string) => {
     const idSchema = z.string().uuid()
     return idSchema.parse(folderId)
   })
@@ -119,7 +121,7 @@ export const getFolder = createServerFn({ method: 'GET' })
         return folder
       } catch (error) {
         throw new Error(
-          `Failed to fetch folder: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to fetch folder: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -132,7 +134,7 @@ export const getFolder = createServerFn({ method: 'GET' })
  * @requires viewer
  */
 export const getFolderById = createServerFn({ method: 'GET' })
-  .inputValidator((folderId: string) => {
+  .validator((folderId: string) => {
     const idSchema = z.string().uuid()
     return idSchema.parse(folderId)
   })
@@ -158,7 +160,7 @@ export const getFolderById = createServerFn({ method: 'GET' })
         return folder
       } catch (error) {
         throw new Error(
-          `Failed to fetch folder: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to fetch folder: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -171,7 +173,7 @@ export const getFolderById = createServerFn({ method: 'GET' })
  * @requires editor
  */
 export const createFolderFn = createServerFn({ method: 'POST' })
-  .inputValidator((data: unknown) => createFolderSchema.parse(data))
+  .validator((data: unknown) => createFolderSchema.parse(data))
   .handler(
     requireAuth(async ({ user }, data) => {
       const role = await findEffectiveRole(user.id, data.projectId)
@@ -182,12 +184,13 @@ export const createFolderFn = createServerFn({ method: 'POST' })
           message: 'Access denied',
         } as const
       }
+      await assertFolderInProject(data.parentFolderId, data.projectId)
       try {
         const folder = await createFolder(data)
         return folder
       } catch (error) {
         throw new Error(
-          `Failed to create folder: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to create folder: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -200,7 +203,7 @@ export const createFolderFn = createServerFn({ method: 'POST' })
  * @requires editor
  */
 export const updateFolderFn = createServerFn({ method: 'POST' })
-  .inputValidator((params: unknown) => {
+  .validator((params: unknown) => {
     const schema = z.object({
       id: z.string().uuid(),
       data: updateFolderSchema,
@@ -226,7 +229,7 @@ export const updateFolderFn = createServerFn({ method: 'POST' })
         return folder
       } catch (error) {
         throw new Error(
-          `Failed to update folder: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to update folder: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -240,7 +243,7 @@ export const updateFolderFn = createServerFn({ method: 'POST' })
  * @requires editor
  */
 export const deleteFolderFn = createServerFn({ method: 'POST' })
-  .inputValidator((folderId: string) => {
+  .validator((folderId: string) => {
     const idSchema = z.string().uuid()
     return idSchema.parse(folderId)
   })
@@ -263,7 +266,7 @@ export const deleteFolderFn = createServerFn({ method: 'POST' })
         return folder
       } catch (error) {
         throw new Error(
-          `Failed to delete folder: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to delete folder: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),

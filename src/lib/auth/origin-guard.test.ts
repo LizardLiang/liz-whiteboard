@@ -113,7 +113,7 @@ describe('refuseForeignOrigin', () => {
       origin: 'http://192.168.1.20:3000',
       host: 'app.example',
     })
-    expect(status(lan, { NODE_ENV: 'development' } as NodeJS.ProcessEnv)).toBe(
+    expect(status(lan, { NODE_ENV: 'development' })).toBe(
       200,
     )
     expect(status(lan, prod())).toBe(403)
@@ -127,7 +127,7 @@ describe('refuseForeignOrigin', () => {
     expect(
       status(post({ host: 'alias.example' }), {
         NODE_ENV: 'development',
-      } as NodeJS.ProcessEnv),
+      }),
     ).toBe(200)
   })
 })

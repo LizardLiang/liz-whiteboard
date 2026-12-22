@@ -15,9 +15,9 @@ import {
   listCanvasShareLinksHandler,
   revokeCanvasShareLinkHandler,
 } from '@/lib/share/canvas-handlers'
-import { hashInviteToken } from '@/lib/auth/invite-token'
+import { hashOpaqueToken } from '@/lib/auth/opaque-token'
 import { createCanvasBoardShareLink } from '@/data/canvas-board-share-link'
-import { createCanvasBoard } from '@/data/canvas-board'
+import { createCanvasBoard, updateCanvasBoardSettings } from '@/data/canvas-board'
 import { createCanvasElement } from '@/data/canvas-element'
 import { upsertProjectMember } from '@/data/permission'
 import { db } from '@/db'
@@ -72,7 +72,7 @@ describe('createCanvasShareLinkHandler', () => {
       .all() as Array<{ tokenHash: string }>
     expect(rows).toHaveLength(1)
     expect(rows[0].tokenHash).not.toBe(result.token)
-    expect(rows[0].tokenHash).toBe(hashInviteToken(result.token))
+    expect(rows[0].tokenHash).toBe(hashOpaqueToken(result.token))
   })
 
   it('refuses an EDITOR', async () => {
@@ -236,6 +236,24 @@ describe('getSharedCanvasBoardHandler', () => {
     expect(read.elements[0].positionX).toBe(10)
   })
 
+  it('returns the board settings, a classic board included', async () => {
+    const { owner, board } = await setup()
+    const created = await createCanvasShareLinkHandler(ctxFor(owner.id), {
+      canvasBoardId: board.id,
+      expiresInHours: SEVEN_DAYS_HOURS,
+    })
+    if (created.success !== true) throw new Error('expected success')
+
+    const fresh = await getSharedCanvasBoardHandler(created.token)
+    if (!fresh.valid) throw new Error('expected valid')
+    expect(fresh.settings.diagramStyle).toBe('card')
+
+    await updateCanvasBoardSettings(board.id, { diagramStyle: 'classic' })
+    const classic = await getSharedCanvasBoardHandler(created.token)
+    if (!classic.valid) throw new Error('expected valid')
+    expect(classic.settings.diagramStyle).toBe('classic')
+  })
+
   it('never leaks the project, folder or creator', async () => {
     const { owner, board } = await setup()
     const created = await createCanvasShareLinkHandler(ctxFor(owner.id), {
@@ -294,13 +312,13 @@ describe('getSharedCanvasBoardHandler', () => {
     const token = 'expired-token-value'
     await createCanvasBoardShareLink({
       canvasBoardId: board.id,
-      tokenHash: hashInviteToken(token),
+      tokenHash: hashOpaqueToken(token),
       createdByUserId: owner.id,
       expiresInHours: 1,
     })
     db.prepare(
       'UPDATE "CanvasBoardShareLink" SET "expiresAt" = ? WHERE "tokenHash" = ?',
-    ).run(Date.now() - 1_000, hashInviteToken(token))
+    ).run(Date.now() - 1_000, hashOpaqueToken(token))
 
     const read = await getSharedCanvasBoardHandler(token)
     expect(read.valid).toBe(false)

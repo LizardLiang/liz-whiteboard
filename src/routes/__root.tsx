@@ -12,6 +12,7 @@ import { Header } from '../components/layout/Header'
 import { Sidebar } from '../components/layout/Sidebar'
 import { ThemeProvider } from '../hooks/use-theme'
 import { useZenMode } from '../hooks/use-zen-mode'
+import { useNavigatorPin } from '../hooks/use-navigator-pin'
 import { Toaster } from '../components/ui/sonner'
 import { AuthProvider } from '../components/auth/AuthContext'
 import { SessionExpiredModal } from '../components/auth/SessionExpiredModal'
@@ -22,10 +23,16 @@ import appCss from '../styles.css?url'
 
 import { getCurrentUser } from './api/auth'
 import type { QueryClient } from '@tanstack/react-query'
+import type { Locale } from '@/lib/i18n/resolve-locale'
+import { I18nProvider } from '@/lib/i18n/I18nProvider'
+import { useI18n } from '@/lib/i18n/use-t'
+import { resolveLocale } from '@/lib/i18n/get-locale'
+import { translate } from '@/lib/i18n/translate'
 
 interface MyRouterContext {
   queryClient: QueryClient
   user?: { id: string; username: string; email: string }
+  locale?: Locale
 }
 
 // Routes that do not require authentication
@@ -45,12 +52,23 @@ interface MyRouterContext {
 // with '/share'. Without it a public canvas link bounces the visitor to
 // /login — which looks exactly like a broken link rather than a missing
 // allowlist entry.
+// '/render/' pages are opened by the MCP server's headless browser with a
+// signed 60-second render token in the path; the token is the credential.
+// '/signup' is public: a signup link is opened straight from an email by a
+// visitor with no account yet. '/register' also covers /register/check-email.
+// '/forgot-password' and '/reset-password' are public — a
+// logged-out visitor who forgot their password has no session to check, and
+// a reset link is designed to be opened straight from an email.
 const PUBLIC_PATHS = [
   '/login',
   '/register',
+  '/signup',
   '/invite',
   '/share',
   '/canvas-share',
+  '/render/',
+  '/forgot-password',
+  '/reset-password',
 ]
 
 export const Route = createRootRouteWithContext<MyRouterContext>()({
@@ -63,22 +81,27 @@ export const Route = createRootRouteWithContext<MyRouterContext>()({
         name: 'viewport',
         content: 'width=device-width, initial-scale=1',
       },
-      {
-        title: 'ER Whiteboard - Collaborative Diagram Editor',
-      },
     ],
     links: [
       {
         rel: 'stylesheet',
         href: appCss,
       },
+      { rel: 'icon', href: '/favicon.ico', sizes: 'any' },
+      { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' },
+      { rel: 'manifest', href: '/manifest.json' },
     ],
   }),
 
   beforeLoad: async ({ location }) => {
+    // Resolve the language first: public routes return early below and still
+    // need it. Server reads cookie then Accept-Language; client reads
+    // document.cookie then navigator.languages.
+    const locale = await resolveLocale()
+
     // Allow public routes without auth
     if (PUBLIC_PATHS.some((p) => location.pathname.startsWith(p))) {
-      return
+      return { locale }
     }
 
     // Check current session
@@ -91,20 +114,38 @@ export const Route = createRootRouteWithContext<MyRouterContext>()({
       })
     }
 
-    return { user: result.user }
+    return { user: result.user, locale }
   },
 
   shellComponent: RootDocument,
 })
 
 function RootDocument({ children }: { children: React.ReactNode }) {
+  const { locale = 'en' } = Route.useRouteContext()
+  return (
+    <I18nProvider initialLocale={locale}>
+      <RootHtml>{children}</RootHtml>
+    </I18nProvider>
+  )
+}
+
+// Reads the live locale from the provider, so the picker updates the tab title
+// and lang attribute too, not only the route-context value from beforeLoad.
+function RootHtml({ children }: { children: React.ReactNode }) {
+  const { locale } = useI18n()
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   const isPublicRoute = PUBLIC_PATHS.some((p) => pathname.startsWith(p))
   const { isZenMode } = useZenMode()
+  const { isPinned, setPinned } = useNavigatorPin()
+  // Boards give the whole area to the canvas; the navigator is a drawer
+  // opened from the board chip unless the user pins it.
+  const isBoardRoute =
+    pathname.startsWith('/whiteboard/') || pathname.startsWith('/canvas/')
 
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang={locale} suppressHydrationWarning>
       <head>
+        <title>{translate(locale, 'meta.title')}</title>
         <HeadContent />
       </head>
       <body>
@@ -121,7 +162,11 @@ function RootDocument({ children }: { children: React.ReactNode }) {
               <div className="flex h-screen flex-col">
                 <Header />
                 <div className="flex flex-1 overflow-hidden">
-                  <Sidebar />
+                  {!isBoardRoute ? (
+                    <Sidebar />
+                  ) : isPinned ? (
+                    <Sidebar onUnpin={() => setPinned(false)} />
+                  ) : null}
                   <main className="flex-1 overflow-auto">{children}</main>
                 </div>
               </div>

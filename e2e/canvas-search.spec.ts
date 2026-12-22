@@ -17,8 +17,8 @@
 // serially, so no other file's own re-seed can race this one's.
 import { execFileSync } from 'node:child_process'
 import { expect, test } from '@playwright/test'
-import { BASE_URL, E2E_VIEWER_USER, IDS } from './fixtures'
-import { signIn } from './helpers'
+import { IDS } from './fixtures'
+import { openViewerPage } from './viewer-session'
 import type { Browser, Page } from '@playwright/test'
 
 const BOARD_URL = `/canvas/${IDS.canvasSearchBoard}`
@@ -50,7 +50,7 @@ interface EngineState {
 async function engine(page: Page): Promise<EngineState> {
   const state = await page.evaluate(() => window.__canvasEngine)
   if (!state) throw new Error('window.__canvasEngine is not published')
-  return state as unknown as EngineState
+  return state
 }
 
 /** Wait for the board to mount and publish its state. */
@@ -73,32 +73,10 @@ async function openSearchViaButton(page: Page) {
 /** Mirrors global-setup.ts's / canvas-board.spec.ts's own login flow: a real
  * form submission, with the session cookie (not a redirect) as ground truth. */
 async function loginAsViewer(browser: Browser): Promise<Page> {
-  // An EXPLICITLY empty storage state is load-bearing — `browser.newContext()`
-  // would otherwise inherit the config's ADMIN `use.storageState`, and every
-  // assertion below would silently run as the wrong user.
-  const context = await browser.newContext({
-    baseURL: BASE_URL,
-    storageState: { cookies: [], origins: [] },
-  })
-  const page = await context.newPage()
-
-  await signIn(page, E2E_VIEWER_USER)
-
-  const deadline = Date.now() + 15_000
-  while (Date.now() < deadline) {
-    const cookies = await context.cookies()
-    if (cookies.some((c) => c.name === 'session_token' && c.value.length > 0)) {
-      // A fresh page in the now-authenticated context — the app bounces back
-      // to `/login?redirect=%2F` after sign-in and then client-redirects
-      // again, which would otherwise race this navigation and fail with
-      // `net::ERR_ABORTED`.
-      const fresh = await context.newPage()
-      await page.close()
-      return fresh
-    }
-    await page.waitForTimeout(250)
-  }
-  throw new Error('viewer login failed: session_token cookie was never set')
+  // No form login here: global-setup.ts logs the viewer in once per stack and
+  // saves the session. A form login per test spent the login IP limiter (30
+  // per 15 min, one shared bucket per server process). See viewer-session.ts.
+  return openViewerPage(browser)
 }
 
 test.describe('Canvas search palette (Cmd/Ctrl+K)', () => {

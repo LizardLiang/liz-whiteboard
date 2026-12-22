@@ -40,10 +40,10 @@ describe('useColumnCollaboration', () => {
   const whiteboardId = 'wb-001'
 
   let callbacks: {
-    onColumnCreated: Mock<(...args: Array<any>) => any>
-    onColumnUpdated: Mock<(...args: Array<any>) => any>
-    onColumnDeleted: Mock<(...args: Array<any>) => any>
-    onColumnError: Mock<(...args: Array<any>) => any>
+    onColumnCreated: Mock
+    onColumnUpdated: Mock
+    onColumnDeleted: Mock
+    onColumnError: Mock
   }
 
   beforeEach(() => {

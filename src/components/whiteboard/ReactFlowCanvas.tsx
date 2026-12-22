@@ -11,10 +11,13 @@ import {
   Controls,
   MiniMap,
   ReactFlow,
+  SelectionMode,
   useEdgesState,
   useNodesInitialized,
   useNodesState,
   useReactFlow,
+  useStore,
+  useStoreApi,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import '@/styles/react-flow-theme.css'
@@ -23,9 +26,9 @@ import { CardinalityMarkerDefs } from './CardinalityMarkerDefs'
 import { ConnectorMarkerDefs } from './ConnectorMarkerDefs'
 import { ShapeDrawOverlay } from './ShapeDrawOverlay'
 import { CanvasNodeLayer } from './CanvasNodeLayer'
+import { EdgeLabelTopLayer } from './EdgeLabelTopLayer'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import type {
-  Edge,
   FitViewOptions,
   IsValidConnection,
   Node,
@@ -38,6 +41,8 @@ import type {
   OnNodeDrag,
   OnNodesChange,
   OnNodesDelete,
+  OnReconnect,
+  ReactFlowState,
 } from '@xyflow/react'
 import type {
   AreaNodeType,
@@ -53,7 +58,10 @@ import type {
   AffordanceRequest,
   InitialEditingField,
 } from '@/lib/react-flow/canvas-mode'
+import type { RouteGeometry } from '@/lib/react-flow/edge-route-pass'
+import type { Rect } from '@/lib/react-flow/edge-label-placement'
 import { isDrawGestureTool } from '@/lib/react-flow/tool-mode'
+import { useSpaceHeld } from '@/hooks/use-space-held'
 import {
   buildParentIndex,
   toAbsolute,
@@ -66,14 +74,13 @@ import {
   DOUBLE_PRESS_WINDOW_MS,
 } from '@/lib/react-flow/canvas-mode'
 import {
+  createColumnHandleId,
   parseColumnHandleId,
-  recalculateEdgesForDraggedNodes,
 } from '@/lib/react-flow/edge-routing'
+import { recalculateEdgeRouting } from '@/lib/react-flow/edge-bundles'
+import { nodeObstacleRect } from '@/lib/react-flow/edge-label-placement'
+import { carryRoutes } from '@/lib/react-flow/edge-route-pass'
 import { perfTracker } from '@/lib/perf/perf-tracker'
-import {
-  assignLayersBFS,
-  computeEdgeBundleOffsets,
-} from '@/lib/auto-layout/d3-force-layout'
 import { edgeTypes, nodeTypes } from '@/lib/react-flow/node-types'
 import { REFERENCE_DRAG_MIME } from '@/components/whiteboard/Toolbar'
 import {
@@ -142,6 +149,54 @@ const DELETE_KEY_CODES = ['Delete', 'Backspace']
  */
 const VIEWPORT_CULLING_NODE_THRESHOLD = 150
 
+/** The `kind` of a shape node, or undefined for any other node type. */
+function shapeKindOf(node: unknown): string | undefined {
+  const data = (node as { data?: { shape?: { kind?: string } } }).data
+  return data?.shape?.kind
+}
+
+/**
+ * The one predicate that owns EVERY connection rule (tech-spec §4): the
+ * column-handle table-to-table rule, the shape-to-shape rule (no
+ * self-connectors, no line-kind endpoint), and — LizMeter #83 — cross-file
+ * reference nodes as table-like endpoints.
+ *
+ * Exported and pure so it can be unit-tested directly, the same way
+ * `computeRelationshipDeleteVeto` is. A reference node is a DiagramTable row
+ * with stub columns, so a relationship to it is storable and is the whole
+ * point of the feature. A relationship between two reference nodes is
+ * allowed too: `relationship.ts` has no reference check, so the server and
+ * MCP already accept it, and it is stored on this board against the two
+ * nodes' stub columns.
+ */
+export function computeConnectionValidity(input: {
+  sourceId: string
+  targetId: string
+  sourceType?: string
+  targetType?: string
+  sourceHandle?: string | null
+  targetHandle?: string | null
+  sourceShapeKind?: string
+  targetShapeKind?: string
+}): boolean {
+  const tableLike = (type: string | undefined) =>
+    type === 'table' || type === 'externalTable'
+
+  if (tableLike(input.sourceType) && tableLike(input.targetType)) {
+    return (
+      parseColumnHandleId(input.sourceHandle ?? '') !== null &&
+      parseColumnHandleId(input.targetHandle ?? '') !== null
+    )
+  }
+
+  if (input.sourceType === 'shape' && input.targetType === 'shape') {
+    if (input.sourceId === input.targetId) return false
+    return input.sourceShapeKind !== 'line' && input.targetShapeKind !== 'line'
+  }
+
+  return false // every mixed pair, both directions
+}
+
 /**
  * Pure decision function behind `onBeforeDelete`'s relationship-delete veto
  * (2026-08-31 tactical plan, Part A / D-12). `onBeforeDelete` below delegates
@@ -164,59 +219,6 @@ const VIEWPORT_CULLING_NODE_THRESHOLD = 150
  *   one relationship edge — the no-handler case (TableFocusOverlay's nested
  *   canvas) stays silent, as it does today.
  */
-/**
- * The one predicate that owns EVERY connection rule (tech-spec §4): the
- * column-handle table-to-table rule, the shape-to-shape rule (no
- * self-connectors, no line-kind endpoint), and — LizMeter #83 — cross-file
- * reference nodes as table-like endpoints.
- *
- * Exported and pure so it can be unit-tested directly, the same way
- * `computeRelationshipDeleteVeto` is. A reference node is a DiagramTable row
- * with stub columns, so a relationship to it is storable and is the whole
- * point of the feature; two reference nodes, though, both describe tables
- * that live elsewhere, so a relationship between them would belong to
- * neither this file nor theirs.
- */
-/** The `kind` of a shape node, or undefined for any other node type. */
-function shapeKindOf(node: unknown): string | undefined {
-  const data = (node as { data?: { shape?: { kind?: string } } }).data
-  return data?.shape?.kind
-}
-
-export function computeConnectionValidity(input: {
-  sourceId: string
-  targetId: string
-  sourceType?: string
-  targetType?: string
-  sourceHandle?: string | null
-  targetHandle?: string | null
-  sourceShapeKind?: string
-  targetShapeKind?: string
-}): boolean {
-  const tableLike = (type: string | undefined) =>
-    type === 'table' || type === 'externalTable'
-
-  if (tableLike(input.sourceType) && tableLike(input.targetType)) {
-    if (
-      input.sourceType === 'externalTable' &&
-      input.targetType === 'externalTable'
-    ) {
-      return false
-    }
-    return (
-      parseColumnHandleId(input.sourceHandle ?? '') !== null &&
-      parseColumnHandleId(input.targetHandle ?? '') !== null
-    )
-  }
-
-  if (input.sourceType === 'shape' && input.targetType === 'shape') {
-    if (input.sourceId === input.targetId) return false
-    return input.sourceShapeKind !== 'line' && input.targetShapeKind !== 'line'
-  }
-
-  return false // every mixed pair, both directions
-}
-
 export function computeRelationshipDeleteVeto<
   T extends { type?: string },
 >(params: {
@@ -238,6 +240,77 @@ export function computeRelationshipDeleteVeto<
   return {
     edges: deletedEdges.filter((edge) => edge.type === 'connector'),
     shouldNotifyRefusal: hadRelationshipEdge && hasRelationshipDeleteHandler,
+  }
+}
+
+/**
+ * LizMeter #83 tactical fix (2026-09-10) — "focusTable jump does not zoom to
+ * the table". Pure decision for the initial-mount focus effect, extracted
+ * (same pattern as `computeConnectionValidity` /
+ * `computeRelationshipDeleteVeto` above) so the ORDERING fix — the exact
+ * thing the bug was — is unit-testable without needing to render the full
+ * `<ReactFlow>` tree, which jsdom cannot do for this component (no layout
+ * engine).
+ *
+ * The effect that calls this is gated on `nodesInitialized` for the same
+ * reason the edge re-routing effect a few hundred lines below it is: the
+ * built-in mount `fitView` this replaces only ever ran against MEASURED
+ * nodes too, so gating any earlier just reproduces the original no-op bug
+ * under a different name (see the tactical plan's Root Cause).
+ */
+export type InitialFocusDecision =
+  { kind: 'skip' } | { kind: 'focus'; targetId: string } | { kind: 'fallback' }
+
+export function computeInitialFocusDecision(params: {
+  /** `initialFocusTableIdRef.current` — latched at mount, see that ref's comment. */
+  targetId: string | null
+  /** React Flow's own "nodes are measured" signal. */
+  nodesInitialized: boolean
+  /** `initialFocusAppliedRef.current` — this effect fires at most once. */
+  alreadyApplied: boolean
+  /** Every node id currently in the canvas's `nodes` state. */
+  nodeIds: Array<string>
+}): InitialFocusDecision {
+  const { targetId, nodesInitialized, alreadyApplied, nodeIds } = params
+  if (!nodesInitialized || alreadyApplied || !targetId) {
+    return { kind: 'skip' }
+  }
+  if (nodeIds.includes(targetId)) {
+    return { kind: 'focus', targetId }
+  }
+  // Step 4 fallback — deleted table, hand-edited URL, or a link to a table
+  // on a different board. Without this, suppressing the built-in whole-board
+  // fit (see the `fitView` JSX prop below) would leave a stale link sitting
+  // at React Flow's raw default viewport with NO fit at all — a regression
+  // the pre-fix code never had (the built-in fit always ran).
+  return { kind: 'fallback' }
+}
+
+/**
+ * The search palette's ad hoc focus decision — deliberately UNTOUCHED by the
+ * LizMeter #83 tactical fix (2026-09-10), extracted here (same pattern as
+ * `computeInitialFocusDecision` above) purely so its "no regression"
+ * contract — duration 300, not 0; fires on every positive token bump, not
+ * once — is unit-testable and provably unchanged.
+ */
+export type SearchFocusDecision =
+  | { kind: 'skip' }
+  | { kind: 'focus'; targetId: string; duration: number; maxZoom: number }
+
+export function computeSearchFocusDecision(params: {
+  focusRequestToken: number
+  focusRequestTableId: string | null
+}): SearchFocusDecision {
+  const { focusRequestToken, focusRequestTableId } = params
+  // token 0 is the initial value and must never trigger a jump on mount.
+  if (focusRequestToken <= 0 || !focusRequestTableId) {
+    return { kind: 'skip' }
+  }
+  return {
+    kind: 'focus',
+    targetId: focusRequestTableId,
+    duration: 300,
+    maxZoom: 1.2,
   }
 }
 
@@ -382,14 +455,29 @@ export interface ReactFlowCanvasProps {
   onDrawDisarm?: () => void
   /** Callback when nodes change (position, selection, etc.) */
   onNodesChange?: OnNodesChange<TableNodeType>
+  /** Reports the current heterogeneous React Flow node selection. */
+  onSelectionChange?: (
+    nodes: Array<TableNodeType | ExternalTableNodeType>,
+  ) => void
   /** Callback when edges change */
   onEdgesChange?: OnEdgesChange<RelationshipEdgeType>
   /** Callback when connection is created */
   onConnect?: OnConnect
+  /**
+   * Callback when the end of a relationship line is dragged onto another
+   * handle. Omitted = lines are not reconnectable (focus overlay, share view).
+   */
+  onReconnect?: OnReconnect<RelationshipEdgeType>
   /** Callback when node drag stops (position update) */
   onNodeDragStop?: OnNodeDrag<TableNodeType>
   /** Whether nodes are draggable */
   nodesDraggable?: boolean
+  /**
+   * Whether nodes and edges can be selected and connected. False is the
+   * locked state: nothing is selectable or connectable, while pan and zoom
+   * stay live. The caller also withholds drag, resize and delete.
+   */
+  interactive?: boolean
   /** Whether canvas panning on drag is enabled */
   panOnDrag?: boolean
   /** Whether to show minimap */
@@ -411,7 +499,7 @@ export interface ReactFlowCanvasProps {
    */
   enableEdgeAblation?: boolean
   /** Callback when a node is clicked — receives the node id */
-  onNodeClick?: (nodeId: string) => void
+  onNodeClick?: (nodeId: string, event: ReactMouseEvent) => void
   /**
    * ID of the table whose relations panel is currently open (if any) —
    * threaded into calculateHighlighting so that table's node wrapper gets
@@ -459,6 +547,26 @@ export interface ReactFlowCanvasProps {
    * ReactFlowWhiteboard's traversal effect comment for the full reasoning).
    */
   keyboardFocusedShapeId?: string | null
+  /**
+   * Initial-mount focus target (LizMeter #83 tactical fix, 2026-09-10) —
+   * distinct from `focusRequestTableId`/`focusRequestToken` above, which
+   * drive the search palette's AD HOC jump. This is the board's own
+   * `?focusTable=` arrival: React Flow's built-in mount `fitView` is
+   * suppressed whenever this is set (see the `fitView` prop below), and the
+   * FIRST paint becomes the focus fit instead of a whole-board fit followed
+   * by a race against an early, unmeasured focus fit. Read once, at mount,
+   * into a ref — see `initialFocusTableIdRef` — so a later URL strip
+   * (parent clears this prop once the focus lands) cannot retrigger it.
+   */
+  initialFocusTableId?: string | null
+  /**
+   * Fired exactly once, after the initial-mount focus target either lands
+   * (fitView on the target) or falls back (target absent — plain
+   * whole-board fitView). The parent uses this to strip `?focusTable=` from
+   * the URL only once arrival is certain, per Decision 2. Never fired when
+   * `initialFocusTableId` is unset.
+   */
+  onInitialFocusApplied?: () => void
 }
 
 /**
@@ -476,6 +584,28 @@ export interface ReactFlowCanvasProps {
  * />
  * ```
  */
+/**
+ * One number over every table's rendered size, read from the store so it
+ * follows a resize the `nodes` state has not caught up with. The store notifies
+ * on every drag frame, so this builds no string: it folds the table count and
+ * each width and height into one 32-bit hash. Null while any table is
+ * unmeasured.
+ */
+function selectTableSizeKey(s: ReactFlowState): number | null {
+  let hash = 2166136261
+  let count = 0
+  for (const n of s.nodeLookup.values()) {
+    if (n.type !== 'table' && n.type !== 'externalTable') continue
+    if (n.hidden) continue
+    const { width, height } = n.measured
+    if (!width || !height) return null
+    hash = Math.imul(hash ^ Math.round(width * 4), 16777619)
+    hash = Math.imul(hash ^ Math.round(height * 4), 16777619)
+    count++
+  }
+  return Math.imul(hash ^ count, 16777619) >>> 0
+}
+
 export function ReactFlowCanvas({
   initialNodes = [],
   initialEdges = [],
@@ -498,11 +628,14 @@ export function ReactFlowCanvas({
   onDrawCommit,
   onDrawDisarm,
   onNodesChange: onNodesChangeProp,
+  onSelectionChange,
   onEdgesChange: onEdgesChangeProp,
   onConnect,
+  onReconnect,
   onNodeDragStop: onNodeDragStopProp,
   onNodeClick: onNodeClickProp,
   nodesDraggable = true,
+  interactive = true,
   panOnDrag = true,
   showMinimap = false,
   showControls = true,
@@ -517,6 +650,8 @@ export function ReactFlowCanvas({
   minimapExpanded = false,
   onMinimapCollapse,
   keyboardFocusedShapeId = null,
+  initialFocusTableId = null,
+  onInitialFocusApplied,
 }: ReactFlowCanvasProps) {
   // Perf tracker (GH #121 follow-up): count canvas re-renders during a
   // recording session. First-line `if (!isRecording) return` inside makes this
@@ -700,6 +835,18 @@ export function ReactFlowCanvas({
   const [activeTableId, setActiveTableId] = useState<string | null>(null)
   const [hoveredTableId, setHoveredTableId] = useState<string | null>(null)
 
+  // LizMeter #83 tactical fix (2026-09-10) — `initialFocusTableId` latched
+  // at mount. `useRef(initialFocusTableId)` only reads the argument on the
+  // FIRST render; React ignores it on every render after. That is
+  // deliberate: Step 5 of the fix strips `?focusTable=` from the URL once
+  // the focus lands, which flips the prop back to `null`/`undefined` on this
+  // same mounted instance — without the ref, that would look like "focus
+  // target changed" and could re-suppress/re-fire the effect below.
+  const initialFocusTableIdRef = useRef(initialFocusTableId)
+  // One-shot guard for the initial-focus effect below — fires at most once
+  // per mount.
+  const initialFocusAppliedRef = useRef(false)
+
   // Canvas edit overlay (tactical plan Phase 3, "In-place DOM edit
   // overlay") — editingTableId is the one table (if any) whose full-DOM
   // TableNode is mounted in place over the chrome-light canvas render;
@@ -727,10 +874,18 @@ export function ReactFlowCanvas({
   // editingTableId moved away from A and resolves any open edit there
   // before it collapses back to chrome-light.
   const requestEdit = useCallback(
-    (tableId: string, columnId?: string, field?: 'name' | 'dataType') => {
+    (
+      tableId: string,
+      columnId?: string,
+      field?: 'name' | 'dataType' | 'tableName',
+    ) => {
       setEditingTableId(tableId)
       setInitialEditingField(
-        columnId && field ? { tableId, columnId, field } : { tableId },
+        columnId && field
+          ? { tableId, columnId, field }
+          : field === 'tableName'
+            ? { tableId, field }
+            : { tableId },
       )
     },
     [],
@@ -748,9 +903,18 @@ export function ReactFlowCanvas({
   // DOUBLE_PRESS_WINDOW_MS call requestEdit directly; anything else just
   // records the press and waits.
   const registerEditPress = useCallback(
-    (tableId: string, columnId?: string, field?: 'name' | 'dataType') => {
-      const key = columnId ? `${tableId}:${columnId}` : tableId
-      const now = Date.now()
+    (
+      tableId: string,
+      columnId?: string,
+      field?: 'name' | 'dataType' | 'tableName',
+    ) => {
+      const key = columnId
+        ? `${tableId}:${columnId}`
+        : field === 'tableName'
+          ? `${tableId}:header`
+          : tableId
+      // Monotonic clock: a wall-clock step must not lapse the press window.
+      const now = performance.now()
       const prev = pressTrackerRef.current
       if (
         prev &&
@@ -776,7 +940,9 @@ export function ReactFlowCanvas({
 
   // Header-icon affordance click (note / comment / relations) → open the
   // in-place popover/panel without the edit overlay. A fresh object each call
-  // so clicking the same icon twice re-fires (TableNode consumes by identity).
+  // so clicking the same icon twice re-fires. The target TableNode calls
+  // `consumeAffordance` once it has handled the request, which clears it — a
+  // table that unmounts and remounts (viewport culling) must not replay it.
   const [affordanceRequest, setAffordanceRequest] =
     useState<AffordanceRequest | null>(null)
   const requestAffordance = useCallback(
@@ -785,6 +951,9 @@ export function ReactFlowCanvas({
     },
     [],
   )
+  const consumeAffordance = useCallback((request: AffordanceRequest) => {
+    setAffordanceRequest((current) => (current === request ? null : current))
+  }, [])
 
   // Escape closes the overlay (locked decision #2) — listener only active
   // while an overlay is actually open, so it never intercepts Escape
@@ -839,6 +1008,7 @@ export function ReactFlowCanvas({
       affordanceRequest,
       requestEdit,
       requestAffordance,
+      consumeAffordance,
       exitEdit,
       registerEditPress,
       cancelEditPress,
@@ -849,6 +1019,7 @@ export function ReactFlowCanvas({
       affordanceRequest,
       requestEdit,
       requestAffordance,
+      consumeAffordance,
       exitEdit,
       registerEditPress,
       cancelEditPress,
@@ -860,6 +1031,32 @@ export function ReactFlowCanvas({
   // wrapper elements, bypassing setNodes/React re-render entirely on hover.
   const wrapperRef = useRef<HTMLDivElement>(null)
 
+  /**
+   * Space-to-pan (see `useSpaceHeld`). While it is held, a drag must move the
+   * CAMERA and nothing else — not a node, not an area, not a marquee, not a
+   * shape being drawn.
+   *
+   * React Flow's own `panActivationKeyCode` (default `'Space'`) covers only
+   * half of that: it forces `panOnDrag` on for the pane, but node dragging
+   * never consults it, so pressing space over a table still dragged the
+   * table. The three lines that close the gap are:
+   *
+   *  - `is-space-panning` on the wrapper, which drops `pointer-events` on
+   *    nodes and edges (react-flow-theme.css). The press then hit-tests to
+   *    `.react-flow__pane` instead, so React Flow's node drag never starts
+   *    and d3-zoom pans exactly as it would over empty canvas. This is done
+   *    in CSS rather than by flipping `nodesDraggable`, because that prop
+   *    feeds every node's memo and would re-render the whole board twice per
+   *    space press.
+   *  - `suspended` on ShapeDrawOverlay, which claims pointerdown in the
+   *    capture phase and would otherwise draw a shape instead of panning.
+   *
+   * One case is deliberately NOT covered: Shift held together with space
+   * still draws a selection box. See the `panOnDrag` prop below for why the
+   * only available lever is worse than the gap.
+   */
+  const spacePanning = useSpaceHeld(wrapperRef)
+
   // GH #138 — pending `jump-pulse` timer, covering both phases: the initial
   // delay before the deferred DOM lookup/class-add (waiting for `fitView` to
   // settle and the target to mount) and, once added, the later removal. A
@@ -870,7 +1067,96 @@ export function ReactFlowCanvas({
 
   // React Flow instance — used by the search-palette focus request below to
   // pan/zoom the viewport (shares the store with the container's instance).
-  const { fitView, setCenter, getZoom, screenToFlowPosition } = useReactFlow()
+  const { fitView, setCenter, getZoom, screenToFlowPosition, getInternalNode } =
+    useReactFlow()
+  const reactFlowStore = useStoreApi()
+
+  // Edge side routing needs each table's RENDERED width. Node objects from
+  // props never carry it, and `nodes` state loses it whenever it is replaced
+  // from props; React Flow's internal store always has the last measurement.
+  const withMeasured = useCallback(
+    <T extends TableNodeType>(n: T): T => {
+      if (n.measured?.width) return n
+      const measured = getInternalNode(n.id)?.measured
+      return measured?.width ? { ...n, measured } : n
+    },
+    [getInternalNode],
+  )
+
+  // Handle geometry for the orthogonal edge router. A column's row y comes from
+  // the store's measured `handleBounds` as an offset from the node's top-left,
+  // so the pass adds it to the (possibly mid-drag) absolute positions it
+  // already holds; the line itself starts on the table border. Reference nodes that the drag callbacks do not carry are
+  // read from the store as extra obstacles.
+  const routeGeometry = useMemo<RouteGeometry>(
+    () => ({
+      getPortOffsets: (nodeId, columnId, type) => {
+        const bounds = getInternalNode(nodeId)?.internals.handleBounds?.[type]
+        const left = bounds?.find(
+          (h) => h.id === createColumnHandleId(nodeId, columnId, 'left', type),
+        )
+        const right = bounds?.find(
+          (h) => h.id === createColumnHandleId(nodeId, columnId, 'right', type),
+        )
+        if (!left || !right) return null
+        // The line starts on the table border, so only the row's y is read.
+        return { y: left.y + left.height / 2 }
+      },
+      getSize: (nodeId) => {
+        const m = getInternalNode(nodeId)?.measured
+        return m?.width && m.height
+          ? { width: m.width, height: m.height }
+          : null
+      },
+      getExtraObstacles: (excludeIds) => {
+        const out: Array<Rect> = []
+        for (const n of reactFlowStore.getState().nodeLookup.values()) {
+          if (excludeIds.has(n.id)) continue
+          const r = nodeObstacleRect(n)
+          if (r) out.push(r)
+        }
+        return out
+      },
+    }),
+    [getInternalNode, reactFlowStore],
+  )
+
+  // GH #138 / LizMeter #83 — the shared "landing cue": persistent
+  // active-highlight plus a one-shot `jump-pulse` DOM class toggle. Extracted
+  // so the search palette's ad hoc `focusRequestToken` path and the
+  // initial-mount `initialFocusTableId` path apply IDENTICAL arrival
+  // feedback instead of two copies that could drift. Callers pass the id
+  // that just landed.
+  //
+  // The `jump-pulse` querySelector is deferred (not run synchronously) —
+  // see the original comment this was extracted from, still on the search
+  // effect below — because `onlyRenderVisibleElements` can cull the target
+  // from the DOM until the viewport pan/zoom settles.
+  const applyLandingCue = useCallback((tableId: string) => {
+    setActiveTableId(tableId)
+    if (jumpPulseTimeoutRef.current !== null) {
+      clearTimeout(jumpPulseTimeoutRef.current)
+      jumpPulseTimeoutRef.current = null
+    }
+    jumpPulseTimeoutRef.current = setTimeout(() => {
+      const targetEl = wrapperRef.current?.querySelector(
+        `.react-flow__node[data-id="${tableId}"]`,
+      )
+      if (targetEl) {
+        targetEl.classList.remove('jump-pulse')
+        // Force reflow so re-adding the class restarts the CSS animation
+        // even when it's already present (rapid re-jump to the same table).
+        void (targetEl as HTMLElement).offsetWidth
+        targetEl.classList.add('jump-pulse')
+        jumpPulseTimeoutRef.current = setTimeout(() => {
+          targetEl.classList.remove('jump-pulse')
+          jumpPulseTimeoutRef.current = null
+        }, 1000)
+      } else {
+        jumpPulseTimeoutRef.current = null
+      }
+    }, 320)
+  }, [])
 
   // Single-click on the minimap recenters the viewport on that point.
   // `position` is already in flow coordinates; drag-to-pan is handled
@@ -889,7 +1175,7 @@ export function ReactFlowCanvas({
   // Track whether React Flow has measured all nodes; used for one-shot
   // post-measure edge re-routing inside the overlay (Enhancement 2).
   const nodesInitialized = useNodesInitialized()
-  const hasReRoutedAfterMeasureRef = useRef(false)
+  const lastRoutedSizeKeyRef = useRef<number | null>(null)
 
   // Keep a ref to the latest edges so the highlighting effect can read current
   // edges without adding them to its dependency array (which would cause an
@@ -953,19 +1239,29 @@ export function ReactFlowCanvas({
       null,
       relationsPreviewTableIdRef.current,
     ).nodes
-    setNodes(
-      parents.size === 0
-        ? highlighted
-        : highlighted.map((n) => {
-            const parent = parents.get(n.id)
-            if (!parent) return n
-            return {
-              ...n,
-              parentId: parent.id,
-              position: toRelative(n.position, parent),
-            }
-          }),
-    )
+    // Carry each node's measured size over: a rebuilt node without it stays
+    // hidden (and ignores the pointer) until React Flow measures it again, so
+    // a click that lands in that gap, such as the one that blur-commits a
+    // column name and presses a header button, would hit the pane.
+    setNodes((prev) => {
+      const measured = new Map(prev.map((n) => [n.id, n.measured]))
+      return (
+        parents.size === 0
+          ? highlighted
+          : highlighted.map((n) => {
+              const parent = parents.get(n.id)
+              if (!parent) return n
+              return {
+                ...n,
+                parentId: parent.id,
+                position: toRelative(n.position, parent),
+              }
+            })
+      ).map((n) => {
+        const size = measured.get(n.id)
+        return size && !n.measured ? { ...n, measured: size } : n
+      })
+    })
     // Keyed on the WHOLE `parentIndex`, positions included — not on membership
     // alone. A child's stored position is relative to its parent's ORIGIN, so
     // when an area moves its children must be re-anchored against the new
@@ -983,63 +1279,69 @@ export function ReactFlowCanvas({
   // the token (not the id) so re-selecting the same table re-fires; token 0 is
   // the initial value and never triggers a jump on mount.
   useEffect(() => {
-    if (focusRequestToken <= 0 || !focusRequestTableId) return
-    void fitView({
-      nodes: [{ id: focusRequestTableId }],
-      duration: 300,
-      maxZoom: 1.2,
+    const decision = computeSearchFocusDecision({
+      focusRequestToken,
+      focusRequestTableId,
     })
-    setActiveTableId(focusRequestTableId)
-
-    // GH #138 — brief one-shot landing-cue pulse on the target node's DOM
-    // wrapper, layered on top of the persistent active-highlight above.
-    // Mirrors the GH #121 hover-highlight DOM-class pattern (direct
-    // classList toggle on React Flow's own `.react-flow__node[data-id]`
-    // wrapper, no setNodes/React re-render). Clears any prior pending
-    // timer first so rapid re-jumps (even to the same table, where
-    // isActiveHighlighted wouldn't otherwise re-toggle) still replay the
-    // pulse instead of leaving a stale timer to strip it early/late.
-    //
-    // The querySelector is deferred (not run synchronously here) because on
-    // large boards `onlyRenderVisibleElements` culls off-screen nodes from
-    // the DOM — the target node (the common case when jumping to a related
-    // table) may not exist yet. We wait ~320ms (the 300ms `fitView`
-    // animation duration plus a small margin) so the pan/zoom has settled
-    // and the target has been mounted before looking it up. The target id
-    // is captured in this closure so a later-firing timer always resolves
-    // the table it was scheduled for, not whatever `focusRequestTableId` is
-    // by the time it fires.
-    if (jumpPulseTimeoutRef.current !== null) {
-      clearTimeout(jumpPulseTimeoutRef.current)
-      jumpPulseTimeoutRef.current = null
-    }
-    const pulseTargetId = focusRequestTableId
-    jumpPulseTimeoutRef.current = setTimeout(() => {
-      const targetEl = wrapperRef.current?.querySelector(
-        `.react-flow__node[data-id="${pulseTargetId}"]`,
-      )
-      if (targetEl) {
-        targetEl.classList.remove('jump-pulse')
-        // Force reflow so re-adding the class restarts the CSS animation
-        // even when it's already present (rapid re-jump to the same table).
-        void (targetEl as HTMLElement).offsetWidth
-        targetEl.classList.add('jump-pulse')
-        jumpPulseTimeoutRef.current = setTimeout(() => {
-          targetEl.classList.remove('jump-pulse')
-          jumpPulseTimeoutRef.current = null
-        }, 1000)
-      } else {
-        jumpPulseTimeoutRef.current = null
-      }
-    }, 320)
+    if (decision.kind === 'skip') return
+    void fitView({
+      nodes: [{ id: decision.targetId }],
+      duration: decision.duration,
+      maxZoom: decision.maxZoom,
+    })
+    // GH #138 — landing cue (persistent active-highlight + one-shot
+    // `jump-pulse`), shared with the initial-mount focus path below via
+    // `applyLandingCue` so the two cannot drift (LizMeter #83 tactical fix).
+    applyLandingCue(decision.targetId)
     // Intentionally keyed on focusRequestToken only — fire on token bump only.
-    // `fitView` (stable via useReactFlow) and `focusRequestTableId` are read
-    // fresh each time the token bumps; including focusRequestTableId would
-    // also refire this effect whenever the id changes without a token bump,
-    // defeating the "bump-to-refire" contract (re-selecting the same table
-    // must still jump to it).
+    // `fitView`/`applyLandingCue` (both stable) and `focusRequestTableId` are
+    // read fresh each time the token bumps; including focusRequestTableId
+    // would also refire this effect whenever the id changes without a token
+    // bump, defeating the "bump-to-refire" contract (re-selecting the same
+    // table must still jump to it).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusRequestToken])
+
+  // LizMeter #83 tactical fix (2026-09-10) — the initial-mount focus fit.
+  // Gated on `nodesInitialized` (the SAME guard the edge re-routing effect
+  // above uses) rather than on the node merely being present in `nodes`,
+  // because the built-in mount `fitView` this replaces (see the `fitView`
+  // prop below) only ever ran against MEASURED nodes too — an unmeasured
+  // `fitView` is a no-op, which was the entire bug (see tactical plan Root
+  // Cause). `duration: 0` because this IS the first paint, not an
+  // animation (Locked Decision 1) — the built-in whole-board fit is
+  // suppressed below specifically so this can be the only fit that runs.
+  // `maxZoom: 1.2` matches the search palette exactly (Locked Decision,
+  // "Zoom parity").
+  //
+  // Fires at MOST once per mount (`initialFocusAppliedRef`), success or
+  // fallback. Fallback (Step 4): if the target id is not among the measured
+  // nodes (deleted table, hand-edited URL, wrong board), a plain `fitView()`
+  // runs instead — without this, suppressing the built-in fit below would
+  // leave a stale link sitting at React Flow's raw default viewport with NO
+  // fit at all, a regression the pre-fix code never had.
+  useEffect(() => {
+    const decision = computeInitialFocusDecision({
+      targetId: initialFocusTableIdRef.current,
+      nodesInitialized,
+      alreadyApplied: initialFocusAppliedRef.current,
+      nodeIds: nodes.map((node) => node.id),
+    })
+    if (decision.kind === 'skip') return
+    initialFocusAppliedRef.current = true
+
+    if (decision.kind === 'focus') {
+      void fitView({
+        nodes: [{ id: decision.targetId }],
+        duration: 0,
+        maxZoom: 1.2,
+      })
+      applyLandingCue(decision.targetId)
+    } else {
+      void fitView()
+    }
+    onInitialFocusApplied?.()
+  }, [nodesInitialized, nodes, fitView, applyLandingCue, onInitialFocusApplied])
 
   // Clear any pending jump-pulse removal timer on unmount.
   useEffect(() => {
@@ -1096,72 +1398,89 @@ export function ReactFlowCanvas({
 
     // Reference nodes route like tables — pass them in, or an edge to one
     // keeps the default right→left handles no matter where the node sits.
+    //
+    // The props carry no rendered size, so the side choice would fall back to
+    // DEFAULT_NODE_WIDTH. A wide table then "ends" far left of where it
+    // really does, and an edge to a table that sits just right of it leaves
+    // from the wrong side and runs behind the table, hiding its label. This
+    // effect re-runs on every edge or node prop change (drag stop, label edit,
+    // reconnect, refetch) long after the one-shot post-measure pass, so take
+    // the measured size from React Flow's store whenever it has one.
     const routableNodes = [
       ...initialNodes,
       ...(externalTableNodes as unknown as Array<TableNodeType>),
-    ]
+    ].map(withMeasured)
     const allNodeIds = new Set(routableNodes.map((n) => n.id))
-    const recalculated = recalculateEdgesForDraggedNodes(
-      validEdges,
-      routableNodes,
-      allNodeIds,
+    // Handle sides and bundle offsets both derive from the node positions, so
+    // page load, peer re-sync and Auto Layout all land on the same fan-out.
+    setEdges((prevEdges) =>
+      recalculateEdgeRouting(
+        carryRoutes(validEdges, prevEdges),
+        routableNodes,
+        allNodeIds,
+        routeGeometry,
+      ),
     )
-    // Compute per-edge bundle offsets so parallel edges fan out consistently
-    // after a page reload (they are not persisted; derive them from DB data).
-    const layoutNodes = routableNodes.map((n) => ({
-      id: n.id,
-      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- React Flow's `measured` dimensions are only populated after the node has actually been measured in the DOM; on initial mount (this effect) they are genuinely undefined despite the non-optional type.
-      width: n.measured?.width ?? (n.width as number) ?? 250,
-      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- see above: `measured` is undefined pre-measurement at runtime.
-      height: n.measured?.height ?? (n.height as number) ?? 150,
-    }))
-    const layoutEdges = recalculated.map((e) => ({
-      id: e.id,
-      source: e.source,
-      target: e.target,
-    }))
-    const layers = assignLayersBFS(layoutNodes, layoutEdges)
-    const bundleOffsets = computeEdgeBundleOffsets(layoutEdges, layers)
-    const offsetById = new Map(bundleOffsets.map((o) => [o.id, o]))
-    const withOffsets = recalculated.map((e) => {
-      const off = offsetById.get(e.id)
-      if (!off || (off.handleYOffset === 0 && off.centerXOffset === 0)) return e
-      return {
-        ...e,
-        data: {
-          ...e.data!,
-          bundleHandleYOffset: off.handleYOffset,
-          bundleCenterXOffset: off.centerXOffset,
-        },
-      }
-    })
-    setEdges(withOffsets)
-  }, [initialEdges, initialNodes, externalTableNodes, externalColumnIds, setEdges])
+  }, [
+    initialEdges,
+    initialNodes,
+    externalTableNodes,
+    externalColumnIds,
+    setEdges,
+    withMeasured,
+    routeGeometry,
+  ])
 
-  // Reset the one-shot re-routing guard whenever the node set changes (e.g.
-  // overlay re-opened with a different focal table).
+  // Forget the last routed widths whenever the node set changes (drag stop,
+  // peer update, overlay re-opened with a different focal table): the props
+  // pass above may have routed with default widths, so the next measurement
+  // must re-route even when the widths come back the same.
   useEffect(() => {
-    hasReRoutedAfterMeasureRef.current = false
+    lastRoutedSizeKeyRef.current = null
   }, [initialNodes])
 
-  // One-shot re-route after React Flow measures nodes. The internal `nodes`
-  // value carries `measured` widths at this point, giving accurate handle-side
-  // choices. On the main canvas this is a harmless no-op (same handles already
-  // chosen by drag routing). On the overlay it corrects the initial pass which
-  // ran with DEFAULT_NODE_WIDTH fallbacks.
+  // Re-route after React Flow measures nodes, and again whenever a measured
+  // width changes. Side choice needs each table's RENDERED width; without it
+  // routing falls back to DEFAULT_NODE_WIDTH and a wide table "ends" far left
+  // of its real right edge.
+  //
+  // Not a one-shot: every time the props sync replaces `nodes` (drag stop,
+  // peer update, refetch), the new node objects carry no `measured`, and React
+  // Flow re-measures them a frame later. A one-shot fired in that window —
+  // `nodesInitialized` still true from the last render — and routed with
+  // default widths, then never ran again: an edge between a wide table and one
+  // just right of it left from the wrong side, ran behind the table and hid
+  // its label. So: skip while any width is missing, and route once per
+  // distinct set of sizes (drags move positions, not sizes, so this does not
+  // run per drag frame). Heights count too: the obstacle router routes around
+  // each table's full box, and a height change (zoom crossing the
+  // level-of-detail threshold, a column added) moves the handles and the box.
+  //
+  // `nodes` is React Flow state, where an area member's position is RELATIVE
+  // to its area. Edge routing compares positions across tables, so it must get
+  // ABSOLUTE ones: fed the relative x, a member of an area far left of the
+  // origin looked like it sat right of its partner, and its edge left from the
+  // wrong side and looped around both tables. Reference nodes are never nested.
+  const measuredSizeKey = useStore(selectTableSizeKey)
+  const routeAfterMeasureRef = useRef({ nodes, externalTableNodesState })
+  routeAfterMeasureRef.current = { nodes, externalTableNodesState }
+
   useEffect(() => {
-    if (!nodesInitialized || hasReRoutedAfterMeasureRef.current) return
-    hasReRoutedAfterMeasureRef.current = true
+    if (!nodesInitialized || measuredSizeKey === null) return
+    if (lastRoutedSizeKeyRef.current === measuredSizeKey) return
+    lastRoutedSizeKeyRef.current = measuredSizeKey
+    const { nodes: liveNodes, externalTableNodesState: liveExternal } =
+      routeAfterMeasureRef.current
     setEdges((prevEdges) => {
       if (prevEdges.length === 0) return prevEdges
       const measured = [
-        ...nodes,
-        ...(externalTableNodesState as unknown as typeof nodes),
+        ...toAbsoluteNodes(liveNodes, parentIndex),
+        ...(liveExternal as unknown as typeof liveNodes),
       ]
       const allIds = new Set(measured.map((n) => n.id))
-      return recalculateEdgesForDraggedNodes(prevEdges, measured, allIds)
+      return recalculateEdgeRouting(prevEdges, measured, allIds, routeGeometry)
     })
-  }, [nodesInitialized, nodes, externalTableNodesState, setEdges])
+  }, [nodesInitialized, measuredSizeKey, parentIndex, setEdges, routeGeometry])
 
   // Apply NODE highlighting when selection/relations-preview changes (GH
   // #121 perf, opt #1). Deliberately keyed on [activeTableId,
@@ -1251,10 +1570,10 @@ export function ReactFlowCanvas({
   // commentIdSet guard is defense-in-depth against treating a comment's id
   // as a table selection (which would spuriously clear real highlighting).
   const onNodeClick = useCallback<NodeMouseHandler>(
-    (_event, node) => {
+    (event, node) => {
       if (commentIdSet.has(node.id)) return
       setActiveTableId(node.id)
-      onNodeClickProp?.(node.id)
+      onNodeClickProp?.(node.id, event)
     },
     [commentIdSet, onNodeClickProp],
   )
@@ -1301,21 +1620,26 @@ export function ReactFlowCanvas({
       // Back to ABSOLUTE before this reaches edge routing: a member table's
       // position — both in `nodes` state and in the drag event — is relative to
       // its area, and handle geometry is computed in absolute flow space.
-      return toAbsoluteNodes(
-        nodes.map((n) => {
-          const updated = updatedPositions.get(n.id)
-          return updated ? { ...n, position: updated } : n
-        }),
-        parentIndex,
-      )
+      return [
+        ...toAbsoluteNodes(
+          nodes.map((n) => {
+            const updated = updatedPositions.get(n.id)
+            return withMeasured(updated ? { ...n, position: updated } : n)
+          }),
+          parentIndex,
+        ),
+        // Edges to a reference node need it in the list, or they fall back
+        // to the smooth-step path for the whole drag.
+        ...(externalTableNodesState as unknown as Array<TableNodeType>),
+      ]
     },
-    [nodes, parentIndex],
+    [nodes, parentIndex, withMeasured, externalTableNodesState],
   )
 
   // rAF-throttle drag-frame edge recalculation (GH #121 perf, opt #5).
   // onNodeDrag can fire more than once per animation frame (e.g. a high
   // poll-rate pointer device), and each firing previously ran a full
-  // recalculateEdgesForDraggedNodes + setEdges pass synchronously. Coalescing
+  // recalculateEdgeRouting + setEdges pass synchronously. Coalescing
   // to at most one pass per frame — NOT a delay-debounce, which would
   // visibly lag the dragged node's edges — cuts redundant work during drag
   // while keeping edges visually attached every frame. Only the continuous
@@ -1345,15 +1669,16 @@ export function ReactFlowCanvas({
         pendingDragEdgeRecalcRef.current = null
         if (!pending) return
         setEdges((prevEdges) =>
-          recalculateEdgesForDraggedNodes(
+          recalculateEdgeRouting(
             prevEdges,
             pending.currentNodes,
             pending.draggedIds,
+            routeGeometry,
           ),
         )
       })
     },
-    [setEdges],
+    [setEdges, routeGeometry],
   )
 
   // Cancel any in-flight rAF on unmount so it never calls setEdges after the
@@ -1417,7 +1742,13 @@ export function ReactFlowCanvas({
           return { ...n, position: toAbsolute(n.position, liveParent) }
         })
         if (movedIds.size === 0) return
-        scheduleDragEdgeRecalc(currentNodes, movedIds)
+        scheduleDragEdgeRecalc(
+          [
+            ...currentNodes,
+            ...(externalTableNodesState as unknown as Array<TableNodeType>),
+          ],
+          movedIds,
+        )
         return
       }
       const draggedIds = new Set(draggedNodes.map((n) => n.id))
@@ -1432,6 +1763,7 @@ export function ReactFlowCanvas({
       nodes,
       parentIndex,
       scheduleDragEdgeRecalc,
+      externalTableNodesState,
     ],
   )
 
@@ -1515,7 +1847,12 @@ export function ReactFlowCanvas({
       draggedIds.add(node.id)
       const currentNodes = mergeCurrentPositions(node, draggedNodes)
       setEdges((prevEdges) =>
-        recalculateEdgesForDraggedNodes(prevEdges, currentNodes, draggedIds),
+        recalculateEdgeRouting(
+          prevEdges,
+          currentNodes,
+          draggedIds,
+          routeGeometry,
+        ),
       )
       // OUTBOUND coordinate boundary: React Flow reports a nested member's
       // position relative to its area, but everything past this callback —
@@ -1546,6 +1883,7 @@ export function ReactFlowCanvas({
       onNodeDragStopProp,
       mergeCurrentPositions,
       setEdges,
+      routeGeometry,
     ],
   )
 
@@ -1687,7 +2025,7 @@ export function ReactFlowCanvas({
       // — see the comment on relationship-deletion.spec.ts's e2e test for
       // that gap).
       const veto = computeRelationshipDeleteVeto({
-        deletedEdges: deletedEdges as Array<Edge>,
+        deletedEdges: deletedEdges,
         canPersistRelationshipDelete,
         hasRelationshipDeleteHandler: onRelationshipDelete !== undefined,
       })
@@ -1697,7 +2035,7 @@ export function ReactFlowCanvas({
       if (canPersistRelationshipDelete) return true
       return {
         nodes: deletedNodes,
-        edges: veto.edges as typeof deletedEdges,
+        edges: veto.edges,
       }
     },
     [
@@ -1751,9 +2089,24 @@ export function ReactFlowCanvas({
     setIsConnectingFromShape(false)
   }, [])
 
+  // Dragging a line's end is a connection drag too: React Flow fires
+  // onConnectStart/onConnectEnd for it, so target handles already reveal as
+  // drop zones. Dragging the SOURCE end drops on source handles instead, which
+  // stay hidden until row hover — this flag reveals them for the drag. React
+  // Flow reports the end that stays put, so 'target' means the source end moves.
+  const [isReconnectingSource, setIsReconnectingSource] = useState(false)
+  const onReconnectStart = useCallback(
+    (_event: unknown, _edge: unknown, handleType: 'source' | 'target') =>
+      setIsReconnectingSource(handleType === 'target'),
+    [],
+  )
+  const onReconnectEnd = useCallback(() => setIsReconnectingSource(false), [])
+
   // Stable callback for MiniMap's nodeColor (GH #121 stable-reference audit)
   // — an inline arrow function literal here is a new identity every render.
-  const minimapNodeColor = useCallback(() => 'var(--rf-table-bg)', [])
+  // Table-bg nodes vanished on the light background and the default white
+  // minimap background clashed with the dark page, so both follow the theme.
+  const minimapNodeColor = useCallback(() => 'var(--rf-edge-stroke)', [])
 
   // Viewport culling (GH #121 perf, opt #2) — only turn on
   // onlyRenderVisibleElements once the board is large enough that skipping
@@ -1824,7 +2177,7 @@ export function ReactFlowCanvas({
       <CanvasEditContext.Provider value={canvasEditContextValue}>
         <div
           ref={wrapperRef}
-          className={`react-flow-wrapper ${isConnecting ? 'is-connecting' : ''} ${isConnectingFromShape ? 'is-connecting-from-shape' : ''} ${className}`}
+          className={`react-flow-wrapper ${isConnecting ? 'is-connecting' : ''} ${isConnectingFromShape ? 'is-connecting-from-shape' : ''} ${isReconnectingSource ? 'is-reconnecting-source' : ''} ${spacePanning ? 'is-space-panning' : ''} ${className}`}
           // W1 (Hermes code review): `position: relative` makes this div
           // the containing block for ShapeDrawOverlay's `position:
           // absolute; inset: 0` child, so that child's box shares this
@@ -1880,10 +2233,29 @@ export function ReactFlowCanvas({
             // sit above them; nothing may reorder that at runtime.
             elevateNodesOnSelect={false}
             onNodesChange={onNodesChange}
+            // The selection holds every merged node type (see the cast on
+            // `nodes` above), not only the TableNodeType React Flow is typed
+            // with.
+            onSelectionChange={({
+              nodes: selectedNodes,
+            }: {
+              nodes: Array<Node>
+            }) =>
+              onSelectionChange?.(
+                selectedNodes.filter(
+                  (node): node is TableNodeType | ExternalTableNodeType =>
+                    node.type === 'table' || node.type === 'externalTable',
+                ),
+              )
+            }
             onEdgesChange={onEdgesChange}
             onConnect={onConnect}
             onConnectStart={onConnectStart}
             onConnectEnd={onConnectEnd}
+            edgesReconnectable={!!onReconnect && interactive}
+            onReconnect={onReconnect}
+            onReconnectStart={onReconnectStart}
+            onReconnectEnd={onReconnectEnd}
             isValidConnection={isValidConnection}
             onNodeClick={onNodeClick}
             onPaneClick={onPaneClick}
@@ -1905,11 +2277,36 @@ export function ReactFlowCanvas({
             nodeTypes={memoizedNodeTypes}
             edgeTypes={memoizedEdgeTypes}
             nodesDraggable={nodesDraggable}
-            panOnDrag={panOnDrag}
-            nodesConnectable={true}
-            elementsSelectable={true}
+            // Space overrides whatever tool state the caller derived: the
+            // modifier's whole contract is that a drag pans regardless of the
+            // armed tool. `panOnDrag` itself stays the caller's single
+            // writer — this composes it, it does not replace it.
+            panOnDrag={spacePanning || panOnDrag}
+            // KNOWN GAP — Shift held at the same time as space still opens a
+            // selection box instead of panning. React Flow resolves the
+            // selection key first (`panOnDrag: !selectionKeyPressed &&
+            // panOnDrag` in its ZoomPane) and the only lever over that is
+            // `selectionKeyCode`.
+            //
+            // Toggling it (`spacePanning ? null : 'Shift'`) was tried and
+            // reverted: React Flow's `useKeyPress` effect tears its listeners
+            // down when the key code changes but never resets `keyPressed`,
+            // so switching keys mid-press latches "Shift is down" forever —
+            // trading a marginal edge case for a stuck board. Left alone
+            // deliberately.
+            nodesConnectable={interactive}
+            elementsSelectable={interactive}
+            // A marquee may begin over an area that contains a table. Partial
+            // selection keeps that table eligible rather than requiring the
+            // user to fully enclose its parent area's bounds.
+            selectionMode={SelectionMode.Partial}
             onlyRenderVisibleElements={onlyRenderVisibleElements}
-            fitView
+            // LizMeter #83 tactical fix (2026-09-10): suppressed whenever an
+            // initial-mount focus target is present, so it cannot win the
+            // race against — and override — the focus-fit effect above (the
+            // documented Root Cause). `initialFocusTableIdRef.current` is
+            // latched at mount, so this suppression cannot flip mid-life.
+            fitView={!initialFocusTableIdRef.current}
             fitViewOptions={fitViewOptions}
             minZoom={VIEWPORT_CONSTRAINTS.minZoom}
             maxZoom={VIEWPORT_CONSTRAINTS.maxZoom}
@@ -1930,7 +2327,8 @@ export function ReactFlowCanvas({
               enabled={canvasMode}
               editingTableId={editingTableId}
             />
-            {showControls && <Controls />}
+            <EdgeLabelTopLayer enabled={canvasMode} />
+            {showControls && <Controls showInteractive={false} />}
             {showBackground && (
               <Background color="var(--rf-background-pattern)" gap={16} />
             )}
@@ -1940,6 +2338,7 @@ export function ReactFlowCanvas({
             {showMinimap && (
               <MiniMap
                 nodeColor={minimapNodeColor}
+                bgColor="var(--rf-background)"
                 maskColor="rgba(0, 0, 0, 0.1)"
                 pannable
                 onClick={onMinimapClick}
@@ -1953,6 +2352,7 @@ export function ReactFlowCanvas({
           {isDrawGestureTool(activeTool) && (
             <ShapeDrawOverlay
               activeTool={activeTool}
+              suspended={spacePanning}
               onCommit={(kind, rect, drag) => onDrawCommit?.(kind, rect, drag)}
               onDisarm={() => onDrawDisarm?.()}
             />

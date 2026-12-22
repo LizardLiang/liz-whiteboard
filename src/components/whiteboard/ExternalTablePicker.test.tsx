@@ -14,7 +14,7 @@ if (!('ResizeObserver' in globalThis)) {
     observe() {}
     unobserve() {}
     disconnect() {}
-  } as unknown as typeof ResizeObserver
+  }
 }
 // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- lib.dom types scrollIntoView as always-present, but jsdom does not implement it at runtime.
 if (!HTMLElement.prototype.scrollIntoView) {
@@ -164,5 +164,27 @@ describe('ExternalTablePicker', () => {
     })
 
     expect(screen.getByText(/deletes 1 relationship\b/i)).toBeTruthy()
+  })
+
+  it('recomputes the warning from the selection when computeDeleteCount is given', () => {
+    const computeDeleteCount = vi.fn(
+      (selection: { sourceColumnIds: Array<string> }) =>
+        selection.sourceColumnIds.length === 1 ? 0 : 3,
+    )
+    renderPicker({
+      initial: {
+        sourceWhiteboardId: 'wb-billing',
+        sourceTableId: 'tbl-orders',
+        sourceColumnIds: ['col-id'],
+      },
+      pendingDeleteCount: 99,
+      computeDeleteCount,
+    })
+
+    // The one kept column drops nothing, so the stale 99 is not shown.
+    expect(screen.queryByText(/deletes/i)).toBeNull()
+    expect(computeDeleteCount).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceColumnIds: ['col-id'] }),
+    )
   })
 })

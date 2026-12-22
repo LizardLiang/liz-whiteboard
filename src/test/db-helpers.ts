@@ -15,11 +15,13 @@ const ALL_TABLES = [
   'IssueLabel',
   'IssueState',
   'IssueBoard',
+  'CanvasAsset',
   'CanvasBoardShareLink',
   'CanvasElement',
   'CanvasBoard',
   'CollaborationSession',
   'WhiteboardSnapshot',
+  'SchemaChangeEvent',
   'Area',
   'Relationship',
   'Column',
@@ -28,10 +30,16 @@ const ALL_TABLES = [
   'Whiteboard',
   'Folder',
   'ProjectInvite',
+  'ProjectEmailInvite',
+  'EmailInviteSend',
+  'PasswordResetToken',
+  'SignupToken',
   'ProjectMember',
   'Session',
   'Project',
   'User',
+  // Last: the delete triggers above refill it.
+  'RetiredId',
 ] as const
 
 /** Delete every row from every table. Call in beforeEach for test isolation. */
@@ -126,6 +134,29 @@ export function makeColumn(opts: {
     null,
     opts.order ?? 0,
     ts,
+    ts,
+  )
+  return { id }
+}
+
+/** A forgot-password reset-token row. */
+export function makePasswordResetToken(opts: {
+  userId: string
+  tokenHash?: string
+  expiresAt?: number
+  usedAt?: number | null
+  createdAt?: number
+}): { id: string } {
+  const id = genId()
+  const ts = opts.createdAt ?? nowMs()
+  db.prepare(
+    'INSERT INTO "PasswordResetToken" ("id","userId","tokenHash","expiresAt","usedAt","createdAt") VALUES (?,?,?,?,?,?)',
+  ).run(
+    id,
+    opts.userId,
+    opts.tokenHash ?? `hash_${id.slice(0, 8)}`,
+    opts.expiresAt ?? ts + 30 * 60 * 1000,
+    opts.usedAt ?? null,
     ts,
   )
   return { id }

@@ -44,9 +44,15 @@ export default async function globalSetupCollab(_config: FullConfig) {
   await loginAndSaveState(bob.email, COEDIT_BOB_STORAGE_STATE)
 }
 
-async function loginAndSaveState(email: string, storageStatePath: string) {
+export async function loginAndSaveState(
+  email: string,
+  storageStatePath: string,
+) {
   const browser = await chromium.launch()
   const context = await browser.newContext({ baseURL: COEDIT_BASE_URL })
+  await context.addInitScript(() => {
+    localStorage.setItem('fields-window-tour-seen', 'true')
+  })
   const page = await context.newPage()
 
   await signIn(
@@ -62,10 +68,14 @@ async function loginAndSaveState(email: string, storageStatePath: string) {
 }
 
 async function expectSessionCookie(context: BrowserContext, email: string) {
-  const deadline = Date.now() + 15_000
-  while (Date.now() < deadline) {
+  const deadline = performance.now() + 15_000
+  while (performance.now() < deadline) {
     const cookies = await context.cookies()
-    if (cookies.some((c) => c.name === 'session_token' && c.value.length > 0)) {
+    const cookieName =
+      new URL(COEDIT_BASE_URL).protocol === 'https:'
+        ? '__Host-session_token'
+        : 'session_token'
+    if (cookies.some((c) => c.name === cookieName && c.value.length > 0)) {
       return
     }
     await new Promise((r) => setTimeout(r, 250))

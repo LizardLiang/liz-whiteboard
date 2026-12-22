@@ -288,6 +288,7 @@ async function handleTrustedClient(p: TrustedClientParams): Promise<Response> {
 interface UntrustedClientParams {
   clientId: string
   clientName: string
+  redirectUris: Array<string>
   redirectUri: string
   userId: string
   codeChallenge: string
@@ -340,7 +341,7 @@ async function handleUntrustedClient(
   const intersectionScopeStr = intersectionScopes.join(' ')
 
   const { getGrant, scopeCovers } = await import('@/lib/oauth/grants')
-  const existingGrant = getGrant(p.userId, p.clientId)
+  const existingGrant = getGrant(p.userId, p.clientId, p.redirectUris)
 
   if (existingGrant && scopeCovers(existingGrant.scope, intersectionScopes)) {
     // Already consented to at least this much — skip the prompt and issue a
@@ -384,6 +385,7 @@ async function handleUntrustedClient(
     provenance: cimdOrigin ? 'cimd' : 'dcr',
     cimdOrigin,
     redirectUri: p.redirectUri,
+    redirectUris: p.redirectUris,
     scope: intersectionScopeStr,
     codeChallenge: p.codeChallenge,
     codeChallengeMethod: 'S256',
@@ -435,6 +437,22 @@ export const Route = createFileRoute('/authorize')({
           return Response.redirect(issuerAuthorize, 302)
         }
 
+        // Validate resource (RFC 8707): optional, but when present it must be
+        // exactly the MCP resource. Any other audience (notably the collab
+        // audience) is refused so an OAuth-flow token can never be minted
+        // for a different resource server.
+        const { isAllowedResource } = await import('@/lib/oauth/resource')
+        if (parsed.resource && !isAllowedResource(parsed.resource, config)) {
+          return new Response(
+            JSON.stringify({
+              error: 'invalid_target',
+              error_description:
+                'resource is not a valid target for this server',
+            }),
+            { status: 400, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+
         // ── Resolution ordering (mcp-oauth-open-cimd, 2026-08-19) ──
         // Resolving an UNTRUSTED CIMD client_id means fetching a URL the
         // caller chose. Doing that before the session check would let an
@@ -443,9 +461,8 @@ export const Route = createFileRoute('/authorize')({
         // (static allowlist, DCR row, trusted CIMD origin) resolves in its
         // original position, which is what keeps the pre-existing error
         // Response shapes — pinned by src/routes/authorize.test.ts — identical.
-        const { isUntrustedCimdCandidate } = await import(
-          '@/lib/oauth/resolve-client'
-        )
+        const { isUntrustedCimdCandidate } =
+          await import('@/lib/oauth/resolve-client')
         const deferResolution = isUntrustedCimdCandidate(parsed.clientId)
 
         let client: OAuthClient
@@ -475,8 +492,7 @@ export const Route = createFileRoute('/authorize')({
           user = session.user
         }
 
-        // Validate resource (RFC 8707) — optional for first increment.
-        const effectiveResource = parsed.resource || config.mcpResourceUri
+        const effectiveResource = config.mcpResourceUri
 
         // --- Trust gate (three-way; mcp-oauth-dcr-consent) ---
         const isTrustedClient = client.firstParty || client.trusted === true
@@ -496,6 +512,7 @@ export const Route = createFileRoute('/authorize')({
         return handleUntrustedClient({
           clientId: parsed.clientId,
           clientName: client.name,
+          redirectUris: client.redirectUris,
           redirectUri: parsed.redirectUri,
           userId: user.id,
           codeChallenge: parsed.codeChallenge,

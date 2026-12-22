@@ -23,7 +23,10 @@ import type {
   CanvasElement,
   CanvasElementStyle,
 } from '@/lib/canvas-engine/scene'
+import type { TableSelection } from '@/lib/canvas-engine/table'
 import { DEFAULT_CAMERA, worldToScreen } from '@/lib/canvas-engine/camera'
+import { createTable } from '@/lib/canvas-engine/table'
+import { grabberRect } from '@/lib/canvas-engine/render'
 import {
   DEFAULT_ELEMENT_STYLE,
   boundsOfMany,
@@ -54,13 +57,13 @@ window.ResizeObserver = window.ResizeObserver ?? ResizeObserverStub
  * Every option now lives behind a trigger, so a test that asserts on a swatch
  * has to say which setting it is looking at first. The trigger's accessible
  * name is the setting's name ALONE ("Fill"), which is what keeps it distinct
- * from the options inside it ("Fill Red") under an exact-name query.
+ * from the options inside it ("Fill Tomato") under an exact-name query.
  */
 function openSetting(label: string) {
   fireEvent.click(screen.getByRole('button', { name: label }))
 }
 
-const RED = CANVAS_SWATCHES.find((s) => s.id === 'red')!
+const RED = CANVAS_SWATCHES.find((s) => s.id === 'tomato')!
 const TEAL = CANVAS_SWATCHES.find((s) => s.id === 'teal')!
 
 function shape(
@@ -327,20 +330,20 @@ describe('rendering', () => {
     expect(bar.style.top).toBe(`${expected.y - STYLE_TOOLBAR_OFFSET}px`)
   })
 
-  it('marks the default shape as blue in both rows', () => {
+  it('marks the default shape as slate in both rows', () => {
     // The palette/engine-default agreement, seen from the UI: a shape nobody
     // has styled must not render with every swatch inactive.
     setup([shape('a')], ['a'])
     openSetting('Fill')
     expect(
       screen
-        .getByRole('button', { name: 'Fill Blue' })
+        .getByRole('button', { name: 'Fill Slate' })
         .getAttribute('aria-pressed'),
     ).toBe('true')
     openSetting('Stroke')
     expect(
       screen
-        .getByRole('button', { name: 'Stroke Blue' })
+        .getByRole('button', { name: 'Stroke Slate' })
         .getAttribute('aria-pressed'),
     ).toBe('true')
   })
@@ -475,11 +478,90 @@ describe('arranging', () => {
   })
 })
 
+describe('custom colour', () => {
+  it('offers 11 presets plus a custom button in the Fill row', () => {
+    setup([shape('a')], ['a'])
+    openSetting('Fill')
+    expect(CANVAS_SWATCHES).toHaveLength(11)
+    for (const swatch of CANVAS_SWATCHES) {
+      expect(
+        screen.getByRole('button', { name: `Fill ${swatch.label}` }),
+      ).toBeTruthy()
+    }
+    expect(
+      screen
+        .getByRole('button', { name: 'Custom fill colour' })
+        .getAttribute('aria-pressed'),
+    ).toBe('false')
+  })
+
+  it('marks the custom button active for a non-preset value, and no preset', () => {
+    setup(
+      [
+        shape('a', {
+          style: { ...DEFAULT_ELEMENT_STYLE, fill: 'rgba(18, 171, 52, 0.60)' },
+        }),
+      ],
+      ['a'],
+    )
+    openSetting('Fill')
+    expect(
+      screen
+        .getByRole('button', { name: 'Custom fill colour' })
+        .getAttribute('aria-pressed'),
+    ).toBe('true')
+    for (const swatch of CANVAS_SWATCHES) {
+      expect(
+        screen
+          .getByRole('button', { name: `Fill ${swatch.label}` })
+          .getAttribute('aria-pressed'),
+      ).toBe('false')
+    }
+  })
+
+  it('writes #rrggbb at full opacity through the same emit as a swatch', () => {
+    const { onStyleChange } = setup([shape('a')], ['a'])
+    openSetting('Stroke')
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Custom stroke colour' }),
+    )
+    fireEvent.change(screen.getByLabelText('Custom stroke hex'), {
+      target: { value: '#12AB34' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    expect(onStyleChange).toHaveBeenCalledTimes(1)
+    expect(onStyleChange.mock.calls[0][1]).toEqual({
+      target: 'stroke',
+      value: '#12ab34',
+    })
+  })
+
+  it('disables Apply for an invalid hex', () => {
+    setup([shape('a')], ['a'])
+    openSetting('Fill')
+    fireEvent.click(screen.getByRole('button', { name: 'Custom fill colour' }))
+    fireEvent.change(screen.getByLabelText('Custom fill hex'), {
+      target: { value: '#12' },
+    })
+    expect(
+      screen.getByRole('button', { name: 'Apply' }).hasAttribute('disabled'),
+    ).toBe(true)
+  })
+
+  it('offers a custom button in the Text row', () => {
+    setup([shape('a')], ['a'])
+    openSetting('Text')
+    expect(
+      screen.getByRole('button', { name: 'Custom text colour' }),
+    ).toBeTruthy()
+  })
+})
+
 describe('emitting', () => {
   it('reports the chosen fill and the shapes it applies to', () => {
     const { onStyleChange } = setup([shape('a'), shape('b')], ['a', 'b'])
     openSetting('Fill')
-    fireEvent.click(screen.getByRole('button', { name: 'Fill Red' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Fill Tomato' }))
 
     expect(onStyleChange).toHaveBeenCalledTimes(1)
     const [targets, change] = onStyleChange.mock.calls[0]
@@ -490,9 +572,12 @@ describe('emitting', () => {
   it('writes nothing when every target is already in that state', () => {
     // Otherwise a stray click pushes an undo entry that reverses to itself,
     // and Ctrl+Z appears to do nothing several times in a row.
-    const { onStyleChange } = setup([shape('a')], ['a'])
+    const { onStyleChange } = setup(
+      [shape('a', { style: { ...DEFAULT_ELEMENT_STYLE, fill: RED.fill } })],
+      ['a'],
+    )
     openSetting('Fill')
-    fireEvent.click(screen.getByRole('button', { name: 'Fill Blue' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Fill Tomato' }))
     expect(onStyleChange).not.toHaveBeenCalled()
   })
 
@@ -509,7 +594,7 @@ describe('emitting', () => {
       ['already', 'changing'],
     )
     openSetting('Fill')
-    fireEvent.click(screen.getByRole('button', { name: 'Fill Red' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Fill Tomato' }))
 
     const [targets] = onStyleChange.mock.calls[0]
     expect(targets.map((e: CanvasElement) => e.id)).toEqual(['changing'])
@@ -643,9 +728,7 @@ describe('canGroupSelection / canUngroupSelection', () => {
       shape('c'),
       groupElement('g', ['a', 'b']),
     ])
-    expect(canGroupSelection(sceneWithOutsider, new Set(['g', 'c']))).toBe(
-      true,
-    )
+    expect(canGroupSelection(sceneWithOutsider, new Set(['g', 'c']))).toBe(true)
   })
 
   it('allows ungroup only when the selection is exactly one group element (FR-008)', () => {
@@ -665,16 +748,14 @@ describe('the group and ungroup controls', () => {
   it('Group is disabled below 2 selected', () => {
     setup([shape('a')], ['a'])
     expect(
-      screen.getByRole<HTMLButtonElement>('button', { name: 'Group' })
-        .disabled,
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Group' }).disabled,
     ).toBe(true)
   })
 
   it('Group is enabled at 2 or more selected', () => {
     setup([shape('a'), shape('b')], ['a', 'b'])
     expect(
-      screen.getByRole<HTMLButtonElement>('button', { name: 'Group' })
-        .disabled,
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Group' }).disabled,
     ).toBe(false)
   })
 
@@ -842,11 +923,11 @@ describe('the setting popovers', () => {
     // so no swatch is in the document until its setting is opened.
     setup([shape('a')], ['a'])
     expect(screen.queryByRole('group', { name: 'Fill' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Fill Red' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Fill Tomato' })).toBeNull()
 
     openSetting('Fill')
     expect(screen.getByRole('group', { name: 'Fill' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Fill Red' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Fill Tomato' })).toBeTruthy()
   })
 
   it('offers one trigger per setting, and no more', () => {
@@ -863,7 +944,7 @@ describe('the setting popovers', () => {
     setup([shape('a')], ['a'])
     expect(
       screen.getByRole('button', { name: 'Fill' }).getAttribute('title'),
-    ).toBe('Fill: Blue')
+    ).toBe('Fill: Slate')
     expect(
       screen.getByRole('button', { name: 'Width' }).getAttribute('title'),
     ).toBe('Width: 2px')
@@ -944,7 +1025,7 @@ describe('the popover and the board keyboard', () => {
     )
 
     openSetting('Fill')
-    fireEvent.keyDown(screen.getByRole('button', { name: 'Fill Red' }), {
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Fill Tomato' }), {
       key: 'Escape',
     })
     expect(onKeyDown).not.toHaveBeenCalled()
@@ -1094,5 +1175,220 @@ describe('applyStyleChange for alignment', () => {
     expect(next.stroke).toBe(base.stroke)
     expect(next.strokeWidth).toBe(base.strokeWidth)
     expect(next.cornerRadius).toBe(base.cornerRadius)
+  })
+})
+
+describe('text styling', () => {
+  const base: CanvasElementStyle = { ...DEFAULT_ELEMENT_STYLE }
+
+  it('offers Text for a text element, which takes no paint at all', () => {
+    setup([shape('t', { kind: 'text' })], ['t'])
+    expect(screen.getByRole('button', { name: 'Text' })).toBeTruthy()
+  })
+
+  it('withholds Text on a read-only board', () => {
+    setup([shape('a')], ['a'], true)
+    expect(screen.queryByRole('button', { name: 'Text' })).toBeNull()
+  })
+
+  it('emits a bold change for every text-holding target', () => {
+    const { onStyleChange } = setup(
+      [shape('a'), shape('b', { kind: 'text' })],
+      ['a', 'b'],
+    )
+    openSetting('Text')
+    fireEvent.click(screen.getByRole('button', { name: 'Bold' }))
+    expect(onStyleChange).toHaveBeenCalledTimes(1)
+    const [targets, change] = onStyleChange.mock.calls[0]
+    expect(targets.map((e: CanvasElement) => e.id)).toEqual(['a', 'b'])
+    expect(change).toEqual({ target: 'fontWeight', value: 'bold' })
+  })
+
+  it('turns a partly-bold selection fully ON, then fully OFF', () => {
+    const bold = { ...DEFAULT_ELEMENT_STYLE, fontWeight: 'bold' as const }
+    const mixed = setup([shape('a', { style: bold }), shape('b')], ['a', 'b'])
+    openSetting('Text')
+    fireEvent.click(screen.getByRole('button', { name: 'Bold' }))
+    // Only the plain one actually changes; the result is bold for both.
+    const [targets, change] = mixed.onStyleChange.mock.calls[0]
+    expect(targets.map((e: CanvasElement) => e.id)).toEqual(['b'])
+    expect(change).toEqual({ target: 'fontWeight', value: 'bold' })
+  })
+
+  it('turns bold OFF when every target is bold', () => {
+    const bold = { ...DEFAULT_ELEMENT_STYLE, fontWeight: 'bold' as const }
+    const { onStyleChange } = setup([shape('a', { style: bold })], ['a'])
+    openSetting('Text')
+    const button = screen.getByRole('button', { name: 'Bold' })
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(button)
+    expect(onStyleChange).toHaveBeenCalledWith(expect.anything(), {
+      target: 'fontWeight',
+      value: 'normal',
+    })
+  })
+
+  it('emits underline, strikethrough and italic toggles', () => {
+    const { onStyleChange } = setup([shape('a')], ['a'])
+    openSetting('Text')
+    fireEvent.click(screen.getByRole('button', { name: 'Underline' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Strikethrough' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Italic' }))
+    expect(onStyleChange.mock.calls.map((call) => call[1])).toEqual([
+      { target: 'underline', value: true },
+      { target: 'strikethrough', value: true },
+      { target: 'fontStyle', value: 'italic' },
+    ])
+  })
+
+  it('offers every palette size and marks the stored one', () => {
+    const { onStyleChange } = setup([shape('a')], ['a'])
+    openSetting('Text')
+    expect(
+      screen
+        .getByRole('button', { name: 'Text size M' })
+        .getAttribute('aria-pressed'),
+    ).toBe('true')
+    fireEvent.click(screen.getByRole('button', { name: 'Text size XL' }))
+    expect(onStyleChange).toHaveBeenCalledWith(expect.anything(), {
+      target: 'fontSize',
+      value: 36,
+    })
+  })
+
+  it('emits a text colour, and marks Default active on a fresh shape', () => {
+    const { onStyleChange } = setup([shape('a')], ['a'])
+    openSetting('Text')
+    expect(
+      screen
+        .getByRole('button', { name: 'Text color Default' })
+        .getAttribute('aria-pressed'),
+    ).toBe('true')
+    fireEvent.click(screen.getByRole('button', { name: 'Text color Tomato' }))
+    expect(onStyleChange).toHaveBeenCalledWith(expect.anything(), {
+      target: 'color',
+      value: '#e54d2e',
+    })
+  })
+
+  it('applyStyleChange writes each key and touches nothing else', () => {
+    expect(
+      applyStyleChange(base, { target: 'fontWeight', value: 'bold' }),
+    ).toEqual({ ...base, fontWeight: 'bold' })
+    expect(
+      applyStyleChange(base, { target: 'fontStyle', value: 'italic' }),
+    ).toEqual({ ...base, fontStyle: 'italic' })
+    expect(
+      applyStyleChange(base, { target: 'underline', value: true }),
+    ).toEqual({ ...base, underline: true })
+    expect(
+      applyStyleChange(base, { target: 'strikethrough', value: true }),
+    ).toEqual({ ...base, strikethrough: true })
+    expect(applyStyleChange(base, { target: 'fontSize', value: 24 })).toEqual({
+      ...base,
+      fontSize: 24,
+    })
+    expect(
+      applyStyleChange(base, { target: 'color', value: '#e54d2e' }),
+    ).toEqual({ ...base, color: '#e54d2e' })
+  })
+})
+
+describe('the table controls', () => {
+  function tableSetup(picked: TableSelection | null) {
+    const table = createTable(
+      2,
+      3,
+      (() => {
+        let n = 0
+        return () => `id-${++n}`
+      })(),
+    )
+    const element = shape('tbl', { kind: 'table', table })
+    const onTableOp = vi.fn()
+    render(
+      <SelectionToolbar
+        scene={sceneFrom([element])}
+        selectedIds={new Set(['tbl'])}
+        camera={DEFAULT_CAMERA}
+        readOnly={false}
+        editingElementId={null}
+        onStyleChange={vi.fn()}
+        onArrange={vi.fn()}
+        onDuplicate={vi.fn()}
+        onGroup={vi.fn()}
+        onUngroup={vi.fn()}
+        tableSelection={picked}
+        onTableOp={onTableOp}
+      />,
+    )
+    return { table, onTableOp }
+  }
+
+  it('sits clear above the column grabber pill of a lone selected table', () => {
+    tableSetup(null)
+    const bar = screen.getByRole('toolbar', { name: 'Selection' })
+    // The bar's bottom edge is its `top` (translate -100%). The fixture table
+    // is at world (100, 200); a column's first cell has the table's top edge.
+    const edge = worldToScreen(DEFAULT_CAMERA, { x: 100, y: 200 })
+    const pill = grabberRect('col', {
+      x: edge.x,
+      y: edge.y,
+      width: 40,
+      height: 24,
+    })
+    expect(parseFloat(bar.style.top)).toBeLessThanOrEqual(pill.y)
+  })
+
+  it('shows the header toggle and no board text controls for a table', () => {
+    const { onTableOp } = tableSetup(null)
+    expect(screen.queryByRole('button', { name: 'Text' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Fill' })).toBeNull()
+    const toggle = screen.getByRole('button', { name: 'Header row' })
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(toggle)
+    expect(onTableOp).toHaveBeenCalledWith('tbl', {
+      type: 'setHeaderRow',
+      on: false,
+    })
+  })
+
+  it('sends ONE fill op over every picked cell of a row', () => {
+    const { table, onTableOp } = tableSetup({
+      tableId: 'tbl',
+      kind: 'row',
+      rowId: 'id-1',
+    })
+    openSetting('Fill')
+    fireEvent.click(screen.getByRole('button', { name: 'Fill Tomato' }))
+    expect(onTableOp).toHaveBeenCalledTimes(1)
+    expect(onTableOp).toHaveBeenCalledWith('tbl', {
+      type: 'setCellFill',
+      cells: table.cols.map((col) => ({ rowId: 'id-1', colId: col.id })),
+      fill: RED.fill,
+    })
+  })
+
+  it('sends one align op for a Shift-range and nothing for the current alignment', () => {
+    const { onTableOp } = tableSetup({
+      tableId: 'tbl',
+      kind: 'cells',
+      anchor: { rowId: 'id-1', colId: 'id-3' },
+      focus: { rowId: 'id-2', colId: 'id-4' },
+    })
+    openSetting('Align')
+    fireEvent.click(screen.getByRole('button', { name: 'Align left' }))
+    expect(onTableOp).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Align center' }))
+    expect(onTableOp).toHaveBeenCalledTimes(1)
+    const op = onTableOp.mock.calls[0][1]
+    expect(op.type).toBe('setCellAlign')
+    expect(op.align).toBe('center')
+    expect(op.cells).toHaveLength(4)
+  })
+
+  it('offers fill and align only when cells are picked', () => {
+    tableSetup(null)
+    expect(screen.queryByRole('button', { name: 'Align' })).toBeNull()
   })
 })

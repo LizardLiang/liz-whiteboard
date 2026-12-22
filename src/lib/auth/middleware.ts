@@ -41,7 +41,7 @@ export function requireAuth<TInput, TResult>(
     const { authenticateRequest } = await import('./cookies')
     const authResult = await authenticateRequest(getRequest())
     if (!authResult) {
-      return { error: 'UNAUTHORIZED', status: 401 } as AuthErrorResponse
+      return { error: 'UNAUTHORIZED', status: 401 }
     }
     return handler({ user: authResult.user, session: authResult.session }, data)
   }

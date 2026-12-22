@@ -5,7 +5,9 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getRequest, getResponseHeaders } from '@tanstack/react-start/server'
-import { loginUser, logoutUser, registerUser } from './auth'
+import { completeSignup, loginUser, logoutUser, registerUser } from './auth'
+import { getSignupTokenState, tryCreateSignupToken } from '@/data/signup-token'
+import { generateOpaqueToken, hashOpaqueToken } from '@/lib/auth/opaque-token'
 import { requireAuth } from '@/lib/auth/middleware'
 import { db } from '@/db'
 import { makeUser, resetDb } from '@/test/db-helpers'
@@ -13,6 +15,25 @@ import { hashPassword } from '@/lib/auth/password'
 import { createUserSession, validateSessionToken } from '@/lib/auth/session'
 import { SETTLE_FAILED, currentUserState } from '@/lib/auth/cookies'
 import * as sessionData from '@/data/session'
+
+// createServerFn needs the Start runtime; this stand-in runs validator then
+// handler in process, so each test calls the real handler body.
+vi.mock('@tanstack/react-start', () => ({
+  createServerFn: () => {
+    let validate: (data: unknown) => unknown = (data) => data
+    const builder = {
+      validator(fn: (data: unknown) => unknown) {
+        validate = fn
+        return builder
+      },
+      handler(fn: (input: { data: unknown }) => unknown) {
+        return async (input?: { data: unknown }) =>
+          fn({ data: validate(input?.data) })
+      },
+    }
+    return builder
+  },
+}))
 
 vi.mock('@tanstack/react-start/server', () => ({
   getRequest: vi.fn(),
@@ -36,23 +57,32 @@ function countSessionsFor(userId: string): number {
 const asRequest = (headers: Record<string, string>) =>
   new Request('http://app.example/_serverFn/x', { method: 'POST', headers })
 
-/**
- * True when the server function refused the Origin. Called as plain functions
- * (no framework compile step), the wrapper rethrows the `error` field of a
- * returned object, so a refusal shows up here as the thrown code; in the
- * running app it reaches the page as the returned value (e2e/session-cookie-https
- * checks that in a browser). A thrown Response is never a refusal: the framework
- * hands it to the client raw and the page shows nothing.
- */
+/** True when the server function answered that it refused the Origin. */
 async function refused(call: () => Promise<unknown>): Promise<boolean> {
-  try {
-    const result = await call()
-    return (result as { error?: string } | null)?.error === 'ORIGIN_REFUSED'
-  } catch (thrown) {
-    if (thrown instanceof Response) throw thrown
-    return thrown === 'ORIGIN_REFUSED'
+  const result = await call()
+  return (result as { error?: string } | null)?.error === 'ORIGIN_REFUSED'
+}
+
+/** A live emailed signup link, and the form a browser sends with it. */
+function signupForm(email: string) {
+  const token = generateOpaqueToken()
+  tryCreateSignupToken({
+    email,
+    username: 'newbie',
+    redirectTo: null,
+    tokenHash: hashOpaqueToken(token),
+    voided: false,
+  })
+  return {
+    token,
+    username: 'newbie',
+    password: 'secure123',
+    confirmPassword: 'secure123',
   }
 }
+const findSignupTokenState = (token: string) =>
+  getSignupTokenState(hashOpaqueToken(token)).state
+
 beforeEach(() => {
   resetDb()
   vi.clearAllMocks()
@@ -99,11 +129,22 @@ describe('Origin check on the cookie-setting server functions', () => {
           email: 'm@example.com',
           password: 'secure123',
           confirmPassword: 'secure123',
-        } as never,
+        },
       }),
     )
     expect(wasRefused).toBe(true)
     expect(setCookies()).toEqual([])
+  })
+
+  it('Foreign origin on sign-up completion', async () => {
+    const form = signupForm('m@example.com')
+    vi.mocked(getRequest).mockReturnValue(asRequest(evil))
+    expect(await refused(() => completeSignup({ data: form }))).toBe(true)
+    expect(setCookies()).toEqual([])
+    expect(await findSignupTokenState(form.token)).toBe('valid')
+    expect(
+      db.prepare('SELECT 1 FROM "User" WHERE "email" = ?').get('m@example.com'),
+    ).toBeUndefined()
   })
 
   it('logout with a foreign Origin is refused with a message and keeps the session', async () => {
@@ -420,7 +461,7 @@ describe('a session that cannot be ended keeps its cookie', () => {
     spy.mockRestore()
   })
 })
-describe('register: a failed settle writes nothing', () => {
+describe('sign-up completion: a failed settle writes nothing', () => {
   it('creates no user when a plain cookie cannot be ended', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const other = makeUser({ email: 'o@example.com' })
@@ -434,16 +475,8 @@ describe('register: a failed settle writes nothing', () => {
     const spy = vi
       .spyOn(sessionData, 'deleteAuthSessionStrict')
       .mockRejectedValueOnce(new Error('disk gone'))
-    await expect(
-      registerUser({
-        data: {
-          username: 'newbie',
-          email: 'new@example.com',
-          password: 'secure123',
-          confirmPassword: 'secure123',
-        } as never,
-      }),
-    ).rejects.toThrow(SETTLE_FAILED)
+    const form = signupForm('new@example.com')
+    await expect(completeSignup({ data: form })).rejects.toThrow(SETTLE_FAILED)
     expect(
       db
         .prepare('SELECT count(*) AS c FROM "User" WHERE email = ?')
@@ -525,19 +558,18 @@ describe('a host the deployment does not list (production)', () => {
     vi.mocked(getRequest).mockReturnValue(
       asRequest({ ...alias, origin: 'https://alias.example.com' }),
     )
-    let message = ''
-    try {
+    expect(
       await loginUser({
         data: {
           email: 'a@example.com',
           password: 'secure123',
           rememberMe: false,
         },
-      })
-    } catch (thrown) {
-      message = String(thrown)
-    }
-    expect(message).toBe('ORIGIN_REFUSED')
+      }),
+    ).toMatchObject({
+      error: 'ORIGIN_REFUSED',
+      message: expect.stringContaining('alias.example.com'),
+    })
     expect(setCookies()).toEqual([])
     expect(countSessionsFor(user.id)).toBe(0)
     expect(
@@ -548,7 +580,7 @@ describe('a host the deployment does not list (production)', () => {
             email: 'm@example.com',
             password: 'secure123',
             confirmPassword: 'secure123',
-          } as never,
+          },
         }),
       ),
     ).toBe(true)
@@ -622,24 +654,17 @@ describe('sign-in and register while the browser sends two plain session cookies
         },
       }),
     )
-    expect(result).toBe('SESSION_COOKIE_CONFLICT')
+    expect(result).toMatchObject({ error: 'SESSION_COOKIE_CONFLICT' })
     expect(setCookies()).toEqual([])
     expect(countSessionsFor(user.id)).toBe(0)
   })
 
-  it('register returns the conflict message and creates no user', async () => {
+  it('sign-up completion returns the conflict message and creates no user', async () => {
+    const form = signupForm('c@example.com')
     vi.mocked(getRequest).mockReturnValue(asRequest(lan))
-    const result = await outcome(() =>
-      registerUser({
-        data: {
-          username: 'carol',
-          email: 'c@example.com',
-          password: 'secure123',
-          confirmPassword: 'secure123',
-        } as never,
-      }),
-    )
-    expect(result).toBe('SESSION_COOKIE_CONFLICT')
+    expect(await completeSignup({ data: form })).toMatchObject({
+      error: 'SESSION_COOKIE_CONFLICT',
+    })
     expect(setCookies()).toEqual([])
     expect(
       db.prepare('SELECT 1 FROM "User" WHERE "email" = ?').get('c@example.com'),

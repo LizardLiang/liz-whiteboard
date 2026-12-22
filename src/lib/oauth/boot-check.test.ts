@@ -88,7 +88,7 @@ describe('oauthKeyProblem', () => {
     const file = join(dir, 'short.pem')
     writeFileSync(
       file,
-      privateKey.export({ type: 'pkcs8', format: 'pem' }) as string,
+      privateKey.export({ type: 'pkcs8', format: 'pem' }),
     )
     vi.stubEnv('OAUTH_SIGNING_KEY_FILE', file)
     expect(await oauthKeyProblem()).toMatch(
@@ -103,7 +103,7 @@ describe('oauthKeyProblem', () => {
     const file = join(dir, 'ok.pem')
     writeFileSync(
       file,
-      privateKey.export({ type: 'pkcs8', format: 'pem' }) as string,
+      privateKey.export({ type: 'pkcs8', format: 'pem' }),
     )
     vi.stubEnv('OAUTH_SIGNING_KEY_FILE', file)
     expect(await oauthKeyProblem()).toBeNull()

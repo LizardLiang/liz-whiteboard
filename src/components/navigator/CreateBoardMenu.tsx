@@ -12,6 +12,7 @@
 // strings the repo has already had to correct multiple times.
 
 import { FileText, ListChecks, Shapes } from 'lucide-react'
+import { useRowActionsMenu } from './RowActions'
 import type { ReactNode } from 'react'
 import {
   DropdownMenu,
@@ -19,6 +20,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { useT } from '@/lib/i18n/use-t'
 
 interface CreateBoardMenuProps {
   onCreateWhiteboard: () => void
@@ -37,17 +39,19 @@ export function CreateBoardMenu({
   children,
   align = 'start',
 }: CreateBoardMenuProps) {
+  const t = useT()
+  const rowActions = useRowActionsMenu()
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={(open) => rowActions?.setMenuOpen(open)}>
       <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
       <DropdownMenuContent align={align}>
         <DropdownMenuItem onSelect={onCreateWhiteboard}>
           <FileText className="h-4 w-4" />
-          New ERD board
+          {t('navigator.newErdBoard')}
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={onCreateCanvasBoard}>
           <Shapes className="h-4 w-4" />
-          New Canvas board
+          {t('navigator.newCanvasBoard')}
         </DropdownMenuItem>
         {onCreateIssueBoard && (
           <DropdownMenuItem onSelect={onCreateIssueBoard}>

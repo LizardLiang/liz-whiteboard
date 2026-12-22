@@ -32,9 +32,10 @@
 //      offered at all (no edit-mode entry point for it either)
 import { execFileSync } from 'node:child_process'
 import { expect, test } from '@playwright/test'
-import { E2E_VIEWER_USER, IDS } from './fixtures'
-import { signIn } from './helpers'
-import type { Browser, BrowserContext, Locator, Page } from '@playwright/test'
+import { getViewportScale, tableNode } from './canvas-helpers'
+import { IDS } from './fixtures'
+import { openViewerPage } from './viewer-session'
+import type { Browser, Locator, Page } from '@playwright/test'
 
 const STRESS_TABLE_COUNT = 12
 
@@ -170,40 +171,10 @@ test.describe('Canvas table affordances — context menu (tactical plan: canvas-
  * (`hasMinimumRole` in src/lib/auth/permissions.ts).
  */
 async function loginAsViewer(browser: Browser): Promise<Page> {
-  const context: BrowserContext = await browser.newContext()
-  const page = await context.newPage()
-
-  await signIn(page, E2E_VIEWER_USER)
-
-  // Wait for the session cookie rather than any redirect (see
-  // global-setup.ts's identical rationale: the app's post-login client
-  // redirect can bounce, so the cookie — not the URL — is the ground truth).
-  const deadline = Date.now() + 15_000
-  let authenticated = false
-  while (Date.now() < deadline) {
-    const cookies = await context.cookies()
-    if (cookies.some((c) => c.name === 'session_token' && c.value.length > 0)) {
-      authenticated = true
-      break
-    }
-    await new Promise((r) => setTimeout(r, 250))
-  }
-  if (!authenticated) {
-    throw new Error(
-      'canvas-affordances e2e: session_token cookie was never set after viewer login',
-    )
-  }
-  // Let the app's own post-login redirect settle before the caller issues
-  // its own `page.goto` — login.tsx's success handler does a FULL
-  // `window.location.assign('/')` (not a client-side router.navigate — see
-  // that file's comment on why), which is a real, separate navigation that
-  // can still be in flight once the session cookie appears. Racing a
-  // `page.goto` against it aborts one of the two navigations
-  // (net::ERR_ABORTED) — wait for the URL to actually leave /login first.
-  await page.waitForURL((url) => !url.pathname.startsWith('/login'), {
-    timeout: 15_000,
-  })
-  return page
+  // No form login here: global-setup.ts logs the viewer in once per stack and
+  // saves the session. A form login per test spent the login IP limiter (30
+  // per 15 min, one shared bucket per server process). See viewer-session.ts.
+  return openViewerPage(browser)
 }
 
 test.describe('Canvas table affordances — viewer permission gate', () => {
@@ -235,5 +206,157 @@ test.describe('Canvas table affordances — viewer permission gate', () => {
 
     await viewerPage.keyboard.press('Escape')
     await viewerPage.context().close()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Related-tables panel — open / close paths + glyph tooltip.
+//
+// The panel and the header glyphs are painted on <canvas>, so each test finds
+// them by probing the pane: the glyph by the tooltip it raises on hover, the ×
+// by the pointer cursor the layer sets over a hitbox (the panel header row
+// holds no other hitbox). Uses the base two-table board (users -> orders, see
+// e2e/seed.ts); the sr-only `table-relations-panel` mirror reports open/closed.
+//
+// Replay regression (an old request replayed after the table remounted):
+// remounts only happen when viewport culling unmounts off-screen tables, which
+// needs a board over VIEWPORT_CULLING_NODE_THRESHOLD (150). The exact-once
+// guarantee is asserted in TableNode.test.tsx; the pan-away-and-back test here
+// covers the user-visible half on the small board.
+// ---------------------------------------------------------------------------
+const RELATIONS_WB_URL = `/whiteboard/${IDS.whiteboard}`
+const HEADER_CENTER_Y = 17
+const RELATIONS_TIP = 'Related tables (R)'
+
+function relationsPanel(page: Page): Locator {
+  return page.getByTestId('table-relations-panel')
+}
+
+function relationsTooltip(page: Page): Locator {
+  return page.getByTestId('relations-glyph-tooltip')
+}
+
+async function openRelationsBoard(page: Page) {
+  await page.goto(RELATIONS_WB_URL)
+  await expect(page.getByRole('heading', { name: 'E2E ERD' })).toBeVisible()
+  await expect(tableNode(page, 'users').first()).toBeVisible()
+  await expect(page.getByTestId('canvas-node-layer')).toBeVisible()
+}
+
+/** Sweep the users header from its right edge inward until the relations
+ * glyph tooltip shows; returns the screen point of the glyph. */
+async function findRelationsGlyph(
+  page: Page,
+): Promise<{ x: number; y: number }> {
+  const node = tableNode(page, 'users').first()
+  const box = await node.boundingBox()
+  if (!box) throw new Error('users node has no bounding box')
+  const zoom = await getViewportScale(page)
+  const y = box.y + HEADER_CENTER_Y * zoom
+  for (let dx = 12; dx < 90; dx += 4) {
+    const x = box.x + box.width - dx * zoom
+    await page.mouse.move(x, y)
+    if (await relationsTooltip(page).isVisible()) return { x, y }
+  }
+  throw new Error('relations glyph not found in the users header')
+}
+
+async function openRelationsViaGlyph(page: Page) {
+  const { x, y } = await findRelationsGlyph(page)
+  await page.mouse.click(x, y)
+  await expect(relationsPanel(page)).toBeVisible()
+}
+
+/** Click the painted × in the panel header (found by cursor probing). */
+async function clickPanelClose(page: Page) {
+  const box = await tableNode(page, 'users').first().boundingBox()
+  if (!box) throw new Error('users node has no bounding box')
+  const zoom = await getViewportScale(page)
+  const y = box.y + 10 * zoom
+  const layer = page.getByTestId('canvas-node-layer')
+  const hits: Array<number> = []
+  for (
+    let x = box.x + box.width + 12 * zoom;
+    x < box.x + box.width + 700;
+    x += 3
+  ) {
+    await page.mouse.move(x, y)
+    const cursor = await layer.evaluate(
+      (el) => el.parentElement?.style.cursor ?? '',
+    )
+    if (cursor === 'pointer') hits.push(x)
+  }
+  if (hits.length === 0) throw new Error('panel close button not found')
+  await page.mouse.click(hits[Math.floor(hits.length / 2)], y)
+}
+
+test.describe('Related-tables panel — open and close paths', () => {
+  test('hovering the header glyph shows the tooltip with the R hint', async ({
+    page,
+  }) => {
+    await openRelationsBoard(page)
+    await findRelationsGlyph(page)
+    await expect(relationsTooltip(page)).toHaveText(RELATIONS_TIP)
+    await page.mouse.move(5, 5)
+    await expect(relationsTooltip(page)).toHaveCount(0)
+  })
+
+  test('glyph click opens the panel; Escape closes it', async ({ page }) => {
+    await openRelationsBoard(page)
+    await openRelationsViaGlyph(page)
+    await expect(relationsPanel(page)).toContainText('orders')
+    await page.keyboard.press('Escape')
+    await expect(relationsPanel(page)).toHaveCount(0)
+  })
+
+  test('the × button in the panel header closes it', async ({ page }) => {
+    await openRelationsBoard(page)
+    await openRelationsViaGlyph(page)
+    await clickPanelClose(page)
+    await expect(relationsPanel(page)).toHaveCount(0)
+  })
+
+  test('selecting a different table closes the panel', async ({ page }) => {
+    await openRelationsBoard(page)
+    await openRelationsViaGlyph(page)
+    const box = await tableNode(page, 'orders').first().boundingBox()
+    if (!box) throw new Error('orders node has no bounding box')
+    const zoom = await getViewportScale(page)
+    await page.mouse.click(box.x + 24 * zoom, box.y + HEADER_CENTER_Y * zoom)
+    await expect(relationsPanel(page)).toHaveCount(0)
+  })
+
+  test('a pane click closes the panel', async ({ page }) => {
+    await openRelationsBoard(page)
+    await openRelationsViaGlyph(page)
+    const pane = await page.locator('.react-flow__pane').boundingBox()
+    if (!pane) throw new Error('pane has no bounding box')
+    await page.mouse.click(pane.x + 40, pane.y + pane.height - 80)
+    await expect(relationsPanel(page)).toHaveCount(0)
+  })
+
+  test('a closed panel stays closed after panning away and back', async ({
+    page,
+  }) => {
+    await openRelationsBoard(page)
+    await openRelationsViaGlyph(page)
+    await page.keyboard.press('Escape')
+    await expect(relationsPanel(page)).toHaveCount(0)
+
+    const pane = await page.locator('.react-flow__pane').boundingBox()
+    if (!pane) throw new Error('pane has no bounding box')
+    const startX = pane.x + 40
+    const startY = pane.y + pane.height - 80
+    await page.mouse.move(startX, startY)
+    await page.mouse.down()
+    await page.mouse.move(startX + 900, startY - 300, { steps: 10 })
+    await page.mouse.up()
+    await page.mouse.move(startX + 900, startY - 300)
+    await page.mouse.down()
+    await page.mouse.move(startX, startY, { steps: 10 })
+    await page.mouse.up()
+
+    await expect(tableNode(page, 'users').first()).toBeVisible()
+    await expect(relationsPanel(page)).toHaveCount(0)
   })
 })

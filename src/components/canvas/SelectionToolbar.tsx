@@ -59,39 +59,73 @@ import {
   AlignVerticalJustifyEnd,
   AlignVerticalJustifyStart,
   Ban,
+  Bold,
   BringToFront,
   CopyPlus,
   Group as GroupIcon,
+  Italic,
+  ListTodo,
+  PanelTop,
   SendToBack,
+  Strikethrough,
+  Underline,
   Ungroup as UngroupIcon,
 } from 'lucide-react'
+import { CustomColourPopover } from './CustomColourPopover'
 import type { ComponentType, ReactNode } from 'react'
 import type { Camera } from '@/lib/canvas-engine/camera'
 import type {
+  CanvasCardBorder,
+  CanvasCardShadow,
   CanvasElement,
+  CanvasElementRole,
   CanvasElementStyle,
+  CanvasFontStyle,
+  CanvasFontWeight,
   CanvasTextAlign,
   CanvasVerticalAlign,
   Scene,
 } from '@/lib/canvas-engine/scene'
 import type { ZOrderCommand } from '@/lib/canvas-engine/z-order'
+import type {
+  CanvasTable,
+  CellRef,
+  TableOp,
+  TableSelection,
+} from '@/lib/canvas-engine/table'
+import type { TFunction } from '@/lib/i18n/translate'
 import { worldToScreen } from '@/lib/canvas-engine/camera'
 import {
+  CANVAS_STEP_MAX_LENGTH,
   boundsOfMany,
+  effectiveRole,
   isCanvasShapeKind,
   topLevelIds,
 } from '@/lib/canvas-engine/scene'
 import { zOrderTargets } from '@/lib/canvas-engine/z-order'
 import {
+  TABLE_GRIP_PX,
+  cellKey,
+  lookupCell,
+  selectionCells,
+} from '@/lib/canvas-engine/table'
+import {
   CANVAS_CORNER_RADII,
+  CANVAS_FONT_SIZES,
   CANVAS_STROKE_WIDTHS,
   CANVAS_SWATCHES,
+  CANVAS_TEXT_COLORS,
   DEFAULT_STROKE_WIDTH,
+  DEFAULT_TEXT_COLOR,
   FILL_NONE,
   swatchForFill,
   swatchForStroke,
 } from '@/lib/canvas-style-palette'
+import { stripRunAttribute } from '@/lib/canvas-engine/text-runs'
+import { isChecklistRange } from '@/lib/canvas-engine/text-todo'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { useT } from '@/lib/i18n/use-t'
 import {
   Popover,
   PopoverContent,
@@ -106,6 +140,14 @@ import {
  * user has that a swatch did anything.
  */
 export const STYLE_TOOLBAR_OFFSET = 12
+
+/**
+ * The offset for a selection of exactly one table: raised by the grabber
+ * strip's height (`TABLE_GRIP_PX`) so the bar never covers the column pill
+ * that hovers above the table's top edge. Other selections keep
+ * `STYLE_TOOLBAR_OFFSET`.
+ */
+export const TABLE_TOOLBAR_OFFSET = STYLE_TOOLBAR_OFFSET + TABLE_GRIP_PX
 
 /**
  * One requested change, named by which half of the paint it touches.
@@ -145,6 +187,27 @@ export type CanvasStyleChange =
    */
   | { target: 'textAlign'; value: CanvasTextAlign }
   | { target: 'verticalAlign'; value: CanvasVerticalAlign }
+  /**
+   * Whole-label text styling. Same target set as alignment: everything that
+   * can hold text. The toggles carry the RESOLVED value, not "flip" — the
+   * mixed-selection rule (on for all if any is off) is decided where the
+   * click happens, with every target in view, so each element is simply set.
+   */
+  /**
+   * A whole-label pick also strips that attribute from the per-range runs
+   * (`applyStyleChange`): a label-wide choice means the whole label.
+   */
+  | { target: 'fontWeight'; value: CanvasFontWeight }
+  | { target: 'fontStyle'; value: CanvasFontStyle }
+  | { target: 'underline'; value: boolean }
+  | { target: 'strikethrough'; value: boolean }
+  | { target: 'fontSize'; value: number }
+  | { target: 'color'; value: string }
+  /** Card-style semantics. `'none'` hides the chip even on an ellipse. */
+  | { target: 'role'; value: Exclude<CanvasElementRole, null> }
+  | { target: 'step'; value: string }
+  | { target: 'cardShadow'; value: CanvasCardShadow }
+  | { target: 'cardBorder'; value: CanvasCardBorder }
 
 /**
  * The style an element should end up with after a change.
@@ -170,6 +233,16 @@ export function applyStyleChange(
   if (change.target === 'cornerRadius') {
     return { ...style, cornerRadius: change.value }
   }
+  if (change.target === 'role') return { ...style, role: change.value }
+  if (change.target === 'step') {
+    return { ...style, step: change.value.slice(0, CANVAS_STEP_MAX_LENGTH) }
+  }
+  if (change.target === 'cardShadow') {
+    return { ...style, cardShadow: change.value }
+  }
+  if (change.target === 'cardBorder') {
+    return { ...style, cardBorder: change.value }
+  }
   // Straight writes, both of them — no clear/restore pairing to honour the way
   // stroke has, because neither axis has an "off".
   if (change.target === 'textAlign') {
@@ -177,6 +250,48 @@ export function applyStyleChange(
   }
   if (change.target === 'verticalAlign') {
     return { ...style, verticalAlign: change.value }
+  }
+  if (change.target === 'fontWeight') {
+    return {
+      ...style,
+      fontWeight: change.value,
+      textRuns: stripRunAttribute(style.textRuns, 'fontWeight'),
+    }
+  }
+  if (change.target === 'fontStyle') {
+    return {
+      ...style,
+      fontStyle: change.value,
+      textRuns: stripRunAttribute(style.textRuns, 'fontStyle'),
+    }
+  }
+  if (change.target === 'underline') {
+    return {
+      ...style,
+      underline: change.value,
+      textRuns: stripRunAttribute(style.textRuns, 'underline'),
+    }
+  }
+  if (change.target === 'strikethrough') {
+    return {
+      ...style,
+      strikethrough: change.value,
+      textRuns: stripRunAttribute(style.textRuns, 'strikethrough'),
+    }
+  }
+  if (change.target === 'fontSize') {
+    return {
+      ...style,
+      fontSize: change.value,
+      textRuns: stripRunAttribute(style.textRuns, 'fontSize'),
+    }
+  }
+  if (change.target === 'color') {
+    return {
+      ...style,
+      color: change.value,
+      textRuns: stripRunAttribute(style.textRuns, 'color'),
+    }
   }
   if (change.target === 'strokeWidth') {
     // Deliberately unconditional: choosing a weight on a shape whose stroke
@@ -355,6 +470,17 @@ export interface SelectionToolbarProps {
   onGroup: () => void
   /** Dissolve the current selection's single group. Mirrors `onGroup`. */
   onUngroup: () => void
+  /**
+   * Turn every line of each given element into a todo line, or back into a
+   * plain line when every line already is one. One call is one undo step.
+   */
+  onChecklist?: (targets: Array<CanvasElement>) => void
+  /** Card-only rows (role, step, shadow, border) show under `card` only. */
+  diagramStyle?: 'card' | 'classic'
+  /** The cells, row or column picked inside the selected table, if any. */
+  tableSelection?: TableSelection | null
+  /** Send one table op: one call is one undo step. */
+  onTableOp?: (tableId: string, op: TableOp) => void
 }
 
 export function SelectionToolbar({
@@ -368,7 +494,12 @@ export function SelectionToolbar({
   onDuplicate,
   onGroup,
   onUngroup,
+  onChecklist,
+  diagramStyle = 'classic',
+  tableSelection = null,
+  onTableOp,
 }: SelectionToolbarProps) {
+  const t = useT()
   const sets = selectionToolbarTargets(
     scene,
     selectedIds,
@@ -378,6 +509,12 @@ export function SelectionToolbar({
   const box = boundsOfMany(sets?.arrange ?? [])
   if (!sets || !box) return null
   const targets = sets.paint
+  // A lone selected table swaps the text controls for its own: they would
+  // write the table's base style, which no cell picks up as an alignment.
+  const soleId = selectedIds.size === 1 ? [...selectedIds][0] : null
+  const tableElement = soleId ? scene.byId.get(soleId) : undefined
+  const tableMode =
+    tableElement?.kind === 'table' && tableElement.table ? tableElement : null
   const canGroup = canGroupSelection(scene, selectedIds)
   const canUngroup = canUngroupSelection(scene, selectedIds)
 
@@ -420,7 +557,8 @@ export function SelectionToolbar({
   // pure `text` element takes alignment even though it takes no fill, stroke
   // or corner. That set is exactly `arrange` — every paintable element, text
   // included, connectors excluded — so it is reused rather than recomputed.
-  const alignable = sets.arrange
+  // A picture carries no label, so it takes no text controls.
+  const alignable = sets.arrange.filter((element) => element.kind !== 'image')
   const activeTextAlign = shared(
     alignable,
     (element) => element.style.textAlign,
@@ -429,6 +567,43 @@ export function SelectionToolbar({
     alignable,
     (element) => element.style.verticalAlign,
   )
+
+  const activeFontSize = shared(alignable, (element) => element.style.fontSize)
+  const activeTextColor = shared(alignable, (element) => element.style.color)
+  const activeBold = shared(
+    alignable,
+    (element) => element.style.fontWeight === 'bold',
+  )
+  const activeItalic = shared(
+    alignable,
+    (element) => element.style.fontStyle === 'italic',
+  )
+  const activeUnderline = shared(
+    alignable,
+    (element) => element.style.underline,
+  )
+  const activeStrike = shared(
+    alignable,
+    (element) => element.style.strikethrough,
+  )
+
+  const activeChecklist =
+    alignable.length > 0 &&
+    alignable.every((element) => {
+      const text = element.text ?? ''
+      return isChecklistRange(text, 0, text.length)
+    })
+
+  // Role buttons show the EFFECTIVE role so an unset ellipse reads as
+  // trigger; `undefined` means the targets disagree (no active button).
+  const roleValues = targets.map((e) => effectiveRole(e) ?? 'none')
+  const activeRole: CanvasElementRole | undefined =
+    roleValues.length > 0 && roleValues.every((r) => r === roleValues[0])
+      ? roleValues[0]
+      : undefined
+  const activeStep = shared(targets, (element) => element.style.step)
+  const activeShadow = shared(targets, (element) => element.style.cardShadow)
+  const activeBorder = shared(targets, (element) => element.style.cardBorder)
 
   const emit = (change: CanvasStyleChange, list = targets) => {
     // Every target already in the requested state writes nothing. Without
@@ -448,20 +623,22 @@ export function SelectionToolbar({
       className="absolute z-10 flex items-center gap-1 rounded-md border bg-background/90 p-1 shadow-sm backdrop-blur-sm"
       style={{
         left: anchor.x,
-        top: anchor.y - STYLE_TOOLBAR_OFFSET,
+        top:
+          anchor.y - (tableMode ? TABLE_TOOLBAR_OFFSET : STYLE_TOOLBAR_OFFSET),
         // Centred on the selection and sitting entirely above it. A transform
         // rather than a measured width, which would need a layout pass and
         // would be wrong on the first frame of every selection.
         transform: 'translate(-50%, -100%)',
       }}
       role="toolbar"
-      aria-label="Selection"
+      aria-label={t('canvas.selection.aria')}
     >
       {targets.length > 0 && (
         <>
           <SettingPopover
-            label="Fill"
+            label={t('canvas.selection.fill')}
             summary={colorSummary(
+              t,
               activeFill,
               fillCleared === true,
               swatchForFill,
@@ -476,15 +653,25 @@ export function SelectionToolbar({
           >
             <SwatchRow
               rowLabel="Fill"
-              activeSwatchValue={activeFill}
+              activeSwatchValue={
+                activeFill === null
+                  ? null
+                  : (swatchForFill(activeFill)?.fill ?? activeFill)
+              }
               noneActive={fillCleared === true}
+              customActive={isCustomColour(
+                activeFill,
+                fillCleared === true,
+                swatchForFill,
+              )}
               readSwatch={(swatch) => swatch.fill}
               onPick={(value) => emit({ target: 'fill', value })}
             />
           </SettingPopover>
           <SettingPopover
-            label="Stroke"
+            label={t('canvas.selection.stroke')}
             summary={colorSummary(
+              t,
               activeStroke,
               strokeCleared === true,
               swatchForStroke,
@@ -499,15 +686,24 @@ export function SelectionToolbar({
           >
             <SwatchRow
               rowLabel="Stroke"
-              activeSwatchValue={activeStroke}
+              activeSwatchValue={
+                activeStroke === null
+                  ? null
+                  : (swatchForStroke(activeStroke)?.stroke ?? activeStroke)
+              }
               noneActive={strokeCleared === true}
+              customActive={isCustomColour(
+                activeStroke,
+                strokeCleared === true,
+                swatchForStroke,
+              )}
               readSwatch={(swatch) => swatch.stroke}
               onPick={(value) => emit({ target: 'stroke', value })}
             />
           </SettingPopover>
           <SettingPopover
-            label="Width"
-            summary={widthSummary(activeWidth, strokeCleared === true)}
+            label={t('canvas.selection.width')}
+            summary={widthSummary(t, activeWidth, strokeCleared === true)}
             preview={
               <WidthPreview width={activeWidth} strokeColor={activeStroke} />
             }
@@ -520,8 +716,8 @@ export function SelectionToolbar({
           </SettingPopover>
           {roundable.length > 0 && (
             <SettingPopover
-              label="Corner"
-              summary={radiusSummary(activeRadius)}
+              label={t('canvas.selection.corner')}
+              summary={radiusSummary(t, activeRadius)}
               preview={<RadiusPreview radius={activeRadius} />}
             >
               <RadiusRow
@@ -532,14 +728,58 @@ export function SelectionToolbar({
               />
             </SettingPopover>
           )}
+          {diagramStyle === 'card' && (
+            <SettingPopover
+              label={t('canvas.selection.card')}
+              summary={
+                activeRole === undefined
+                  ? t('canvas.selection.mixed')
+                  : t(`canvas.card.roles.${activeRole}`)
+              }
+              preview={
+                <span
+                  className="block size-3.5 rounded-full border-2"
+                  style={{
+                    borderColor:
+                      activeRole === undefined
+                        ? 'currentColor'
+                        : ROLE_DOT[activeRole],
+                  }}
+                />
+              }
+            >
+              <CardRows
+                targetKey={targets.map((e) => e.id).join(',')}
+                activeRole={activeRole}
+                activeStep={activeStep}
+                activeShadow={activeShadow}
+                activeBorder={activeBorder}
+                onRole={(value) => emit({ target: 'role', value })}
+                onStep={(value) => emit({ target: 'step', value })}
+                onShadow={(value) => emit({ target: 'cardShadow', value })}
+                onBorder={(value) => emit({ target: 'cardBorder', value })}
+              />
+            </SettingPopover>
+          )}
           <Divider />
         </>
       )}
-      {alignable.length > 0 && (
+      {tableMode?.table && (
+        <>
+          <TableControls
+            tableId={tableMode.id}
+            table={tableMode.table}
+            picked={tableSelection}
+            onTableOp={onTableOp}
+          />
+          <Divider />
+        </>
+      )}
+      {alignable.length > 0 && !tableMode && (
         <>
           <SettingPopover
-            label="Align"
-            summary={alignSummary(activeTextAlign, activeVerticalAlign)}
+            label={t('canvas.selection.align')}
+            summary={alignSummary(t, activeTextAlign, activeVerticalAlign)}
             preview={
               <AlignPreview
                 textAlign={activeTextAlign}
@@ -564,6 +804,64 @@ export function SelectionToolbar({
               }
             />
           </SettingPopover>
+          <SettingPopover
+            label={t('canvas.selection.text')}
+            summary={textSummary(t, activeBold, activeItalic, activeFontSize)}
+            preview={
+              <TextPreview
+                bold={activeBold === true}
+                italic={activeItalic === true}
+                color={activeTextColor}
+              />
+            }
+          >
+            <TextStyleRow
+              bold={activeBold === true}
+              italic={activeItalic === true}
+              underline={activeUnderline === true}
+              strikethrough={activeStrike === true}
+              checklist={activeChecklist}
+              onToggleChecklist={() => onChecklist?.(alignable)}
+              onToggleBold={() =>
+                emit(
+                  {
+                    target: 'fontWeight',
+                    value: activeBold === true ? 'normal' : 'bold',
+                  },
+                  alignable,
+                )
+              }
+              onToggleItalic={() =>
+                emit(
+                  {
+                    target: 'fontStyle',
+                    value: activeItalic === true ? 'normal' : 'italic',
+                  },
+                  alignable,
+                )
+              }
+              onToggleUnderline={() =>
+                emit(
+                  { target: 'underline', value: activeUnderline !== true },
+                  alignable,
+                )
+              }
+              onToggleStrikethrough={() =>
+                emit(
+                  { target: 'strikethrough', value: activeStrike !== true },
+                  alignable,
+                )
+              }
+            />
+            <TextSizeRow
+              activeSize={activeFontSize}
+              onPick={(value) => emit({ target: 'fontSize', value }, alignable)}
+            />
+            <TextColorRow
+              activeColor={activeTextColor}
+              onPick={(value) => emit({ target: 'color', value }, alignable)}
+            />
+          </SettingPopover>
           <Divider />
         </>
       )}
@@ -575,6 +873,278 @@ export function SelectionToolbar({
         onUngroup={onUngroup}
         canGroup={canGroup}
         canUngroup={canUngroup}
+      />
+    </div>
+  )
+}
+
+/**
+ * The header toggle of a selected table, and fill and alignment for the cells,
+ * row or column picked inside it. Each pick sends ONE op over every picked
+ * cell, so it is one undo step; a pick that changes nothing sends nothing.
+ */
+function TableControls({
+  tableId,
+  table,
+  picked,
+  onTableOp,
+}: {
+  tableId: string
+  table: CanvasTable
+  picked: TableSelection | null
+  onTableOp?: (tableId: string, op: TableOp) => void
+}) {
+  const t = useT()
+  const cells: Array<CellRef> =
+    picked && picked.tableId === tableId ? selectionCells(table, picked) : []
+  const cellOf = (ref: CellRef) =>
+    lookupCell(table.cells, cellKey(ref.rowId, ref.colId))
+  const fills = cells.map((ref) => cellOf(ref)?.fill ?? null)
+  const aligns = cells.map((ref) => cellOf(ref)?.textAlign ?? 'left')
+  const fillCleared = fills.length > 0 && fills.every((fill) => fill === null)
+  const activeFill =
+    fills.length > 0 && fills.every((fill) => fill === fills[0])
+      ? fills[0]
+      : null
+  const activeAlign =
+    aligns.length > 0 && aligns.every((align) => align === aligns[0])
+      ? aligns[0]
+      : null
+  return (
+    <>
+      <Button
+        type="button"
+        variant={table.headerRow ? 'secondary' : 'ghost'}
+        className="h-6 gap-1 px-1.5"
+        aria-label={t('canvas.selection.headerRow')}
+        aria-pressed={table.headerRow}
+        title={t('canvas.selection.headerRow')}
+        onClick={() =>
+          onTableOp?.(tableId, { type: 'setHeaderRow', on: !table.headerRow })
+        }
+      >
+        <PanelTop className="size-3.5" />
+        <span className="select-none text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+          {t('canvas.selection.headerRow')}
+        </span>
+      </Button>
+      {cells.length > 0 && (
+        <>
+          <SettingPopover
+            label={t('canvas.selection.fill')}
+            summary={colorSummary(t, activeFill, fillCleared, swatchForFill)}
+            preview={
+              <ColorPreview
+                row="Fill"
+                value={activeFill}
+                cleared={fillCleared}
+              />
+            }
+          >
+            <SwatchRow
+              rowLabel="Fill"
+              activeSwatchValue={activeFill}
+              noneActive={fillCleared}
+              customActive={isCustomColour(
+                activeFill,
+                fillCleared,
+                swatchForFill,
+              )}
+              readSwatch={(swatch) => swatch.fill}
+              onPick={(value) => {
+                if (fills.every((fill) => fill === value)) return
+                onTableOp?.(tableId, {
+                  type: 'setCellFill',
+                  cells,
+                  fill: value,
+                })
+              }}
+            />
+          </SettingPopover>
+          <SettingPopover
+            label={t('canvas.selection.align')}
+            summary={alignSummary(t, activeAlign, null)}
+            preview={
+              <AlignPreview textAlign={activeAlign} verticalAlign={null} />
+            }
+          >
+            <AlignRow
+              rowLabel="Horizontal"
+              options={HORIZONTAL_ALIGNS}
+              active={activeAlign}
+              onPick={(align) => {
+                if (aligns.every((current) => current === align)) return
+                onTableOp?.(tableId, { type: 'setCellAlign', cells, align })
+              }}
+            />
+          </SettingPopover>
+        </>
+      )}
+    </>
+  )
+}
+
+const ROLE_DOT: Record<Exclude<CanvasElementRole, null>, string> = {
+  none: '#94a3b8',
+  trigger: '#a78bfa',
+  action: '#60a5fa',
+  system: '#2dd4bf',
+  data: '#fbbf24',
+  note: '#94a3b8',
+}
+
+const ROLE_OPTIONS: ReadonlyArray<{
+  value: Exclude<CanvasElementRole, null>
+  labelKey: string
+}> = [
+  { value: 'none', labelKey: 'canvas.card.roles.none' },
+  { value: 'trigger', labelKey: 'canvas.card.roles.trigger' },
+  { value: 'action', labelKey: 'canvas.card.roles.action' },
+  { value: 'system', labelKey: 'canvas.card.roles.system' },
+  { value: 'data', labelKey: 'canvas.card.roles.data' },
+  { value: 'note', labelKey: 'canvas.card.roles.note' },
+]
+
+const SHADOW_OPTIONS: ReadonlyArray<{
+  value: CanvasCardShadow
+  labelKey: string
+}> = [
+  { value: 'auto', labelKey: 'canvas.card.shadows.auto' },
+  { value: 'on', labelKey: 'canvas.card.shadows.on' },
+  { value: 'off', labelKey: 'canvas.card.shadows.off' },
+]
+
+const BORDER_OPTIONS: ReadonlyArray<{
+  value: CanvasCardBorder
+  labelKey: string
+}> = [
+  { value: 'subtle', labelKey: 'canvas.card.borders.subtle' },
+  { value: 'accent', labelKey: 'canvas.card.borders.accent' },
+]
+
+function CardChoiceGroup<T extends string>({
+  groupLabel,
+  options,
+  active,
+  onPick,
+  dots,
+}: {
+  groupLabel: string
+  options: ReadonlyArray<{ value: T; labelKey: string }>
+  active: T | null | undefined
+  onPick: (value: T) => void
+  dots?: Record<string, string>
+}) {
+  const t = useT()
+  return (
+    <div className="mb-2 last:mb-0">
+      <div className="mb-1 select-none px-0.5 text-[10px] text-muted-foreground">
+        {groupLabel}
+      </div>
+      <div
+        className="flex flex-wrap items-center gap-1"
+        role="group"
+        aria-label={groupLabel}
+      >
+        {options.map(({ value, labelKey }) => {
+          const isActive = value === active
+          const label = t(labelKey)
+          return (
+            <button
+              key={value}
+              type="button"
+              className={`flex h-7 items-center gap-1 rounded border px-2 text-xs transition-shadow ${
+                isActive
+                  ? 'border-transparent ring-2 ring-ring ring-offset-1 ring-offset-background'
+                  : 'border-border/60'
+              }`}
+              aria-label={`${groupLabel} ${label}`}
+              aria-pressed={isActive}
+              onClick={() => onPick(value)}
+            >
+              {dots && (
+                <span
+                  className="block size-2 rounded-full"
+                  style={{ backgroundColor: dots[value] }}
+                />
+              )}
+              {label}
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+/** Role, step, shadow and border: the card-only settings. */
+function CardRows({
+  targetKey,
+  activeRole,
+  activeStep,
+  activeShadow,
+  activeBorder,
+  onRole,
+  onStep,
+  onShadow,
+  onBorder,
+}: {
+  targetKey: string
+  activeRole: CanvasElementRole | undefined
+  activeStep: string | null
+  activeShadow: CanvasCardShadow | null
+  activeBorder: CanvasCardBorder | null
+  onRole: (value: Exclude<CanvasElementRole, null>) => void
+  onStep: (value: string) => void
+  onShadow: (value: CanvasCardShadow) => void
+  onBorder: (value: CanvasCardBorder) => void
+}) {
+  const t = useT()
+  return (
+    <div className="w-60">
+      <CardChoiceGroup
+        groupLabel={t('canvas.card.role')}
+        options={ROLE_OPTIONS}
+        active={activeRole}
+        onPick={onRole}
+        dots={ROLE_DOT}
+      />
+      <div className="mb-2">
+        <label
+          className="mb-1 block select-none px-0.5 text-[10px] text-muted-foreground"
+          htmlFor="card-step-input"
+        >
+          {t('canvas.card.step')}
+        </label>
+        {/* Commits on blur or Enter: one undo entry per edit, not per key. */}
+        <Input
+          id="card-step-input"
+          aria-label={t('canvas.card.step')}
+          className="h-7 w-20 px-2 text-xs"
+          maxLength={CANVAS_STEP_MAX_LENGTH}
+          key={`${targetKey}|${activeStep ?? ''}`}
+          defaultValue={activeStep ?? ''}
+          placeholder={activeStep === null ? '—' : ''}
+          onBlur={(event) => {
+            if (activeStep === null && event.target.value === '') return
+            onStep(event.target.value)
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') event.currentTarget.blur()
+          }}
+        />
+      </div>
+      <CardChoiceGroup
+        groupLabel={t('canvas.card.shadow')}
+        options={SHADOW_OPTIONS}
+        active={activeShadow}
+        onPick={onShadow}
+      />
+      <CardChoiceGroup
+        groupLabel={t('canvas.card.border')}
+        options={BORDER_OPTIONS}
+        active={activeBorder}
+        onPick={onBorder}
       />
     </div>
   )
@@ -634,6 +1204,7 @@ function SettingPopover({
   preview,
   children,
 }: SettingPopoverProps) {
+  const t = useT()
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -642,7 +1213,7 @@ function SettingPopover({
           variant="ghost"
           className="h-6 gap-1 px-1.5"
           aria-label={label}
-          title={`${label}: ${summary}`}
+          title={t('canvas.selection.settingTitle', { label, summary })}
         >
           {preview}
           <span className="select-none text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
@@ -694,11 +1265,17 @@ function ColorPreview({
   // solid stroke as the border is what makes it legible — the same trick
   // `swatchStyle` plays on the fill swatches themselves.
   const border =
-    row === 'Fill' ? (swatchForFill(value)?.stroke ?? value) : value
+    row === 'Fill'
+      ? (swatchForFill(value)?.stroke ?? value)
+      : (swatchForStroke(value)?.stroke ?? value)
   return (
     <span
       className="block size-3.5 rounded-full border-2"
-      style={{ backgroundColor: value, borderColor: border }}
+      style={{
+        backgroundColor:
+          swatchForFill(value) || swatchForStroke(value) ? border : value,
+        borderColor: border,
+      }}
     />
   )
 }
@@ -742,6 +1319,15 @@ function RadiusPreview({ radius }: { radius: number | null }) {
   )
 }
 
+/** Whether the shared value is a colour no preset stands for. */
+function isCustomColour(
+  value: string | null,
+  cleared: boolean,
+  lookup: (value: string) => unknown,
+): boolean {
+  return !cleared && value !== null && lookup(value) === null
+}
+
 /**
  * The current colour in words, for a trigger's tooltip.
  *
@@ -750,26 +1336,34 @@ function RadiusPreview({ radius }: { radius: number | null }) {
  * marking none of them active rather than snapping to the nearest hue.
  */
 function colorSummary(
+  t: TFunction,
   value: string | null,
   cleared: boolean,
   lookup: (value: string) => { label: string } | null,
 ): string {
-  if (cleared) return 'None'
-  if (value === null) return 'Mixed'
-  return lookup(value)?.label ?? 'Custom'
+  if (cleared) return t('canvas.selection.none')
+  if (value === null) return t('canvas.selection.mixed')
+  const label = lookup(value)?.label
+  return label
+    ? t(`canvas.color.${label.toLowerCase()}`)
+    : t('canvas.selection.custom')
 }
 
 /** The current weight in words. A cleared stroke has no weight, and says so. */
-function widthSummary(width: number | null, cleared: boolean): string {
-  if (cleared) return 'None'
-  if (width === null) return 'Mixed'
+function widthSummary(
+  t: TFunction,
+  width: number | null,
+  cleared: boolean,
+): string {
+  if (cleared) return t('canvas.selection.none')
+  if (width === null) return t('canvas.selection.mixed')
   return `${width}px`
 }
 
 /** The current rounding in words. Zero is "Square", not "0px" — it is a shape, not a measurement. */
-function radiusSummary(radius: number | null): string {
-  if (radius === null) return 'Mixed'
-  return radius === 0 ? 'Square' : `${radius}px`
+function radiusSummary(t: TFunction, radius: number | null): string {
+  if (radius === null) return t('canvas.selection.mixed')
+  return radius === 0 ? t('canvas.selection.square') : `${radius}px`
 }
 
 /**
@@ -803,15 +1397,20 @@ function ActionsRow({
   canGroup: boolean
   canUngroup: boolean
 }) {
+  const t = useT()
   return (
-    <div className="flex items-center gap-1" role="group" aria-label="Actions">
+    <div
+      className="flex items-center gap-1"
+      role="group"
+      aria-label={t('canvas.actions.group')}
+    >
       <Button
         type="button"
         size="icon"
         variant="ghost"
         className="h-6 w-7"
-        aria-label="Duplicate"
-        title="Duplicate (Ctrl+D)"
+        aria-label={t('canvas.actions.duplicate')}
+        title={t('canvas.actions.duplicateTitle')}
         // Wrapped rather than passed straight through: React would otherwise
         // hand the click event to a callback declared as taking nothing, and
         // the next person to give `onDuplicate` a parameter would find a
@@ -825,8 +1424,8 @@ function ActionsRow({
         size="icon"
         variant="ghost"
         className="h-6 w-7"
-        aria-label="Group"
-        title="Group (Ctrl+G)"
+        aria-label={t('canvas.actions.groupAction')}
+        title={t('canvas.actions.groupTitle')}
         disabled={!canGroup}
         onClick={() => onGroup()}
       >
@@ -837,8 +1436,8 @@ function ActionsRow({
         size="icon"
         variant="ghost"
         className="h-6 w-7"
-        aria-label="Ungroup"
-        title="Ungroup (Ctrl+Shift+G)"
+        aria-label={t('canvas.actions.ungroup')}
+        title={t('canvas.actions.ungroupTitle')}
         disabled={!canUngroup}
         onClick={() => onUngroup()}
       >
@@ -894,15 +1493,20 @@ function ArrangeRow({
 }: {
   onArrange: (command: ZOrderCommand) => void
 }) {
+  const t = useT()
   return (
-    <div className="flex items-center gap-1" role="group" aria-label="Arrange">
+    <div
+      className="flex items-center gap-1"
+      role="group"
+      aria-label={t('canvas.actions.arrange')}
+    >
       <Button
         type="button"
         size="icon"
         variant="ghost"
         className="h-6 w-7"
-        aria-label="Bring to front"
-        title="Bring to front"
+        aria-label={t('canvas.actions.front')}
+        title={t('canvas.actions.front')}
         onClick={() => onArrange('front')}
       >
         <BringToFront className="h-3.5 w-3.5" />
@@ -912,8 +1516,8 @@ function ArrangeRow({
         size="icon"
         variant="ghost"
         className="h-6 w-7"
-        aria-label="Send to back"
-        title="Send to back"
+        aria-label={t('canvas.actions.back')}
+        title={t('canvas.actions.back')}
         onClick={() => onArrange('back')}
       >
         <SendToBack className="h-3.5 w-3.5" />
@@ -939,8 +1543,13 @@ interface WidthRowProps {
  * a weight previews the actual outline rather than a generic grey rule.
  */
 function WidthRow({ activeWidth, strokeColor, onPick }: WidthRowProps) {
+  const t = useT()
   return (
-    <div className="flex items-center gap-1.5" role="group" aria-label="Width">
+    <div
+      className="flex items-center gap-1.5"
+      role="group"
+      aria-label={t('canvas.selection.width')}
+    >
       {CANVAS_STROKE_WIDTHS.map((width) => {
         const active = width === activeWidth
         return (
@@ -952,9 +1561,9 @@ function WidthRow({ activeWidth, strokeColor, onPick }: WidthRowProps) {
                 ? 'border-transparent ring-2 ring-ring ring-offset-1 ring-offset-background'
                 : 'border-border/60'
             }`}
-            aria-label={`Stroke width ${width}`}
+            aria-label={t('canvas.selection.strokeWidthAria', { width })}
             aria-pressed={active}
-            title={`${width}px stroke`}
+            title={t('canvas.selection.strokeWidthTitle', { width })}
             onClick={() => onPick(width)}
           >
             <span
@@ -981,20 +1590,32 @@ function WidthRow({ activeWidth, strokeColor, onPick }: WidthRowProps) {
  */
 interface AlignOption<T> {
   value: T
-  label: string
+  labelKey: string
   Icon: ComponentType<{ className?: string }>
 }
 
 const HORIZONTAL_ALIGNS: ReadonlyArray<AlignOption<CanvasTextAlign>> = [
-  { value: 'left', label: 'Left', Icon: AlignLeft },
-  { value: 'center', label: 'Center', Icon: AlignCenter },
-  { value: 'right', label: 'Right', Icon: AlignRight },
+  { value: 'left', labelKey: 'canvas.align.left', Icon: AlignLeft },
+  { value: 'center', labelKey: 'canvas.align.center', Icon: AlignCenter },
+  { value: 'right', labelKey: 'canvas.align.right', Icon: AlignRight },
 ]
 
 const VERTICAL_ALIGNS: ReadonlyArray<AlignOption<CanvasVerticalAlign>> = [
-  { value: 'top', label: 'Top', Icon: AlignVerticalJustifyStart },
-  { value: 'middle', label: 'Middle', Icon: AlignVerticalJustifyCenter },
-  { value: 'bottom', label: 'Bottom', Icon: AlignVerticalJustifyEnd },
+  {
+    value: 'top',
+    labelKey: 'canvas.align.top',
+    Icon: AlignVerticalJustifyStart,
+  },
+  {
+    value: 'middle',
+    labelKey: 'canvas.align.middle',
+    Icon: AlignVerticalJustifyCenter,
+  },
+  {
+    value: 'bottom',
+    labelKey: 'canvas.align.bottom',
+    Icon: AlignVerticalJustifyEnd,
+  },
 ]
 
 interface AlignRowProps<T> {
@@ -1024,14 +1645,18 @@ function AlignRow<T extends string>({
   active,
   onPick,
 }: AlignRowProps<T>) {
+  const t = useT()
   return (
     <div
       className="flex items-center gap-1.5 [&+&]:mt-1.5"
       role="group"
-      aria-label={rowLabel}
+      aria-label={t(`canvas.align.${rowLabel.toLowerCase()}`)}
     >
-      {options.map(({ value, label, Icon }) => {
+      {options.map(({ value, labelKey, Icon }) => {
         const isActive = value === active
+        const alignLabel = t('canvas.align.action', {
+          direction: t(labelKey).toLowerCase(),
+        })
         return (
           <button
             key={value}
@@ -1041,9 +1666,9 @@ function AlignRow<T extends string>({
                 ? 'border-transparent ring-2 ring-ring ring-offset-1 ring-offset-background'
                 : 'border-border/60'
             }`}
-            aria-label={`Align ${label.toLowerCase()}`}
+            aria-label={alignLabel}
             aria-pressed={isActive}
-            title={`Align ${label.toLowerCase()}`}
+            title={alignLabel}
             onClick={() => onPick(value)}
           >
             <Icon className="size-4" />
@@ -1082,15 +1707,20 @@ function AlignPreview({
 
 /** The current alignment in words, for the trigger's tooltip. */
 function alignSummary(
+  t: TFunction,
   textAlign: CanvasTextAlign | null,
   verticalAlign: CanvasVerticalAlign | null,
 ): string {
-  const horizontal =
-    HORIZONTAL_ALIGNS.find((option) => option.value === textAlign)?.label ??
-    'Mixed'
-  const vertical =
-    VERTICAL_ALIGNS.find((option) => option.value === verticalAlign)?.label ??
-    'Mixed'
+  const horizontalKey = HORIZONTAL_ALIGNS.find(
+    (option) => option.value === textAlign,
+  )?.labelKey
+  const verticalKey = VERTICAL_ALIGNS.find(
+    (option) => option.value === verticalAlign,
+  )?.labelKey
+  const horizontal = horizontalKey
+    ? t(horizontalKey)
+    : t('canvas.selection.mixed')
+  const vertical = verticalKey ? t(verticalKey) : t('canvas.selection.mixed')
   return `${horizontal} · ${vertical}`
 }
 
@@ -1111,8 +1741,13 @@ interface RadiusRowProps {
  * mean different things on a small shape and a large one.
  */
 function RadiusRow({ activeRadius, onPick }: RadiusRowProps) {
+  const t = useT()
   return (
-    <div className="flex items-center gap-1.5" role="group" aria-label="Corner">
+    <div
+      className="flex items-center gap-1.5"
+      role="group"
+      aria-label={t('canvas.selection.corner')}
+    >
       {CANVAS_CORNER_RADII.map((radius) => {
         const active = radius === activeRadius
         return (
@@ -1124,9 +1759,13 @@ function RadiusRow({ activeRadius, onPick }: RadiusRowProps) {
                 ? 'border-transparent ring-2 ring-ring ring-offset-1 ring-offset-background'
                 : 'border-border/60'
             }`}
-            aria-label={`Corner radius ${radius}`}
+            aria-label={t('canvas.selection.cornerRadiusAria', { radius })}
             aria-pressed={active}
-            title={radius === 0 ? 'Square corners' : `${radius}px corners`}
+            title={
+              radius === 0
+                ? t('canvas.selection.squareCorners')
+                : t('canvas.selection.pxCorners', { radius })
+            }
             onClick={() => onPick(radius)}
           >
             <span
@@ -1140,12 +1779,245 @@ function RadiusRow({ activeRadius, onPick }: RadiusRowProps) {
   )
 }
 
+/** The current text style in words, for the trigger's tooltip. */
+function textSummary(
+  t: TFunction,
+  bold: boolean | null,
+  italic: boolean | null,
+  size: number | null,
+): string {
+  const parts = [
+    bold === true ? t('canvas.text.bold') : null,
+    italic === true ? t('canvas.text.italic') : null,
+    size === null
+      ? t('canvas.text.mixedSize')
+      : (CANVAS_FONT_SIZES.find((option) => option.size === size)?.label ??
+        `${size}px`),
+  ]
+  return parts.filter((part) => part !== null).join(', ')
+}
+
+/** "Aa" drawn in the selection's own weight, slant and colour. */
+function TextPreview({
+  bold,
+  italic,
+  color,
+}: {
+  bold: boolean
+  italic: boolean
+  color: string | null
+}) {
+  return (
+    <span
+      className={`text-xs leading-none ${bold ? 'font-bold' : 'font-medium'} ${
+        italic ? 'italic' : ''
+      }`}
+      style={color && color !== DEFAULT_TEXT_COLOR ? { color } : undefined}
+    >
+      Aa
+    </span>
+  )
+}
+
+interface TextStyleRowProps {
+  bold: boolean
+  italic: boolean
+  underline: boolean
+  strikethrough: boolean
+  checklist: boolean
+  onToggleChecklist: () => void
+  onToggleBold: () => void
+  onToggleItalic: () => void
+  onToggleUnderline: () => void
+  onToggleStrikethrough: () => void
+}
+
+/**
+ * Bold, Italic, Underline, Strikethrough as four toggles.
+ *
+ * A toggle reads as pressed only when EVERY target has it on; the click then
+ * turns it off for all. Any other state — off, or a mix — reads as not
+ * pressed and turns it on for all, which is the mixed-selection rule.
+ */
+function TextStyleRow({
+  bold,
+  italic,
+  underline,
+  strikethrough,
+  checklist,
+  onToggleChecklist,
+  onToggleBold,
+  onToggleItalic,
+  onToggleUnderline,
+  onToggleStrikethrough,
+}: TextStyleRowProps) {
+  const t = useT()
+  const toggles = [
+    {
+      label: t('canvas.text.bold'),
+      hint: 'Ctrl+B',
+      on: bold,
+      Icon: Bold,
+      run: onToggleBold,
+    },
+    {
+      label: t('canvas.text.italic'),
+      hint: 'Ctrl+I',
+      on: italic,
+      Icon: Italic,
+      run: onToggleItalic,
+    },
+    {
+      label: t('canvas.text.underline'),
+      hint: 'Ctrl+U',
+      on: underline,
+      Icon: Underline,
+      run: onToggleUnderline,
+    },
+    {
+      label: t('canvas.text.strikethrough'),
+      hint: 'Ctrl+Shift+X',
+      on: strikethrough,
+      Icon: Strikethrough,
+      run: onToggleStrikethrough,
+    },
+    {
+      label: t('canvas.text.checklist'),
+      hint: t('canvas.text.checklistHint'),
+      on: checklist,
+      Icon: ListTodo,
+      run: onToggleChecklist,
+    },
+  ]
+  return (
+    <div
+      className="flex items-center gap-1.5"
+      role="group"
+      aria-label={t('canvas.text.styleGroup')}
+    >
+      {toggles.map(({ label, hint, on, Icon, run }) => (
+        <button
+          key={label}
+          type="button"
+          className={`flex h-7 w-9 items-center justify-center rounded border transition-shadow ${
+            on
+              ? 'border-transparent ring-2 ring-ring ring-offset-1 ring-offset-background'
+              : 'border-border/60'
+          }`}
+          aria-label={label}
+          aria-pressed={on}
+          title={`${label} (${hint})`}
+          onClick={run}
+        >
+          <Icon className="size-4" />
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/** The font size options, S M L XL. */
+function TextSizeRow({
+  activeSize,
+  onPick,
+}: {
+  activeSize: number | null
+  onPick: (size: number) => void
+}) {
+  const t = useT()
+  return (
+    <div
+      className="mt-1.5 flex items-center gap-1.5"
+      role="group"
+      aria-label={t('canvas.text.sizeGroup')}
+    >
+      {CANVAS_FONT_SIZES.map(({ size, label }) => {
+        const active = size === activeSize
+        return (
+          <button
+            key={size}
+            type="button"
+            className={`flex h-7 w-9 items-center justify-center rounded border text-xs font-medium transition-shadow ${
+              active
+                ? 'border-transparent ring-2 ring-ring ring-offset-1 ring-offset-background'
+                : 'border-border/60'
+            }`}
+            aria-label={t('canvas.text.sizeAria', { label })}
+            aria-pressed={active}
+            title={`${label} (${size}px)`}
+            onClick={() => onPick(size)}
+          >
+            {label}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+/** The text colour options: Default (follows the theme) then the eleven preset colours, then a custom button. */
+function TextColorRow({
+  activeColor,
+  onPick,
+}: {
+  activeColor: string | null
+  onPick: (color: string) => void
+}) {
+  const t = useT()
+  return (
+    <div
+      className="mt-1.5 grid grid-cols-5 gap-1.5"
+      role="group"
+      aria-label={t('canvas.text.colorGroup')}
+    >
+      {CANVAS_TEXT_COLORS.map(({ label: colorId, value }) => {
+        const label = t(`canvas.color.${colorId.toLowerCase()}`)
+        const active = value === activeColor
+        const isDefault = value === DEFAULT_TEXT_COLOR
+        return (
+          <button
+            key={colorId}
+            type="button"
+            className={`flex h-6 w-6 items-center justify-center rounded-full border-2 text-[10px] font-semibold transition-shadow ${
+              active
+                ? 'ring-2 ring-ring ring-offset-1 ring-offset-background'
+                : ''
+            } ${isDefault ? 'border-border bg-background text-foreground' : ''}`}
+            style={
+              isDefault
+                ? undefined
+                : { backgroundColor: value, borderColor: value }
+            }
+            aria-label={t('canvas.text.colorAria', { label })}
+            aria-pressed={active}
+            title={t('canvas.text.colorAria', { label })}
+            onClick={() => onPick(value)}
+          >
+            {isDefault ? 'A' : null}
+          </button>
+        )
+      })}
+      <CustomColourPopover
+        rowLabel={t('canvas.selection.text')}
+        storedValue={activeColor}
+        active={
+          activeColor !== null &&
+          !CANVAS_TEXT_COLORS.some(({ value }) => value === activeColor)
+        }
+        onApply={onPick}
+      />
+    </div>
+  )
+}
+
 interface SwatchRowProps {
   rowLabel: string
   /** The shared value across the targets, or null when they disagree or it is cleared. */
   activeSwatchValue: string | null
   /** Whether every target has this half of the paint turned off. */
   noneActive: boolean
+  /** Whether the shared value is a custom colour (not a preset or the default). */
+  customActive: boolean
   readSwatch: (swatch: (typeof CANVAS_SWATCHES)[number]) => string
   onPick: (value: string | null) => void
 }
@@ -1173,7 +2045,7 @@ function swatchStyle(
 }
 
 /**
- * The eight swatches plus the none button, five to a line.
+ * The eleven swatches plus the custom and none buttons, five to a line.
  *
  * A grid rather than the single strip this used to be: inside a popover there
  * is no bar width to stay within, and two short lines are quicker to scan
@@ -1184,17 +2056,22 @@ function SwatchRow({
   rowLabel,
   activeSwatchValue,
   noneActive,
+  customActive,
   readSwatch,
   onPick,
 }: SwatchRowProps) {
+  const t = useT()
+  const row = t(
+    rowLabel === 'Fill' ? 'canvas.selection.fill' : 'canvas.selection.stroke',
+  )
   return (
-    <div
-      className="grid grid-cols-5 gap-1.5"
-      role="group"
-      aria-label={rowLabel}
-    >
+    <div className="grid grid-cols-5 gap-1.5" role="group" aria-label={row}>
       {CANVAS_SWATCHES.map((swatch) => {
         const value = readSwatch(swatch)
+        const swatchLabel = t('canvas.selection.swatchAria', {
+          row,
+          color: t(`canvas.color.${swatch.label.toLowerCase()}`),
+        })
         const active = value === activeSwatchValue
         return (
           <button
@@ -1210,21 +2087,29 @@ function SwatchRow({
                 : ''
             }`}
             style={swatchStyle(rowLabel, swatch, value)}
-            aria-label={`${rowLabel} ${swatch.label}`}
+            aria-label={swatchLabel}
             aria-pressed={active}
-            title={`${rowLabel} ${swatch.label}`}
+            title={swatchLabel}
             onClick={() => onPick(value)}
           />
         )
       })}
+      <CustomColourPopover
+        rowLabel={row}
+        storedValue={activeSwatchValue}
+        active={customActive}
+        onApply={onPick}
+      />
       <Button
         type="button"
         size="icon"
         variant={noneActive ? 'default' : 'ghost'}
         className="h-6 w-6 border-2 border-transparent"
-        aria-label={`${rowLabel} none`}
+        aria-label={t('canvas.selection.swatchNone', { row })}
         aria-pressed={noneActive}
-        title={`No ${rowLabel.toLowerCase()}`}
+        title={t('canvas.selection.swatchNoneTitle', {
+          row: row.toLowerCase(),
+        })}
         onClick={() => onPick(null)}
       >
         <Ban className="size-3.5" />

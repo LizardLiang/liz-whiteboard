@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { toast } from 'sonner'
 import { useCanvasUndo } from './use-canvas-undo'
+import type { Mock } from 'vitest'
 import type { CanvasElement } from '@/lib/canvas-engine/scene'
 import type { CanvasMutationResult } from './use-canvas-elements'
 import type { Camera } from '@/lib/canvas-engine/camera'
@@ -154,7 +155,13 @@ function setup(overrides: Partial<Parameters<typeof useCanvasUndo>[0]> = {}) {
       ...overrides,
     }),
   )
-  return { view, ...mutations, get api() { return view.result.current } }
+  return {
+    view,
+    ...mutations,
+    get api() {
+      return view.result.current
+    },
+  }
 }
 
 beforeEach(() => {
@@ -733,25 +740,27 @@ describe('partial multi-element inverse application (Hermes review, finding 1)',
     // implementation, so call 1 here is A's undo-inverse write and call 2 is
     // B's, not 2 and 3.
     let call = 0
-    h.updateElements.mockImplementation(((
-      elements: Array<CanvasElement>,
-    ): Promise<Array<CanvasMutationResult>> => {
-      call += 1
-      if (call === 2) {
-        return Promise.resolve(elements.map((e) => ({ id: e.id, ok: false })))
-      }
-      return Promise.resolve(
-        elements.map((e) => {
-          const next = (h.revisions.get(e.id) ?? 0) + 1
-          h.revisions.set(e.id, next)
-          return { id: e.id, ok: true, revision: next }
-        }),
-      )
-      // The original mock's `vi.fn` narrows to a stricter inferred type
-      // (`revision: number` required even on failure) than the real
-      // `updateElements` signature actually promises — this override
-      // matches the real, optional-`revision` contract instead.
-    }) as typeof h.updateElements)
+    h.updateElements.mockImplementation(
+      (
+        elements: Array<CanvasElement>,
+      ): Promise<Array<CanvasMutationResult>> => {
+        call += 1
+        if (call === 2) {
+          return Promise.resolve(elements.map((e) => ({ id: e.id, ok: false })))
+        }
+        return Promise.resolve(
+          elements.map((e) => {
+            const next = (h.revisions.get(e.id) ?? 0) + 1
+            h.revisions.set(e.id, next)
+            return { id: e.id, ok: true, revision: next }
+          }),
+        )
+        // The original mock's `vi.fn` narrows to a stricter inferred type
+        // (`revision: number` required even on failure) than the real
+        // `updateElements` signature actually promises — this override
+        // matches the real, optional-`revision` contract instead.
+      },
+    )
 
     await act(async () => {
       h.api.undo()
@@ -932,7 +941,9 @@ describe('reporting (board-undo tactical plan, Wave 4, step 11 — "Canvas Undo 
       })
       await waitFor(() => expect(h.deleteElements).toHaveBeenCalledTimes(1))
       await waitFor(() =>
-        expect(toast.success).toHaveBeenCalledWith('Undid creating a rectangle'),
+        expect(toast.success).toHaveBeenCalledWith(
+          'Undid creating a rectangle',
+        ),
       )
       // `null`: undoing a create DELETES the element — nothing exists to
       // bring into view or highlight (headed-browser BUG-2's `rect` contract).
@@ -960,7 +971,9 @@ describe('reporting (board-undo tactical plan, Wave 4, step 11 — "Canvas Undo 
       })
       await waitFor(() => expect(h.createElement).toHaveBeenCalledTimes(2))
       await waitFor(() =>
-        expect(toast.success).toHaveBeenCalledWith('Redid creating a rectangle'),
+        expect(toast.success).toHaveBeenCalledWith(
+          'Redid creating a rectangle',
+        ),
       )
       // The recreated element's rect (makeRect()'s default geometry) — the
       // POST-redo state, not derived from a caller-side scene read.
@@ -1018,7 +1031,10 @@ describe('reporting (board-undo tactical plan, Wave 4, step 11 — "Canvas Undo 
       const b = makeRect({ id: RECT_B_ID, x: 200 })
       act(() => {
         h.api.callbacks.onUpdate?.(
-          [{ ...a, x: 999 }, { ...b, x: 888 }],
+          [
+            { ...a, x: 999 },
+            { ...b, x: 888 },
+          ],
           [a, b],
           'move',
         )
@@ -1031,6 +1047,40 @@ describe('reporting (board-undo tactical plan, Wave 4, step 11 — "Canvas Undo 
       await waitFor(() => expect(h.updateElements).toHaveBeenCalledTimes(3))
       await waitFor(() =>
         expect(toast.success).toHaveBeenCalledWith('Undid moving 2 elements'),
+      )
+    })
+
+    it('undoes a grown group frame with the move but leaves it out of the count', async () => {
+      const h = setup()
+      h.revisions.set(RECT_ID, 1)
+      h.revisions.set(RECT_B_ID, 1)
+      const member = makeRect({ id: RECT_ID })
+      const frame = makeRect({ id: RECT_B_ID, x: 200 })
+      act(() => {
+        h.api.callbacks.onUpdate?.(
+          [
+            { ...frame, height: 999 },
+            { ...member, y: 700 },
+          ],
+          [frame, member],
+          'move',
+          [RECT_B_ID],
+        )
+      })
+      await waitFor(() => expect(h.updateElements).toHaveBeenCalledTimes(1))
+
+      act(() => {
+        h.api.undo()
+      })
+      await waitFor(() => expect(h.updateElements).toHaveBeenCalledTimes(3))
+      expect(
+        h.updateElements.mock.calls
+          .slice(1)
+          .flatMap(([elements]) => elements.map((e: { id: string }) => e.id))
+          .sort(),
+      ).toEqual([RECT_ID, RECT_B_ID].sort())
+      await waitFor(() =>
+        expect(toast.success).toHaveBeenCalledWith('Undid moving an element'),
       )
     })
   })
@@ -1055,7 +1105,7 @@ describe('reporting (board-undo tactical plan, Wave 4, step 11 — "Canvas Undo 
       expect(toast.warning).toHaveBeenCalledWith(
         "This rectangle changed since your edit, so that change can't be undone.",
       )
-      const [message] = (toast.warning as ReturnType<typeof vi.fn>).mock.calls[0]
+      const [message] = (toast.warning as Mock).mock.calls[0]
       expect(message.toLowerCase()).not.toMatch(
         /another user|someone else|collaborator/,
       )
@@ -1210,7 +1260,11 @@ describe('camera focus target reflects the POST-write state (headed-browser BUG-
     await waitFor(() => expect(h.updateElements).toHaveBeenCalledTimes(2))
     focusCalls.length = 0
 
-    const cameraBeforeRedo: Camera = { x: before.x + before.width / 2 - VIEWPORT.width / 2, y: 0, zoom: 1 }
+    const cameraBeforeRedo: Camera = {
+      x: before.x + before.width / 2 - VIEWPORT.width / 2,
+      y: 0,
+      zoom: 1,
+    }
 
     act(() => {
       h.api.redo()
@@ -1406,9 +1460,7 @@ describe('grouping — recordGroup / recordUngroup (canvas-element-grouping tact
       h.api.undo()
     })
     await waitFor(() =>
-      expect(toast.success).toHaveBeenCalledWith(
-        'Undid ungrouping 2 elements',
-      ),
+      expect(toast.success).toHaveBeenCalledWith('Undid ungrouping 2 elements'),
     )
   })
 
@@ -1593,9 +1645,7 @@ describe('grouping — recordGroup / recordUngroup (canvas-element-grouping tact
           group: { childIds: [RECT_ID] },
         })
         await waitFor(() =>
-          expect(toast.success).toHaveBeenCalledWith(
-            'Undid moving an element',
-          ),
+          expect(toast.success).toHaveBeenCalledWith('Undid moving an element'),
         )
       })
 
@@ -1652,9 +1702,7 @@ describe('grouping — recordGroup / recordUngroup (canvas-element-grouping tact
           group: { childIds: [GROUP_ID] },
         })
         await waitFor(() =>
-          expect(toast.success).toHaveBeenCalledWith(
-            'Undid moving an element',
-          ),
+          expect(toast.success).toHaveBeenCalledWith('Undid moving an element'),
         )
       })
 
@@ -1684,7 +1732,7 @@ describe('grouping — recordGroup / recordUngroup (canvas-element-grouping tact
   })
 })
 
-describe('recordClone remaps a cloned group\'s childIds through the SERVER ids (bug found and fixed during Wave 8 e2e testing)', () => {
+describe("recordClone remaps a cloned group's childIds through the SERVER ids (bug found and fixed during Wave 8 e2e testing)", () => {
   // `planClone` (clone.ts, Wave 4) already remaps a cloned group's
   // `childIds` through its OWN client-side idMap before `onClone` ever
   // fires — the elements handed to `onClone` below are exactly that
@@ -1820,5 +1868,562 @@ describe('recordClone remaps a cloned group\'s childIds through the SERVER ids (
       new Set([serverId(A_CLIENT_ID), serverId(B_CLIENT_ID)]),
     )
     expect(persistedOuter.group!.childIds).toEqual([serverId(INNER_CLIENT_ID)])
+  })
+})
+
+describe('table ops', () => {
+  const TABLE_ID = '99999999-9999-4999-8999-999999999999'
+  const setText = (text: string) =>
+    ({
+      type: 'setCellText',
+      rowId: 'r1',
+      colId: 'c1',
+      text,
+    }) as const
+  const grid = {
+    rows: [{ id: 'r1', height: 40 }],
+    cols: [{ id: 'c1', width: 120 }],
+    cells: {},
+    headerRow: true,
+  }
+
+  function setupTableOps(
+    applyTableOp: Mock,
+    readOnly = false,
+    clampTableOp?: (elementId: string, op: any) => any,
+  ) {
+    const m = makeMutations()
+    const view = renderHook(() =>
+      useCanvasUndo({
+        boardId: BOARD_ID,
+        readOnly,
+        createElement: m.createElement,
+        updateElements: m.updateElements,
+        deleteElements: m.deleteElements,
+        getRevision: m.getRevision,
+        applyTableOp: applyTableOp as any,
+        clampTableOp,
+      }),
+    )
+    return { m, view }
+  }
+
+  it('clamps the row height of an undo and a redo through clampTableOp before sending', async () => {
+    const withHeight = (text: string, rowHeight: number) =>
+      ({ ...setText(text), rowHeight }) as const
+    const applyTableOp = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        inverse: { ...setText('old'), rowHeight: 24, ifRowHeight: 60 },
+        revision: 5,
+      })
+      .mockResolvedValue({ ok: true, revision: 6 })
+    const clamp = vi.fn((_id: string, op: any) =>
+      op.rowHeight !== undefined ? { ...op, rowHeight: 48 } : op,
+    )
+    const { m, view } = setupTableOps(applyTableOp, false, clamp)
+    m.revisions.set(TABLE_ID, 5)
+
+    act(() => {
+      view.result.current.callbacks.onTableOp?.(
+        TABLE_ID,
+        withHeight('new', 60),
+        grid,
+      )
+    })
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(1))
+    act(() => view.result.current.undo())
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(2))
+    expect(clamp).toHaveBeenCalledWith(
+      TABLE_ID,
+      expect.objectContaining({ rowHeight: 24, ifRowHeight: 60 }),
+    )
+    expect(applyTableOp.mock.calls[1][1]).toMatchObject({
+      text: 'old',
+      rowHeight: 48,
+      ifRowHeight: 60,
+    })
+    act(() => view.result.current.redo())
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(3))
+    expect(applyTableOp.mock.calls[2][1]).toMatchObject({
+      text: 'new',
+      rowHeight: 48,
+    })
+    expect(clamp).toHaveBeenCalledTimes(2)
+  })
+
+  it('records one entry per op and undoes it by sending the inverse, guarded by the cell text', async () => {
+    const applyTableOp = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, inverse: setText('old'), revision: 5 })
+      .mockResolvedValue({ ok: true, revision: 6 })
+    const { m, view } = setupTableOps(applyTableOp)
+    m.revisions.set(TABLE_ID, 5)
+
+    act(() => {
+      view.result.current.callbacks.onTableOp?.(TABLE_ID, setText('new'), grid)
+    })
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(1))
+    // Another user edits a different cell: the revision moves on.
+    act(() => {
+      m.revisions.set(TABLE_ID, 9)
+      view.result.current.undo()
+    })
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(2))
+    expect(applyTableOp.mock.calls[1][0]).toBe(TABLE_ID)
+    expect(applyTableOp.mock.calls[1][1]).toEqual(setText('old'))
+    expect(applyTableOp.mock.calls[1][2]).toMatchObject({
+      ephemeral: true,
+      expect: [{ rowId: 'r1', colId: 'c1', text: 'new' }],
+    })
+    expect(toast.success).toHaveBeenCalledWith('Undid editing a table cell')
+  })
+
+  it('writes the group frames a table op grew before the op, and undoes them in the same entry', async () => {
+    const applyTableOp = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, inverse: setText('old'), revision: 5 })
+      .mockResolvedValue({ ok: true, revision: 6 })
+    const { m, view } = setupTableOps(applyTableOp)
+    m.revisions.set(TABLE_ID, 5)
+    m.revisions.set(GROUP_ID, 3)
+    const before = makeGroup()
+    const after = makeGroup({ height: 400 })
+
+    act(() => {
+      view.result.current.callbacks.onTableOp?.(
+        TABLE_ID,
+        setText('new'),
+        grid,
+        [{ before, after }],
+      )
+    })
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(1))
+    expect(m.updateElements).toHaveBeenCalledWith([after])
+    expect(m.updateElements.mock.invocationCallOrder[0]).toBeLessThan(
+      applyTableOp.mock.invocationCallOrder[0],
+    )
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    act(() => view.result.current.undo())
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(m.updateElements).toHaveBeenCalledTimes(2))
+    expect(m.updateElements.mock.calls[1][0]).toEqual([
+      expect.objectContaining({ id: GROUP_ID, height: before.height }),
+    ])
+    expect(m.updateElements.mock.calls[1][1]).toMatchObject({
+      ephemeral: true,
+      expectedRevisions: new Map([[GROUP_ID, 4]]),
+    })
+  })
+
+  it('undoes the grown frames even when Ctrl+Z comes before their ack', async () => {
+    const applyTableOp = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, inverse: setText('old'), revision: 5 })
+      .mockResolvedValue({ ok: true, revision: 6 })
+    const { m, view } = setupTableOps(applyTableOp)
+    m.revisions.set(TABLE_ID, 5)
+    m.revisions.set(GROUP_ID, 3)
+    let ackFrames: (results: Array<CanvasMutationResult>) => void = () => {}
+    m.updateElements.mockImplementationOnce(
+      () =>
+        new Promise<Array<CanvasMutationResult>>((resolve) => {
+          ackFrames = resolve
+        }),
+    )
+    const before = makeGroup()
+    const after = makeGroup({ height: 400 })
+
+    act(() => {
+      view.result.current.callbacks.onTableOp?.(
+        TABLE_ID,
+        setText('new'),
+        grid,
+        [{ before, after }],
+      )
+    })
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(1))
+    // Ctrl+Z while the frame write is still in flight.
+    act(() => view.result.current.undo())
+    await act(async () => {
+      m.revisions.set(GROUP_ID, 4)
+      ackFrames([{ id: GROUP_ID, ok: true, revision: 4 }])
+      await Promise.resolve()
+    })
+
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(m.updateElements).toHaveBeenCalledTimes(2))
+    expect(m.updateElements.mock.calls[1][0]).toEqual([
+      expect.objectContaining({ id: GROUP_ID, height: before.height }),
+    ])
+    expect(m.updateElements.mock.calls[1][1]).toMatchObject({
+      ephemeral: true,
+      expectedRevisions: new Map([[GROUP_ID, 4]]),
+    })
+  })
+
+  it('runs a second Ctrl+Z after the first one, when the first waits for frame acks', async () => {
+    const applyTableOp = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, inverse: setText('old'), revision: 5 })
+      .mockResolvedValue({ ok: true, revision: 6 })
+    const { m, view } = setupTableOps(applyTableOp)
+    m.revisions.set(TABLE_ID, 5)
+    m.revisions.set(GROUP_ID, 3)
+    const before = makeGroup()
+    const moved = makeGroup({ x: 50 })
+    const after = makeGroup({ x: 50, height: 400 })
+
+    // The older entry moves the group: revision 3 -> 4.
+    act(() => {
+      view.result.current.callbacks.onUpdate?.([moved], [before])
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    let ackFrames: (results: Array<CanvasMutationResult>) => void = () => {}
+    m.updateElements.mockImplementationOnce(
+      () =>
+        new Promise<Array<CanvasMutationResult>>((resolve) => {
+          ackFrames = resolve
+        }),
+    )
+    act(() => {
+      view.result.current.callbacks.onTableOp?.(
+        TABLE_ID,
+        setText('new'),
+        grid,
+        [{ before: moved, after }],
+      )
+    })
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(1))
+
+    act(() => {
+      view.result.current.undo()
+      view.result.current.undo()
+    })
+    // Nothing is undone while the newer entry waits for its frame ack.
+    expect(m.updateElements).toHaveBeenCalledTimes(2)
+    await act(async () => {
+      m.revisions.set(GROUP_ID, 5)
+      ackFrames([{ id: GROUP_ID, ok: true, revision: 5 }])
+      await Promise.resolve()
+    })
+
+    await waitFor(() => expect(m.updateElements).toHaveBeenCalledTimes(4))
+    // Newest first: the table op's frame, then the older move.
+    expect(m.updateElements.mock.calls[2][0]).toEqual([
+      expect.objectContaining({ id: GROUP_ID, height: moved.height, x: 50 }),
+    ])
+    expect(m.updateElements.mock.calls[2][1]).toMatchObject({
+      expectedRevisions: new Map([[GROUP_ID, 5]]),
+    })
+    expect(m.updateElements.mock.calls[3][0]).toEqual([
+      expect.objectContaining({ id: GROUP_ID, x: before.x }),
+    ])
+    expect(m.updateElements.mock.calls[3][1]).toMatchObject({
+      expectedRevisions: new Map([[GROUP_ID, 6]]),
+    })
+    expect(toast.warning).not.toHaveBeenCalled()
+  })
+
+  it('restores the grown frames and records nothing when the server refuses the op', async () => {
+    const applyTableOp = vi.fn().mockResolvedValue({ ok: false })
+    const { m, view } = setupTableOps(applyTableOp)
+    m.revisions.set(TABLE_ID, 5)
+    m.revisions.set(GROUP_ID, 3)
+    const before = makeGroup()
+    const after = makeGroup({ height: 400 })
+
+    act(() => {
+      view.result.current.callbacks.onTableOp?.(
+        TABLE_ID,
+        setText('new'),
+        grid,
+        [{ before, after }],
+      )
+    })
+    await waitFor(() => expect(m.updateElements).toHaveBeenCalledTimes(2))
+    expect(m.updateElements.mock.calls[1][0]).toEqual([before])
+    expect(m.updateElements.mock.calls[1][1]).toMatchObject({
+      ephemeral: true,
+      expectedRevisions: new Map([[GROUP_ID, 4]]),
+    })
+
+    act(() => view.result.current.undo())
+    expect(toast.info).toHaveBeenCalledWith('Nothing left to undo.')
+  })
+
+  it('redoes by sending the op again, expecting the text the edit replaced', async () => {
+    const applyTableOp = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, inverse: setText('old'), revision: 5 })
+      .mockResolvedValue({ ok: true, revision: 6 })
+    const { m, view } = setupTableOps(applyTableOp)
+    m.revisions.set(TABLE_ID, 5)
+
+    act(() => {
+      view.result.current.callbacks.onTableOp?.(TABLE_ID, setText('new'), grid)
+    })
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(1))
+    act(() => view.result.current.undo())
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(2))
+    act(() => view.result.current.redo())
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(3))
+    expect(applyTableOp.mock.calls[2][1]).toEqual(setText('new'))
+    expect(applyTableOp.mock.calls[2][2]).toMatchObject({
+      expect: [{ rowId: 'r1', colId: 'c1', text: 'old' }],
+    })
+  })
+
+  it('reports a contested undo when the server refuses the expectation, and drops the entry', async () => {
+    const applyTableOp = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, inverse: setText('old'), revision: 5 })
+      .mockResolvedValue({ ok: false })
+    const { m, view } = setupTableOps(applyTableOp)
+    m.revisions.set(TABLE_ID, 5)
+
+    act(() => {
+      view.result.current.callbacks.onTableOp?.(TABLE_ID, setText('new'), grid)
+    })
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(1))
+    act(() => view.result.current.undo())
+    await waitFor(() => expect(toast.warning).toHaveBeenCalled())
+    expect(toast.warning).toHaveBeenCalledWith(
+      "This table changed since your edit, so that change can't be undone.",
+    )
+    act(() => view.result.current.redo())
+    expect(toast.info).toHaveBeenCalledWith('Nothing left to redo.')
+  })
+
+  it('expects a blank row when undoing a row append', async () => {
+    const applyTableOp = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        inverse: { type: 'removeRow', rowId: 'r2' },
+        revision: 5,
+      })
+      .mockResolvedValue({ ok: true, revision: 6 })
+    const { m, view } = setupTableOps(applyTableOp)
+    m.revisions.set(TABLE_ID, 5)
+
+    act(() => {
+      view.result.current.callbacks.onTableOp?.(
+        TABLE_ID,
+        {
+          type: 'insertRow',
+          afterRowId: 'r1',
+          row: { id: 'r2', height: 40 },
+        },
+        grid,
+      )
+    })
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(1))
+    act(() => view.result.current.undo())
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(2))
+    expect(applyTableOp.mock.calls[1][1]).toEqual({
+      type: 'removeRow',
+      rowId: 'r2',
+    })
+    expect(applyTableOp.mock.calls[1][2].expect).toBeUndefined()
+    expect(applyTableOp.mock.calls[1][2].expectLayout).toEqual({
+      blankRowId: 'r2',
+    })
+  })
+
+  it('names the real element id when the op was issued before the create ack', async () => {
+    const REAL_ID = '88888888-8888-4888-8888-888888888888'
+    const applyTableOp = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        inverse: { type: 'removeCol', colId: 'c2' },
+        revision: 5,
+        elementId: REAL_ID,
+      })
+      .mockResolvedValue({ ok: true, revision: 6 })
+    const { m, view } = setupTableOps(applyTableOp)
+    m.revisions.set(REAL_ID, 5)
+    act(() => {
+      view.result.current.callbacks.onTableOp?.(
+        TABLE_ID,
+        {
+          type: 'insertCol',
+          afterColId: 'c1',
+          col: { id: 'c2', width: 120 },
+        },
+        grid,
+      )
+    })
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(1))
+    act(() => view.result.current.undo())
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(2))
+    expect(applyTableOp.mock.calls[1][0]).toBe(REAL_ID)
+    expect(applyTableOp.mock.calls[1][1]).toEqual({
+      type: 'removeCol',
+      colId: 'c2',
+    })
+    expect(applyTableOp.mock.calls[1][2].expectLayout).toEqual({
+      blankColId: 'c2',
+    })
+  })
+
+  it('guards the redo of a row delete with the text the row held', async () => {
+    const withText = {
+      ...grid,
+      rows: [
+        { id: 'r1', height: 40 },
+        { id: 'r2', height: 40 },
+      ],
+      cells: { 'r2:c1': { text: 'kept' } },
+    }
+    const inverse = {
+      type: 'insertRow',
+      afterRowId: 'r1',
+      row: { id: 'r2', height: 40 },
+      cells: { c1: { text: 'kept' } },
+    }
+    const applyTableOp = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, inverse, revision: 5 })
+      .mockResolvedValue({ ok: true, revision: 6 })
+    const { m, view } = setupTableOps(applyTableOp)
+    m.revisions.set(TABLE_ID, 5)
+    act(() => {
+      view.result.current.callbacks.onTableOp?.(
+        TABLE_ID,
+        { type: 'removeRow', rowId: 'r2' },
+        withText,
+      )
+    })
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(1))
+    act(() => view.result.current.undo())
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(2))
+    act(() => view.result.current.redo())
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(3))
+    expect(applyTableOp.mock.calls[2][1]).toEqual({
+      type: 'removeRow',
+      rowId: 'r2',
+    })
+    expect(applyTableOp.mock.calls[2][2].expect).toEqual([
+      { rowId: 'r2', colId: 'c1', text: 'kept' },
+    ])
+  })
+
+  it('undoes a commit with Ctrl+Z straight away, before the server has answered', async () => {
+    let answer: (value: unknown) => void = () => {}
+    const applyTableOp = vi
+      .fn()
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (answer = resolve)),
+      )
+      .mockResolvedValue({ ok: true, revision: 7 })
+    const { m, view } = setupTableOps(applyTableOp)
+    m.revisions.set(TABLE_ID, 5)
+    act(() => {
+      view.result.current.callbacks.onTableOp?.(TABLE_ID, setText('new'), grid)
+    })
+    // The ack has not arrived, yet the entry is already there to undo.
+    act(() => view.result.current.undo())
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(2))
+    expect(applyTableOp.mock.calls[1][1]).toEqual(setText(''))
+    expect(applyTableOp.mock.calls[1][2]).toMatchObject({
+      expect: [{ rowId: 'r1', colId: 'c1', text: 'new' }],
+    })
+    answer({ ok: true, inverse: setText(''), revision: 6 })
+  })
+
+  it('keeps two ops issued back to back in issue order, whichever ack comes first', async () => {
+    const resolvers: Array<(value: unknown) => void> = []
+    const applyTableOp = vi
+      .fn()
+      .mockImplementationOnce(
+        () => new Promise((resolve) => resolvers.push(resolve)),
+      )
+      .mockImplementationOnce(
+        () => new Promise((resolve) => resolvers.push(resolve)),
+      )
+      .mockResolvedValue({ ok: true, revision: 9 })
+    const { m, view } = setupTableOps(applyTableOp)
+    m.revisions.set(TABLE_ID, 5)
+    const insert = {
+      type: 'insertRow',
+      afterRowId: 'r1',
+      row: { id: 'r2', height: 40 },
+    } as const
+    act(() => {
+      view.result.current.callbacks.onTableOp?.(
+        TABLE_ID,
+        setText('typed'),
+        grid,
+      )
+      view.result.current.callbacks.onTableOp?.(TABLE_ID, insert, grid)
+    })
+    // The second ack (the insert) comes back before the first (the text).
+    await act(async () => {
+      await Promise.resolve()
+      resolvers[1]({
+        ok: true,
+        inverse: { type: 'removeRow', rowId: 'r2' },
+        revision: 6,
+      })
+      resolvers[0]({ ok: true, inverse: setText(''), revision: 7 })
+    })
+    act(() => view.result.current.undo())
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(3))
+    expect(applyTableOp.mock.calls[2][1]).toEqual({
+      type: 'removeRow',
+      rowId: 'r2',
+    })
+    act(() => view.result.current.undo())
+    await waitFor(() => expect(applyTableOp).toHaveBeenCalledTimes(4))
+    expect(applyTableOp.mock.calls[3][1]).toEqual(setText(''))
+  })
+
+  it('takes back the entry of an op the server refuses', async () => {
+    let answer: (value: unknown) => void = () => {}
+    const applyTableOp = vi
+      .fn()
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (answer = resolve)),
+      )
+    const { view } = setupTableOps(applyTableOp)
+    act(() => {
+      view.result.current.callbacks.onTableOp?.(TABLE_ID, setText('x'), grid)
+    })
+    await act(async () => {
+      answer({ ok: false })
+      await Promise.resolve()
+    })
+    act(() => view.result.current.undo())
+    expect(toast.info).toHaveBeenCalledWith('Nothing left to undo.')
+  })
+
+  it('records nothing while read-only or when the op is refused', async () => {
+    const refused = vi.fn().mockResolvedValue({ ok: false })
+    const { view } = setupTableOps(refused)
+    act(() => {
+      view.result.current.callbacks.onTableOp?.(TABLE_ID, setText('x'), grid)
+    })
+    await waitFor(() => expect(refused).toHaveBeenCalled())
+    act(() => view.result.current.undo())
+    expect(toast.info).toHaveBeenCalledWith('Nothing left to undo.')
+
+    const ro = vi.fn()
+    const readOnly = setupTableOps(ro, true)
+    act(() => {
+      readOnly.view.result.current.callbacks.onTableOp?.(
+        TABLE_ID,
+        setText('x'),
+        grid,
+      )
+    })
+    expect(ro).not.toHaveBeenCalled()
   })
 })

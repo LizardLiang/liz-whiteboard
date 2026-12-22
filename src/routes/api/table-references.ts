@@ -42,6 +42,7 @@ import {
   jsonOk,
   readJsonBody,
 } from '@/lib/api-route-helpers'
+import { ALREADY_EXISTS, AlreadyExistsError } from '@/data/already-exists'
 
 // Rate limiting: 600/60s per IP before auth, 120/60s per JWT subject after (see
 // src/lib/api-route-helpers.ts). In-process; reset on restart.
@@ -58,6 +59,7 @@ export const _resetIpRateLimitForTests = limits.reset
 const bodySchema = z.discriminatedUnion('op', [
   z.object({
     op: z.literal('create'),
+    id: z.string().uuid().optional(),
     whiteboardId: z.string().uuid(),
     sourceWhiteboardId: z.string().uuid(),
     sourceTableId: z.string().uuid(),
@@ -106,9 +108,8 @@ export async function handleTableReferenceRequest(
   // Resolve the project the operation targets. `create` and `list` name the
   // board directly; `update` and `delete` name the reference row, which is a
   // DiagramTable row, so the table resolver finds its project.
-  const { getTableProjectId, getWhiteboardProjectId } = await import(
-    '@/data/resolve-project'
-  )
+  const { getTableProjectId, getWhiteboardProjectId } =
+    await import('@/data/resolve-project')
   let projectId: string
   if (body.op === 'create' || body.op === 'list') {
     const resolved = await getWhiteboardProjectId(body.whiteboardId)
@@ -137,38 +138,59 @@ export async function handleTableReferenceRequest(
     resolveTableReferences,
     updateTableReference,
   } = await import('@/data/table-reference')
+  const { userContext } = await import('@/lib/schema-changelog')
+  const { getTableWhiteboardId } = await import('@/data/resolve-project')
 
   try {
     if (body.op === 'create') {
-      const reference = await createTableReference({
-        whiteboardId: body.whiteboardId,
-        sourceWhiteboardId: body.sourceWhiteboardId,
-        sourceTableId: body.sourceTableId,
-        sourceColumnIds: body.sourceColumnIds,
-        positionX: body.positionX,
-        positionY: body.positionY,
-      })
+      const reference = await createTableReference(
+        {
+          id: body.id,
+          whiteboardId: body.whiteboardId,
+          sourceWhiteboardId: body.sourceWhiteboardId,
+          sourceTableId: body.sourceTableId,
+          sourceColumnIds: body.sourceColumnIds,
+          positionX: body.positionX,
+          positionY: body.positionY,
+        },
+        userContext(body.whiteboardId, userId, { viaAgent: true }),
+      )
       return jsonOk({ reference })
     }
     if (body.op === 'update') {
-      const result = await updateTableReference(body.tableId, {
-        ...(body.sourceWhiteboardId !== undefined
-          ? { sourceWhiteboardId: body.sourceWhiteboardId }
-          : {}),
-        ...(body.sourceTableId !== undefined
-          ? { sourceTableId: body.sourceTableId }
-          : {}),
-        ...(body.sourceColumnIds !== undefined
-          ? { sourceColumnIds: body.sourceColumnIds }
-          : {}),
-      })
+      const whiteboardId = await getTableWhiteboardId(body.tableId)
+      if (!whiteboardId) {
+        return jsonError('NOT_FOUND', 'Table reference not found.', 404)
+      }
+      const result = await updateTableReference(
+        body.tableId,
+        {
+          ...(body.sourceWhiteboardId !== undefined
+            ? { sourceWhiteboardId: body.sourceWhiteboardId }
+            : {}),
+          ...(body.sourceTableId !== undefined
+            ? { sourceTableId: body.sourceTableId }
+            : {}),
+          ...(body.sourceColumnIds !== undefined
+            ? { sourceColumnIds: body.sourceColumnIds }
+            : {}),
+        },
+        userContext(whiteboardId, userId, { viaAgent: true }),
+      )
       return jsonOk({
         reference: result.reference,
         deletedRelationships: result.deletedRelationships,
       })
     }
     if (body.op === 'delete') {
-      const reference = await deleteTableReference(body.tableId)
+      const whiteboardId = await getTableWhiteboardId(body.tableId)
+      if (!whiteboardId) {
+        return jsonError('NOT_FOUND', 'Table reference not found.', 404)
+      }
+      const reference = await deleteTableReference(
+        body.tableId,
+        userContext(whiteboardId, userId, { viaAgent: true }),
+      )
       return jsonOk({ reference })
     }
     const references = await resolveTableReferences(body.whiteboardId)
@@ -179,6 +201,12 @@ export async function handleTableReferenceRequest(
     // caller's mistake, and its message is written for them — pass it through
     // as a 400. Anything else is logged and generalised.
     const message = error instanceof Error ? error.message : ''
+    // A create naming an id a table on THIS whiteboard already has: refused,
+    // nothing changed. An id held on another whiteboard falls through to the
+    // generic failure below (src/data/already-exists.ts decides which).
+    if (error instanceof AlreadyExistsError) {
+      return jsonError(ALREADY_EXISTS, message, 409)
+    }
     if (isCallerError(message)) {
       return jsonError('invalid_request', message, 400)
     }

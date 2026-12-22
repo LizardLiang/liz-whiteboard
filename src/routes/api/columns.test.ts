@@ -45,6 +45,8 @@ import {
   ForbiddenError,
   requireServerFnRole,
 } from '@/lib/auth/require-role'
+// eslint-disable-next-line import/first
+import { SYSTEM } from '@/lib/schema-changelog'
 
 const mockGetTableProjectId = vi.mocked(getTableProjectId)
 const mockRequireServerFnRole = vi.mocked(requireServerFnRole)
@@ -92,7 +94,7 @@ async function createColumnsBatchHandler(
     }
   }
 
-  return createColumns(data as any)
+  return createColumns(data as any, SYSTEM)
 }
 
 function makeColumnInput(tableId: string, i: number = 0): ColumnInput {

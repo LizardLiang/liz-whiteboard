@@ -211,10 +211,7 @@ describe('requireRole', () => {
     mockFindEffectiveRole.mockResolvedValue('VIEWER')
     const socket = makeMockSocket()
     await requireRole(socket, 'wb-1', 'column:create', 'EDITOR')
-    const [, payload] = vi.mocked(socket.emit).mock.calls[0] as [
-      string,
-      WSAuthErrorPayload,
-    ]
+    const [, payload] = vi.mocked(socket.emit).mock.calls[0]
     expect(Object.keys(payload).sort()).toEqual(
       ['code', 'event', 'message'].sort(),
     )

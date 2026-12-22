@@ -26,7 +26,7 @@
 //   Reuse detection lasts as long as the row does, however many times the family
 //   has rotated. A family also ends MAX_FAMILY_LIFETIME_MS after it was created,
 //   whatever its refresh expiry, so no stolen family lives for ever.
-//   The row also keeps appKey (grantKeyFor(clientId)); revoke, the per-app cap and
+//   The row also keeps appKey (appKeyFor(clientId)); revoke, the per-app cap and
 //   the Settings listing select rows by equality on it (APP_ROWS_WHERE).
 //
 // LEGACY TOKENS: before this format a refresh token was a random string stored by
@@ -53,7 +53,7 @@ import {
 } from 'node:crypto'
 import { SignJWT } from 'jose'
 import { getSigningKeyPair } from './keys'
-import { APP_ROWS_WHERE, grantKeyFor } from './grants'
+import { APP_ROWS_WHERE, appKeyFor } from './grants'
 import { getRefreshKey } from './refresh-key'
 import type { OAuthConfig } from './config'
 import { db, nowMs, transaction } from '@/db'
@@ -87,7 +87,7 @@ interface RefreshTokenRow {
   superseded: string | null
   /** When the family began; the 90-day limit counts from here. */
   familyCreatedAt: number | null
-  /** The app this login belongs to, grantKeyFor(clientId); rows are matched by equality on it. */
+  /** The app this login belongs to, appKeyFor(clientId); rows are matched by equality on it. */
   appKey: string | null
 }
 
@@ -343,7 +343,8 @@ function presentedToken(
 
 /**
  * Issue an RS256 access token + refresh token for the given user/grant, and start
- * a new login family for it (the chain row).
+ * a new login family for it (the chain row). The caller may choose the family id,
+ * so it can record which login a code produced before the row exists.
  */
 export async function issueTokens(
   params: {
@@ -353,17 +354,17 @@ export async function issueTokens(
     resource: string
   },
   config: OAuthConfig,
+  familyId: string = randomUUID(),
 ): Promise<AccessTokenResult> {
   const accessToken = await signAccessToken(
     { userId: params.userId, scope: params.scope, resource: params.resource },
     config,
   )
 
-  const familyId = randomUUID()
   const now = nowMs()
-  // One app is one grant key: a CIMD app is its origin, whatever path each login's
+  // One app is one app key: a CIMD app is its origin, whatever path each login's
   // client_id carries (the same key /settings/connections revokes by).
-  const appKey = grantKeyFor(params.clientId)
+  const appKey = appKeyFor(params.clientId)
   transaction(() => {
     db.prepare(
       `
@@ -513,7 +514,7 @@ async function rotateLegacy(
       expiryFor(familyCreatedAt, now, config),
       now,
       familyCreatedAt,
-      row.appKey ?? grantKeyFor(row.clientId),
+      row.appKey ?? appKeyFor(row.clientId),
     )
   })
   return resultFor(row, refreshTokenFor(row.familyId, 1), config)
@@ -534,6 +535,8 @@ export function peekRefreshToken(
   kind: 'live' | 'replay' | 'reuse'
   familyId: string
   userId: string
+  /** The resource (audience) the login was granted for. */
+  resource: string
 } | null {
   const presented = presentedToken(token, clientId, nowMs())
   if (presented.kind === 'invalid') return null
@@ -541,7 +544,13 @@ export function peekRefreshToken(
     kind: presented.kind,
     familyId: presented.row.familyId,
     userId: presented.row.userId,
+    resource: presented.row.resource,
   }
+}
+
+/** Delete every refresh token of a family (auth-code replay, RFC 6749 §4.1.2). */
+export function revokeRefreshFamily(familyId: string): void {
+  deleteFamily(familyId)
 }
 
 /**
@@ -616,7 +625,7 @@ export function _insertLegacyRefreshTokenForTests(
     params.resource,
     now + config.refreshTokenTtl * 1000,
     now,
-    grantKeyFor(params.clientId),
+    appKeyFor(params.clientId),
   )
   return raw
 }

@@ -7,7 +7,7 @@
 // panel renders on /settings/connections. Auth + seed data come from
 // global-setup (storageState), same as version-history.spec.ts.
 import { expect, test } from '@playwright/test'
-import { IDS } from './fixtures'
+import { IDS, clickMoreTool } from './fixtures'
 import { tableNode } from './canvas-helpers'
 import type { Page } from '@playwright/test'
 
@@ -26,7 +26,7 @@ async function openWhiteboard(page: Page) {
 }
 
 async function openMcpPopover(page: Page) {
-  await page.getByRole('button', { name: 'Connect an MCP client' }).click()
+  await clickMoreTool(page, 'Connect an MCP client')
   await expect(page.getByRole('tab', { name: 'Claude Code' })).toBeVisible()
 }
 
@@ -88,6 +88,89 @@ test.describe('MCP client install commands (tactical plan: 2026-08-06-mcp-client
     await page.getByRole('tab', { name: 'Cursor' }).click()
     await expect(page.getByText('~/.cursor/mcp.json')).toBeVisible()
     await expect(page.getByText(/"mcpServers"/)).toBeVisible()
+  })
+
+  test('toolset picker adds the X-Liz-Toolsets header to each supporting client and is absent for Claude Desktop', async ({
+    page,
+  }) => {
+    await openWhiteboard(page)
+    await openMcpPopover(page)
+
+    const header = /X-Liz-Toolsets/
+    await expect(page.getByText(header)).toHaveCount(0)
+    const allTools = page.getByRole('button', { name: 'All tools' })
+    const canvasButton = page.getByRole('button', {
+      name: 'Canvas',
+      exact: true,
+    })
+    const erButton = page.getByRole('button', {
+      name: 'ER diagrams',
+      exact: true,
+    })
+    await expect(allTools).toHaveAttribute('aria-pressed', 'true')
+    await expect(canvasButton).toHaveAttribute('aria-pressed', 'false')
+
+    // Claude Code: picking "Canvas" adds the --header flag to the command.
+    await page.getByRole('button', { name: 'Canvas', exact: true }).click()
+    await expect(
+      page.getByText(/--header 'X-Liz-Toolsets: canvas'/),
+    ).toBeVisible()
+
+    await expect(allTools).toHaveAttribute('aria-pressed', 'false')
+    await expect(canvasButton).toHaveAttribute('aria-pressed', 'true')
+
+    // Multi-select, rendered in canonical order whatever the click order.
+    await erButton.click()
+    await expect(erButton).toHaveAttribute('aria-pressed', 'true')
+    await expect(
+      page.getByText(/--header 'X-Liz-Toolsets: er,canvas'/),
+    ).toBeVisible()
+
+    // Turning one toolset off keeps the other selected.
+    await erButton.click()
+    await expect(erButton).toHaveAttribute('aria-pressed', 'false')
+    await expect(
+      page.getByText(/--header 'X-Liz-Toolsets: canvas'/),
+    ).toBeVisible()
+    await erButton.click()
+
+    // The selection carries to the other clients' snippets.
+    await page.getByRole('tab', { name: 'Codex' }).click()
+    await expect(
+      page.getByText(/http_headers = \{ "X-Liz-Toolsets" = "er,canvas" \}/),
+    ).toBeVisible()
+    await expect(page.getByText('~/.codex/config.toml')).toBeVisible()
+    // The command block stays a pure shell command.
+    await expect(
+      page.getByText(/codex mcp add liz-whiteboard --url/),
+    ).not.toContainText('http_headers')
+    await page.getByRole('tab', { name: 'VS Code' }).click()
+    await expect(page.getByText(/"headers"/)).toBeVisible()
+    await expect(page.getByText(/"X-Liz-Toolsets": "er,canvas"/)).toBeVisible()
+    await page.getByRole('tab', { name: 'Cursor' }).click()
+    await expect(page.getByText(/"X-Liz-Toolsets": "er,canvas"/)).toBeVisible()
+
+    // Claude Desktop: no picker, one-line note.
+    await page.getByRole('tab', { name: 'Claude Desktop' }).click()
+    await expect(page.getByText(/always gets all tools/)).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: 'Canvas', exact: true }),
+    ).toHaveCount(0)
+
+    // "All tools" resets: the header disappears again.
+    await page.getByRole('tab', { name: 'Claude Code' }).click()
+    await allTools.click()
+    await expect(allTools).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByText(header)).toHaveCount(0)
+
+    // Picking every toolset is the same as "All tools": the selection
+    // collapses back to it and no header is sent.
+    await erButton.click()
+    await canvasButton.click()
+    await page.getByRole('button', { name: 'Manage', exact: true }).click()
+    await expect(allTools).toHaveAttribute('aria-pressed', 'true')
+    await expect(erButton).toHaveAttribute('aria-pressed', 'false')
+    await expect(page.getByText(header)).toHaveCount(0)
   })
 
   test('/settings/connections renders the same connect panel', async ({

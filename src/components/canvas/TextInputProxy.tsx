@@ -16,10 +16,18 @@
 // unusable.
 
 import { useEffect, useRef } from 'react'
-import type { CompositionEvent, KeyboardEvent } from 'react'
+import type {
+  ClipboardEvent,
+  CompositionEvent,
+  KeyboardEvent,
+  RefObject,
+} from 'react'
 import type { Point } from '@/lib/canvas-engine/camera'
+import { useT } from '@/lib/i18n/use-t'
 
 interface TextInputProxyProps {
+  /** Lets the board focus the input in the same step that starts an edit. */
+  inputRef?: RefObject<HTMLTextAreaElement | null>
   /** True while a canvas element is being typed into. */
   active: boolean
   /** Caret position in canvas-relative CSS pixels, or null. */
@@ -30,27 +38,36 @@ interface TextInputProxyProps {
   onCompositionChange: (composition: string) => void
   /** Returns true when the key was consumed and should be prevented. */
   onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean
+  /** Copy the selected text to the clipboard (the handler sets the data). */
+  onCopy?: (event: ClipboardEvent<HTMLTextAreaElement>) => void
+  /** Cut the selected text to the clipboard and remove it. */
+  onCut?: (event: ClipboardEvent<HTMLTextAreaElement>) => void
   /** Focus left the proxy — the edit is finished. */
   onBlur: () => void
 }
 
 export function TextInputProxy({
+  inputRef,
   active,
   caretScreenPoint,
   onInsertText,
   onCompositionChange,
   onKeyDown,
+  onCopy,
+  onCut,
   onBlur,
 }: TextInputProxyProps) {
-  const ref = useRef<HTMLTextAreaElement | null>(null)
+  const ownRef = useRef<HTMLTextAreaElement | null>(null)
+  const ref = inputRef ?? ownRef
   const composingRef = useRef(false)
+  const t = useT()
 
   useEffect(() => {
     const element = ref.current
     if (!element) return
     if (active) element.focus({ preventScroll: true })
     else if (document.activeElement === element) element.blur()
-  }, [active])
+  }, [active, ref])
 
   const handleCompositionStart = (
     event: CompositionEvent<HTMLTextAreaElement>,
@@ -123,7 +140,7 @@ export function TextInputProxy({
         caretColor: 'transparent',
         pointerEvents: 'none',
       }}
-      aria-label="Canvas text input"
+      aria-label={t('canvas.board.textInputAria')}
       autoComplete="off"
       autoCorrect="off"
       autoCapitalize="off"
@@ -132,6 +149,8 @@ export function TextInputProxy({
       defaultValue=""
       onChange={handleChange}
       onKeyDown={handleKeyDown}
+      onCopy={onCopy}
+      onCut={onCut}
       onCompositionStart={handleCompositionStart}
       onCompositionUpdate={handleCompositionUpdate}
       onCompositionEnd={handleCompositionEnd}

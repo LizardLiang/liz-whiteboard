@@ -2,9 +2,35 @@
 // Zod validation schemas for all entities in the ER Diagram Whiteboard
 
 import { z } from 'zod'
-import { AREA_COLOR_IDS } from '@/lib/area-colors'
-import { DEFAULT_ELEMENT_STYLE } from '@/lib/canvas-engine/scene'
 import { ISSUE_KEY_PATTERN } from '@/lib/issue-board/issue-key'
+import { AREA_COLOR_IDS } from '@/lib/area-colors'
+import {
+  CANVAS_STEP_MAX_LENGTH,
+  DEFAULT_ELEMENT_STYLE,
+} from '@/lib/canvas-engine/scene'
+import { MAX_TEXT_RUNS } from '@/lib/canvas-engine/text-runs'
+
+/**
+ * Hard magnitude bound on any persisted flow coordinate (tech-spec §3, M7).
+ * `.finite()` alone accepts values like `1e300`; with `fitView` enabled
+ * (ReactFlowCanvas.tsx), a single shape persisted at an extreme coordinate
+ * forces every collaborator's viewport to zoom out until the board is
+ * unusable — a board-wide DoS reachable from one ordinary payload. 1e7 flow
+ * units is ~10,000 screens wide at 1:1 — far past any real board.
+ *
+ * Applied to every position, offset and routing-point field in this file
+ * (same bound as table:move in src/lib/socket-payload.ts).
+ */
+export const MAX_BOARD_COORD = 10_000_000
+
+/** Bound on any persisted width/height (same 100_000 the shape schemas use). */
+export const MAX_BOARD_SIZE = 100_000
+
+const boardCoordSchema = z
+  .number()
+  .finite()
+  .min(-MAX_BOARD_COORD)
+  .max(MAX_BOARD_COORD)
 
 // ============================================================================
 // JSON Sub-Schemas (for nested JSON fields)
@@ -14,30 +40,61 @@ import { ISSUE_KEY_PATTERN } from '@/lib/issue-board/issue-key'
  * Canvas viewport state schema
  * Used in Whiteboard.canvasState
  */
+/** Cap on a whiteboard's text source (SQL/DSL), in UTF-16 code units. */
+export const MAX_TEXT_SOURCE_LENGTH = 1_000_000
+/** Cap on table / column / relationship descriptions. */
+export const MAX_DESCRIPTION_LENGTH = 5000
+/** Caps on the table-definition fields (中文名稱, 長度, 初始值, 代碼檔). */
+export const MAX_DISPLAY_NAME_LENGTH = 100
+export const MAX_COLUMN_LENGTH_TEXT = 20
+export const MAX_DEFAULT_VALUE_LENGTH = 200
+export const MAX_CODE_TABLE_LENGTH = 200
+
+/** `limit` accepted by getRecentWhiteboards. */
+export const recentBoardsLimitSchema = z.number().int().min(1).max(100)
+
+/** Viewport offset = -position * zoom, so bounded by MAX_BOARD_COORD * max zoom (5). */
+const viewportOffsetSchema = z
+  .number()
+  .finite()
+  .min(-MAX_BOARD_COORD * 5)
+  .max(MAX_BOARD_COORD * 5)
+
 export const canvasStateSchema = z.object({
   zoom: z.number().min(0.1).max(5),
-  offsetX: z.number().finite(),
-  offsetY: z.number().finite(),
+  offsetX: viewportOffsetSchema,
+  offsetY: viewportOffsetSchema,
 })
+
+/**
+ * Cap on routing points per relationship. The UI never persists any (edge
+ * routes are computed on the fly by src/lib/react-flow/orthogonal-router.ts and
+ * routingPoints is always null). The longest path that router can return is a
+ * staircase across its search grid, which holds at most MAX_GRID_CELLS (160_000)
+ * cells, i.e. about 400 x 400, so at most ~800 bends. 1000 sits just above that.
+ */
+export const MAX_ROUTING_POINTS = 1000
 
 /**
  * Routing points for relationship arrows
  * Used in Relationship.routingPoints
  */
-export const routingPointsSchema = z.array(
-  z.object({
-    x: z.number().finite(),
-    y: z.number().finite(),
-  }),
-)
+export const routingPointsSchema = z
+  .array(
+    z.object({
+      x: boardCoordSchema,
+      y: boardCoordSchema,
+    }),
+  )
+  .max(MAX_ROUTING_POINTS)
 
 /**
  * Cursor position for collaboration
  * Used in CollaborationSession.cursor
  */
 export const cursorSchema = z.object({
-  x: z.number().finite(),
-  y: z.number().finite(),
+  x: boardCoordSchema,
+  y: boardCoordSchema,
 })
 
 // ============================================================================
@@ -84,6 +141,8 @@ export const dataTypeSchema = z.enum([
   'string',
   'char',
   'varchar',
+  'nvarchar',
+  'nchar',
   'text',
   // Boolean
   'boolean',
@@ -154,11 +213,16 @@ export const createWhiteboardSchema = z.object({
   projectId: z.string().uuid(),
   folderId: z.string().uuid().nullable().optional(),
   canvasState: canvasStateSchema.optional(),
-  textSource: z.string().optional(),
+  textSource: z.string().max(MAX_TEXT_SOURCE_LENGTH).optional(),
 })
 
 /**
- * Schema for updating an existing whiteboard
+ * Schema for updating an existing whiteboard.
+ *
+ * Deliberately has no `projectId`: moving a board to another project would
+ * apply the role check to the SOURCE project while writing into the
+ * destination. Zod strips an unknown `projectId` key, so a hostile payload
+ * cannot re-parent a board.
  */
 export const updateWhiteboardSchema = createWhiteboardSchema
   .omit({ projectId: true })
@@ -173,20 +237,22 @@ export const updateWhiteboardSchema = createWhiteboardSchema
  * Schema for creating a new table
  */
 export const createTableSchema = z.object({
+  id: z.string().uuid().optional(),
   whiteboardId: z.string().uuid(),
   name: z.string().min(1).max(255),
-  description: z.string().optional(),
-  positionX: z.number().finite().optional(),
-  positionY: z.number().finite().optional(),
-  width: z.number().positive().optional(),
-  height: z.number().positive().optional(),
+  description: z.string().max(MAX_DESCRIPTION_LENGTH).optional(),
+  displayName: z.string().max(MAX_DISPLAY_NAME_LENGTH).optional(),
+  positionX: boardCoordSchema.optional(),
+  positionY: boardCoordSchema.optional(),
+  width: z.number().finite().positive().max(MAX_BOARD_SIZE).optional(),
+  height: z.number().finite().positive().max(MAX_BOARD_SIZE).optional(),
 })
 
 /**
  * Schema for updating an existing table
  */
 export const updateTableSchema = createTableSchema
-  .omit({ whiteboardId: true })
+  .omit({ id: true, whiteboardId: true })
   .partial()
 
 // ============================================================================
@@ -197,6 +263,7 @@ export const updateTableSchema = createTableSchema
  * Schema for creating a new column
  */
 export const createColumnSchema = z.object({
+  id: z.string().uuid().optional(),
   tableId: z.string().uuid(),
   name: z.string().min(1).max(255),
   dataType: dataTypeSchema,
@@ -204,7 +271,11 @@ export const createColumnSchema = z.object({
   isForeignKey: z.boolean().default(false),
   isUnique: z.boolean().default(false),
   isNullable: z.boolean().default(false),
-  description: z.string().optional(),
+  description: z.string().max(MAX_DESCRIPTION_LENGTH).optional(),
+  displayName: z.string().max(MAX_DISPLAY_NAME_LENGTH).optional(),
+  length: z.string().max(MAX_COLUMN_LENGTH_TEXT).optional(),
+  defaultValue: z.string().max(MAX_DEFAULT_VALUE_LENGTH).optional(),
+  codeTable: z.string().max(MAX_CODE_TABLE_LENGTH).optional(),
   order: z.number().int().min(0).default(0),
 })
 
@@ -235,7 +306,11 @@ export const updateColumnSchema = z.object({
   isForeignKey: z.boolean().optional(),
   isUnique: z.boolean().optional(),
   isNullable: z.boolean().optional(),
-  description: z.string().optional(),
+  description: z.string().max(MAX_DESCRIPTION_LENGTH).optional(),
+  displayName: z.string().max(MAX_DISPLAY_NAME_LENGTH).optional(),
+  length: z.string().max(MAX_COLUMN_LENGTH_TEXT).optional(),
+  defaultValue: z.string().max(MAX_DEFAULT_VALUE_LENGTH).optional(),
+  codeTable: z.string().max(MAX_CODE_TABLE_LENGTH).optional(),
 })
 
 // ============================================================================
@@ -246,6 +321,7 @@ export const updateColumnSchema = z.object({
  * Schema for creating a new relationship
  */
 export const createRelationshipSchema = z.object({
+  id: z.string().uuid().optional(),
   whiteboardId: z.string().uuid(),
   sourceTableId: z.string().uuid(),
   targetTableId: z.string().uuid(),
@@ -260,7 +336,7 @@ export const createRelationshipSchema = z.object({
  * Schema for updating an existing relationship
  */
 export const updateRelationshipSchema = createRelationshipSchema
-  .omit({ whiteboardId: true })
+  .omit({ id: true, whiteboardId: true })
   .partial()
 
 // ============================================================================
@@ -280,13 +356,14 @@ export const areaColorSchema = z.enum(AREA_COLOR_IDS)
  * .uuid() per project convention (never .cuid()).
  */
 export const createAreaSchema = z.object({
+  id: z.string().uuid().optional(),
   whiteboardId: z.string().uuid(),
   name: z.string().min(1).max(255),
   color: areaColorSchema,
-  positionX: z.number().finite(),
-  positionY: z.number().finite(),
-  width: z.number().positive(),
-  height: z.number().positive(),
+  positionX: boardCoordSchema,
+  positionY: boardCoordSchema,
+  width: z.number().finite().positive().max(MAX_BOARD_SIZE),
+  height: z.number().finite().positive().max(MAX_BOARD_SIZE),
   memberTableIds: z.array(z.string().uuid()).max(1000).default([]),
 })
 
@@ -298,10 +375,10 @@ export const createAreaSchema = z.object({
 export const updateAreaSchema = z.object({
   name: z.string().min(1).max(255).optional(),
   color: areaColorSchema.optional(),
-  positionX: z.number().finite().optional(),
-  positionY: z.number().finite().optional(),
-  width: z.number().positive().optional(),
-  height: z.number().positive().optional(),
+  positionX: boardCoordSchema.optional(),
+  positionY: boardCoordSchema.optional(),
+  width: z.number().finite().positive().max(MAX_BOARD_SIZE).optional(),
+  height: z.number().finite().positive().max(MAX_BOARD_SIZE).optional(),
   memberTableIds: z.array(z.string().uuid()).max(1000).optional(),
 })
 
@@ -334,8 +411,8 @@ export const createCommentSchema = z
     parentId: z.string().uuid().nullish(),
     targetType: commentTargetTypeSchema.optional(),
     targetTableId: z.string().uuid().optional(),
-    positionX: z.number().finite().optional(),
-    positionY: z.number().finite().optional(),
+    positionX: boardCoordSchema.optional(),
+    positionY: boardCoordSchema.optional(),
     body: z.string().min(1).max(2000),
   })
   .superRefine((data, ctx) => {
@@ -464,32 +541,112 @@ export type UpdateArea = z.infer<typeof updateAreaSchema>
 // ============================================================================
 
 /**
- * Schema for user registration input
+ * Password strength rule, shared by registration and password reset
+ * (forgotPasswordSchema's `resetPasswordInputSchema` below reuses this
+ * exact rule rather than duplicating it).
+ */
+export const passwordRuleSchema = z
+  .string()
+  .min(8, 'Password must be at least 8 characters')
+  .max(128, 'Password must be at most 128 characters')
+
+/** Schema for a username: 3-50 characters, letters, digits and underscores. */
+export const usernameSchema = z
+  .string()
+  .min(3, 'Username must be at least 3 characters')
+  .max(50, 'Username must be at most 50 characters')
+  .regex(
+    /^[a-zA-Z0-9_]+$/,
+    'Username must be alphanumeric with underscores only',
+  )
+
+const emailSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .email('Invalid email address')
+  .max(255, 'Email must be at most 255 characters')
+
+/**
+ * Schema for the register form: email + username only. The password is set
+ * later, on the emailed signup link. `redirect` is a same-origin return path
+ * (an invite link) carried through the email; the server re-checks it.
  */
 export const registerInputSchema = z.object({
-  username: z
-    .string()
-    .min(3, 'Username must be at least 3 characters')
-    .max(50, 'Username must be at most 50 characters')
-    .regex(
-      /^[a-zA-Z0-9_]+$/,
-      'Username must be alphanumeric with underscores only',
-    ),
-  email: z.string().email('Invalid email address').max(255),
-  password: z
-    .string()
-    .min(8, 'Password must be at least 8 characters')
-    .max(128, 'Password must be at most 128 characters'),
+  username: usernameSchema,
+  email: emailSchema,
+  redirect: z.string().max(2048).optional(),
+})
+
+/** Schema for the signup-link page's set-password submit. */
+export const completeSignupInputSchema = z
+  .object({
+    token: z.string().min(1, 'Missing signup token'),
+    username: usernameSchema,
+    password: passwordRuleSchema,
+    confirmPassword: z.string().min(1, 'Please confirm your password'),
+  })
+  .refine((data) => data.password === data.confirmPassword, {
+    message: 'Passwords do not match',
+    path: ['confirmPassword'],
+  })
+
+/** Schema for the check-email page's resend. */
+export const resendSignupInputSchema = z.object({
+  email: emailSchema,
+  /** The return path the check-email page carries; the server re-checks it. */
+  redirect: z.string().max(2048).optional(),
 })
 
 /**
  * Schema for user login input
  */
 export const loginInputSchema = z.object({
-  email: z.string().email('Invalid email address'),
+  email: z.string().trim().toLowerCase().email('Invalid email address'),
   password: z.string().min(1, 'Password is required'),
   rememberMe: z.boolean().default(false),
+  // Cloudflare Turnstile token; required by the server only once the email has
+  // failed 5 logins (see src/lib/auth/login-flow.ts).
+  turnstileToken: z.string().min(1).optional(),
 })
+
+// ============================================================================
+// Password Reset Schemas (forgot password)
+// ============================================================================
+
+/**
+ * Schema for requesting a password-reset email. `turnstileToken` is the
+ * Cloudflare Turnstile widget's response token, verified server-side before
+ * any other work (src/lib/auth/turnstile.ts).
+ */
+export const forgotPasswordInputSchema = z.object({
+  email: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .email('Invalid email address')
+    .max(255, 'Email must be at most 255 characters'),
+  turnstileToken: z.string().min(1, 'Verification is required'),
+})
+
+/**
+ * Schema for setting a new password from a reset link. `password` reuses
+ * registerInputSchema's rule (passwordRuleSchema above); the refine checks
+ * the two password fields match.
+ */
+export const resetPasswordInputSchema = z
+  .object({
+    token: z.string().min(1, 'Missing reset token'),
+    password: passwordRuleSchema,
+    confirmPassword: z.string().min(1, 'Please confirm your password'),
+  })
+  .refine((data) => data.password === data.confirmPassword, {
+    message: 'Passwords do not match',
+    path: ['confirmPassword'],
+  })
+
+export type ForgotPasswordInput = z.infer<typeof forgotPasswordInputSchema>
+export type ResetPasswordInput = z.infer<typeof resetPasswordInputSchema>
 
 // ============================================================================
 // Permission Schemas
@@ -505,7 +662,7 @@ export const projectRoleSchema = z.enum(['VIEWER', 'EDITOR', 'ADMIN'])
  */
 export const grantPermissionSchema = z.object({
   projectId: z.string().uuid(),
-  email: z.string().email(),
+  email: z.string().trim().toLowerCase().email(),
   role: projectRoleSchema,
 })
 
@@ -557,6 +714,14 @@ export const createInviteSchema = z.object({
 export const revokeInviteSchema = z.object({
   projectId: z.string().uuid(),
   inviteId: z.string().uuid(),
+})
+
+/**
+ * Schema for accepting a grant-by-email invite. `token` is the raw bearer
+ * token from the emailed link; the hash lookup rejects anything else.
+ */
+export const acceptEmailInviteSchema = z.object({
+  token: z.string().min(1).max(256),
 })
 
 /**
@@ -658,13 +823,68 @@ export const getSnapshotSchema = z.object({
   snapshotId: z.string().uuid(),
 })
 
+/**
+ * Schema for comparing two points of one whiteboard. `leftSnapshotId` is the
+ * older side; `rightSnapshotId` is a snapshot of the same whiteboard or
+ * `'current'` for the live board. Both snapshots must belong to `whiteboardId`.
+ */
+export const compareVersionsSchema = z.object({
+  whiteboardId: z.string().uuid(),
+  leftSnapshotId: z.string().uuid(),
+  rightSnapshotId: z.union([z.string().uuid(), z.literal('current')]),
+})
+
+/**
+ * Filters shared by the change-log list and its batch expansion. `from`/`to`
+ * are epoch milliseconds; `viaAgent: true` keeps only AI-agent edits.
+ */
+const changeFilterShape = {
+  tableName: z.string().min(1).max(255).optional(),
+  actorUserId: z.string().uuid().optional(),
+  viaAgent: z.boolean().optional(),
+  from: z.number().int().nonnegative().optional(),
+  to: z.number().int().nonnegative().optional(),
+  q: z.string().max(200).optional(),
+  includeLayout: z.boolean().default(false),
+}
+
+/** Schema for listing a whiteboard's schema changes, newest first. */
+export const listSchemaChangesSchema = z.object({
+  whiteboardId: z.string().uuid(),
+  /** Opaque cursor from the previous page's `nextCursor`. */
+  cursor: z.string().max(64).optional(),
+  limit: z.number().int().min(1).max(100).default(50),
+  ...changeFilterShape,
+})
+
+/** Schema for loading the items of one batch (cursor pages by rowid). */
+export const getSchemaChangeBatchSchema = z.object({
+  whiteboardId: z.string().uuid(),
+  batchId: z.string().min(1).max(64),
+  cursor: z.number().int().nonnegative().optional(),
+  limit: z.number().int().min(1).max(200).default(100),
+  tableName: changeFilterShape.tableName,
+  includeLayout: changeFilterShape.includeLayout,
+})
+
+/** Schema for the filter pickers of the Changes tab. */
+export const listChangeLogFacetsSchema = z.object({
+  whiteboardId: z.string().uuid(),
+})
+
+export type ListSchemaChanges = z.infer<typeof listSchemaChangesSchema>
+export type GetSchemaChangeBatch = z.infer<typeof getSchemaChangeBatchSchema>
+export type ListChangeLogFacets = z.infer<typeof listChangeLogFacetsSchema>
+
 export type SaveSnapshot = z.infer<typeof saveSnapshotSchema>
 export type RestoreSnapshot = z.infer<typeof restoreSnapshotSchema>
 export type ListSnapshots = z.infer<typeof listSnapshotsSchema>
 export type GetSnapshot = z.infer<typeof getSnapshotSchema>
+export type CompareVersions = z.infer<typeof compareVersionsSchema>
 
 // Auth type exports
 export type RegisterInput = z.infer<typeof registerInputSchema>
+export type CompleteSignupInput = z.infer<typeof completeSignupInputSchema>
 export type LoginInput = z.infer<typeof loginInputSchema>
 export type ProjectRoleValue = z.infer<typeof projectRoleSchema>
 export type GrantPermission = z.infer<typeof grantPermissionSchema>
@@ -674,11 +894,23 @@ export type RevokePermission = z.infer<typeof revokePermissionSchema>
 export type InviteExpiryHours = z.infer<typeof inviteExpiryHoursSchema>
 export type CreateInvite = z.infer<typeof createInviteSchema>
 export type RevokeInvite = z.infer<typeof revokeInviteSchema>
+export type AcceptEmailInvite = z.infer<typeof acceptEmailInviteSchema>
 export type RedeemInvite = z.infer<typeof redeemInviteSchema>
 
 // ============================================================================
 // Auto Layout Schemas
 // ============================================================================
+
+/** Position and size of one area, as written by Auto Layout. */
+export const areaBoundsSchema = z.object({
+  id: z.string().uuid(),
+  positionX: boardCoordSchema,
+  positionY: boardCoordSchema,
+  width: z.number().finite().positive().max(MAX_BOARD_SIZE),
+  height: z.number().finite().positive().max(MAX_BOARD_SIZE),
+})
+
+export type AreaBounds = z.infer<typeof areaBoundsSchema>
 
 /**
  * Schema for bulk-updating table positions (used by Auto Layout).
@@ -693,12 +925,19 @@ export const bulkUpdatePositionsSchema = z.object({
     .array(
       z.object({
         id: z.string().uuid(),
-        positionX: z.number().finite(),
-        positionY: z.number().finite(),
+        positionX: boardCoordSchema,
+        positionY: boardCoordSchema,
       }),
     )
     .min(1)
     .max(500),
+  // Area bounds resized by Auto Layout (each area is laid out as one block).
+  // Written in the same transaction as the table positions; membership
+  // (memberTableIds) is never part of this payload.
+  areas: z.array(areaBoundsSchema).max(1000).optional(),
+  // What the caller is doing, so the change log groups the move under the
+  // right kind of batch. A missing value means a drag of several tables.
+  batchKind: z.enum(['auto-layout', 'bulk-move']).optional(),
 })
 
 export type BulkUpdatePositions = z.infer<typeof bulkUpdatePositionsSchema>
@@ -718,12 +957,16 @@ export const tableMoveBulkBroadcastSchema = z.object({
     .array(
       z.object({
         tableId: z.string().uuid(),
-        positionX: z.number().finite(),
-        positionY: z.number().finite(),
+        positionX: boardCoordSchema,
+        positionY: boardCoordSchema,
       }),
     )
     .min(1)
     .max(500),
+  // Area bounds resized by Auto Layout, sent in the same message as the
+  // positions so peers apply both in one render. Optional: a multi-select
+  // drag sends positions only.
+  areas: z.array(areaBoundsSchema).max(1000).optional(),
 })
 
 export type TableMoveBulkBroadcast = z.infer<
@@ -741,14 +984,14 @@ export type TableMoveBulkBroadcast = z.infer<
  */
 export const areaMoveBroadcastSchema = z.object({
   areaId: z.string().uuid(),
-  positionX: z.number().finite(),
-  positionY: z.number().finite(),
+  positionX: boardCoordSchema,
+  positionY: boardCoordSchema,
   members: z
     .array(
       z.object({
         tableId: z.string().uuid(),
-        positionX: z.number().finite(),
-        positionY: z.number().finite(),
+        positionX: boardCoordSchema,
+        positionY: boardCoordSchema,
       }),
     )
     .max(500),
@@ -786,28 +1029,9 @@ export type AreaMoveBroadcast = z.infer<typeof areaMoveBroadcastSchema>
 // Shape / Connector Schemas (Phase 1 — shapes and connectors)
 // ============================================================================
 
-/**
- * Hard magnitude bound on any persisted flow coordinate (tech-spec §3, M7).
- * `.finite()` alone accepts values like `1e300`; with `fitView` enabled
- * (ReactFlowCanvas.tsx), a single shape persisted at an extreme coordinate
- * forces every collaborator's viewport to zoom out until the board is
- * unusable — a board-wide DoS reachable from one ordinary payload. 1e7 flow
- * units is ~10,000 screens wide at 1:1 — far past any real board.
- *
- * This is a deliberate tightening for the NEW shape/connector entities, not
- * an existing repo convention — every pre-existing coordinate schema in this
- * file uses bare `.finite()`. Retrofitting those is out of Phase 1 scope.
- */
-export const MAX_BOARD_COORD = 10_000_000
-
 /** FR-038's text cap for a shape's label, enforced here and as `<textarea maxLength>`. */
 export const SHAPE_LABEL_MAX_LENGTH = 500
 
-const boardCoordSchema = z
-  .number()
-  .finite()
-  .min(-MAX_BOARD_COORD)
-  .max(MAX_BOARD_COORD)
 
 /**
  * A 1|2|4 stroke width — a fixed set, not a free number, per tech-spec §3.
@@ -983,6 +1207,22 @@ export const CANVAS_TEXT_MAX_LENGTH = 10_000
  */
 const cssColorSchema = z.string().min(1).max(64)
 
+/** One styled range of a label. Shared by an element's `style.textRuns` and a table cell's `textRuns`. */
+const canvasTextRunSchema = z
+  .strictObject({
+    start: z.number().int().min(0),
+    end: z.number().int().min(1),
+    fontWeight: z.enum(['normal', 'bold']).optional(),
+    fontStyle: z.enum(['normal', 'italic']).optional(),
+    underline: z.boolean().optional(),
+    strikethrough: z.boolean().optional(),
+    fontSize: z.number().finite().min(1).max(512).optional(),
+    color: cssColorSchema.optional(),
+  })
+  .refine((run) => run.start < run.end, {
+    message: 'A text run must cover at least one character',
+  })
+
 /**
  * Element appearance. Defaults are taken from the ENGINE's own
  * `DEFAULT_ELEMENT_STYLE` rather than restated here, so the value the
@@ -1042,7 +1282,66 @@ export const canvasElementStyleSchema = z.strictObject({
   verticalAlign: z
     .enum(['top', 'middle', 'bottom'])
     .default(DEFAULT_ELEMENT_STYLE.verticalAlign),
+  /**
+   * Whole-label text styling — see `CanvasElementStyle.fontWeight` and its
+   * siblings. `.default()` for the same migration-free reason as `textAlign`:
+   * rows written before these keys existed parse to plain text.
+   */
+  fontWeight: z
+    .enum(['normal', 'bold'])
+    .default(DEFAULT_ELEMENT_STYLE.fontWeight),
+  fontStyle: z
+    .enum(['normal', 'italic'])
+    .default(DEFAULT_ELEMENT_STYLE.fontStyle),
+  underline: z.boolean().default(DEFAULT_ELEMENT_STYLE.underline),
+  strikethrough: z.boolean().default(DEFAULT_ELEMENT_STYLE.strikethrough),
+  /**
+   * Per-range overrides — see `CanvasElementStyle.textRuns`. Sorted,
+   * disjoint and capped at `MAX_TEXT_RUNS`: layout reads them every frame, so
+   * a stored row must not be able to make that expensive. That the last run
+   * ends inside the text is checked beside `text` (`runsFitText`).
+   */
+  textRuns: z
+    .array(canvasTextRunSchema)
+    .max(MAX_TEXT_RUNS)
+    .refine(
+      (runs) => runs.every((run, i) => i === 0 || run.start >= runs[i - 1].end),
+      { message: 'Text runs must be sorted and must not overlap' },
+    )
+    .default(() => []),
+  /**
+   * Card-style fields — see `CanvasElementStyle.role` and its siblings.
+   * `.default()` on each, so rows written before they existed parse to
+   * "never set" and the stored style is never rewritten.
+   */
+  role: z
+    .enum(['trigger', 'action', 'system', 'data', 'note', 'none'])
+    .nullable()
+    .default(DEFAULT_ELEMENT_STYLE.role),
+  step: z
+    .string()
+    .max(CANVAS_STEP_MAX_LENGTH)
+    .default(DEFAULT_ELEMENT_STYLE.step),
+  cardShadow: z
+    .enum(['auto', 'on', 'off'])
+    .default(DEFAULT_ELEMENT_STYLE.cardShadow),
+  cardBorder: z
+    .enum(['subtle', 'accent'])
+    .default(DEFAULT_ELEMENT_STYLE.cardBorder),
 })
+
+/**
+ * Whether a style's runs end inside `text`. A style cannot see the text it is
+ * stored beside, so the element schemas check it where both are visible.
+ */
+function runsFitText(data: {
+  text?: string | null
+  style?: { textRuns: Array<{ end: number }> }
+}): boolean {
+  const runs = data.style?.textRuns
+  if (!runs || runs.length === 0 || data.text === undefined) return true
+  return runs[runs.length - 1].end <= (data.text ?? '').length
+}
 
 /**
  * The element kinds the engine renders (see canvas-engine/scene.ts).
@@ -1062,6 +1361,8 @@ export const canvasElementKindSchema = z.enum([
   'text',
   'connector',
   'group',
+  'table',
+  'image',
 ])
 
 /**
@@ -1116,6 +1417,238 @@ export const canvasConnectorAnchorSchema = z.enum([
   'left',
 ])
 
+/** Caps a table; mirrors `TABLE_MAX_CELLS` in canvas-engine/table.ts. */
+const TABLE_MAX_CELLS = 500
+
+const tableIdSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .refine((id) => !id.includes(':'), { message: 'An id cannot contain ":"' })
+
+/** Whether a cell's runs end inside its text (the cell counterpart of `runsFitText`). */
+function cellRunsFitText(data: {
+  text: string
+  textRuns?: Array<{ end: number }>
+}): boolean {
+  const runs = data.textRuns
+  if (!runs || runs.length === 0) return true
+  return runs[runs.length - 1].end <= data.text.length
+}
+
+const CELL_RUNS_MESSAGE = 'Text runs must end inside the text'
+
+const tableCellSchema = z
+  .strictObject({
+    text: z.string().max(5000),
+    textRuns: z.array(canvasTextRunSchema).max(MAX_TEXT_RUNS).optional(),
+    textAlign: z.enum(['left', 'center', 'right']).optional(),
+    fill: cssColorSchema.optional(),
+  })
+  .refine(cellRunsFitText, { message: CELL_RUNS_MESSAGE, path: ['textRuns'] })
+
+/** How far a resize moves a table's top-left corner (the undo of a scale). */
+const tableShiftSchema = z.number().finite().min(-100_000).max(100_000)
+
+const tableRowSchema = z.strictObject({
+  id: tableIdSchema,
+  height: z.number().finite().min(1).max(100_000),
+})
+
+const tableColSchema = z.strictObject({
+  id: tableIdSchema,
+  width: z.number().finite().min(1).max(100_000),
+})
+
+/**
+ * A canvas table's stored grid. Rows and columns are addressed by id, and
+ * `cells` is keyed `"rowId:colId"`; a missing cell is an empty cell. Bounded
+ * so a stored row cannot make layout expensive.
+ */
+export const canvasTableSchema = z
+  .strictObject({
+    rows: z.array(tableRowSchema).min(1).max(TABLE_MAX_CELLS),
+    cols: z.array(tableColSchema).min(1).max(TABLE_MAX_CELLS),
+    cells: z.record(z.string().max(129), tableCellSchema),
+    headerRow: z.boolean(),
+  })
+  .superRefine((table, ctx) => {
+    const rowIds = new Set<string>()
+    for (const [index, row] of table.rows.entries()) {
+      if (rowIds.has(row.id)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Duplicate row id ${row.id}`,
+          path: ['rows', index, 'id'],
+        })
+      }
+      rowIds.add(row.id)
+    }
+    const colIds = new Set<string>()
+    for (const [index, col] of table.cols.entries()) {
+      if (colIds.has(col.id)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Duplicate column id ${col.id}`,
+          path: ['cols', index, 'id'],
+        })
+      }
+      colIds.add(col.id)
+    }
+    // An id holds no ":", so a cell key splits into exactly two parts.
+    for (const key of Object.keys(table.cells)) {
+      const parts = key.split(':')
+      if (
+        parts.length !== 2 ||
+        !rowIds.has(parts[0]) ||
+        !colIds.has(parts[1])
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Cell ${key} names a row or column the table does not have`,
+          path: ['cells', key],
+        })
+      }
+    }
+  })
+  .refine((table) => table.rows.length * table.cols.length <= TABLE_MAX_CELLS, {
+    message: `A table holds at most ${TABLE_MAX_CELLS} cells`,
+  })
+  .refine((table) => Object.keys(table.cells).length <= TABLE_MAX_CELLS, {
+    message: `A table holds at most ${TABLE_MAX_CELLS} cells`,
+  })
+
+const tableCellRefSchema = z.strictObject({
+  rowId: tableIdSchema,
+  colId: tableIdSchema,
+})
+
+const tableCellsRefsSchema = z
+  .array(tableCellRefSchema)
+  .min(1)
+  .max(TABLE_MAX_CELLS)
+
+/**
+ * A table op: one small change the server applies to the LATEST stored table
+ * (`element:table-op`). Mirrors `TableOp` in canvas-engine/table.ts.
+ */
+export const tableOpSchema = z.discriminatedUnion('type', [
+  z
+    .strictObject({
+      type: z.literal('setCellText'),
+      rowId: tableIdSchema,
+      colId: tableIdSchema,
+      text: z.string().max(5000),
+      textRuns: z.array(canvasTextRunSchema).max(MAX_TEXT_RUNS).optional(),
+      rowHeight: z.number().finite().min(1).max(100_000).optional(),
+      ifRowHeight: z.number().finite().min(1).max(100_000).optional(),
+    })
+    .refine(cellRunsFitText, {
+      message: CELL_RUNS_MESSAGE,
+      path: ['textRuns'],
+    }),
+  z.strictObject({
+    type: z.literal('setCellFill'),
+    cells: tableCellsRefsSchema,
+    fill: cssColorSchema.nullable(),
+  }),
+  z.strictObject({
+    type: z.literal('setCellAlign'),
+    cells: tableCellsRefsSchema,
+    align: z.enum(['left', 'center', 'right']),
+  }),
+  z.strictObject({
+    type: z.literal('insertRow'),
+    afterRowId: tableIdSchema.nullable(),
+    row: tableRowSchema,
+    cells: z.record(tableIdSchema, tableCellSchema).optional(),
+  }),
+  z.strictObject({ type: z.literal('removeRow'), rowId: tableIdSchema }),
+  z.strictObject({
+    type: z.literal('insertCol'),
+    afterColId: tableIdSchema.nullable(),
+    col: tableColSchema,
+    cells: z.record(tableIdSchema, tableCellSchema).optional(),
+  }),
+  z.strictObject({ type: z.literal('removeCol'), colId: tableIdSchema }),
+  z.strictObject({
+    type: z.literal('resizeRow'),
+    rowId: tableIdSchema,
+    height: z.number().finite().min(1).max(100_000),
+  }),
+  z.strictObject({
+    type: z.literal('resizeCol'),
+    colId: tableIdSchema,
+    width: z.number().finite().min(1).max(100_000),
+  }),
+  z.strictObject({
+    type: z.literal('scaleTable'),
+    sx: z.number().finite().min(0.01).max(100),
+    sy: z.number().finite().min(0.01).max(100),
+    anchorX: z.enum(['left', 'right']).optional(),
+    anchorY: z.enum(['top', 'bottom']).optional(),
+  }),
+  z.strictObject({ type: z.literal('setHeaderRow'), on: z.boolean() }),
+  z
+    .strictObject({
+      type: z.literal('setSizes'),
+      rows: z.array(tableRowSchema).max(TABLE_MAX_CELLS),
+      cols: z.array(tableColSchema).max(TABLE_MAX_CELLS),
+      dx: tableShiftSchema.optional(),
+      dy: tableShiftSchema.optional(),
+    })
+    .refine(
+      (op) =>
+        new Set(op.rows.map((row) => row.id)).size === op.rows.length &&
+        new Set(op.cols.map((col) => col.id)).size === op.cols.length,
+      { message: 'Row and column ids must be unique' },
+    ),
+  z.strictObject({
+    type: z.literal('restoreCells'),
+    cells: z
+      .array(
+        z.strictObject({
+          rowId: tableIdSchema,
+          colId: tableIdSchema,
+          cell: tableCellSchema.nullable(),
+        }),
+      )
+      .min(1)
+      .max(TABLE_MAX_CELLS),
+    only: z.enum(['fill', 'align', 'text']).optional(),
+  }),
+])
+
+/**
+ * The cell text an undo or redo of a table op expects to find (the contested
+ * check of `element:table-op`). Mirrors `CellExpect` in canvas-engine/table.ts.
+ */
+export const tableOpExpectSchema = z
+  .array(
+    z.strictObject({
+      rowId: tableIdSchema,
+      colId: tableIdSchema,
+      text: z.string().max(5000).optional(),
+      textRuns: z.array(canvasTextRunSchema).max(MAX_TEXT_RUNS).optional(),
+      fill: cssColorSchema.nullable().optional(),
+      textAlign: z.enum(['left', 'center', 'right']).nullable().optional(),
+    }),
+  )
+  .max(TABLE_MAX_CELLS)
+
+/**
+ * The layout an undo or redo of a size, header or insert op expects to find.
+ * Mirrors `LayoutExpect` in canvas-engine/table.ts.
+ */
+export const tableLayoutExpectSchema = z.strictObject({
+  rows: z.array(tableRowSchema).max(TABLE_MAX_CELLS).optional(),
+  cols: z.array(tableColSchema).max(TABLE_MAX_CELLS).optional(),
+  complete: z.boolean().optional(),
+  headerRow: z.boolean().optional(),
+  blankRowId: tableIdSchema.optional(),
+  blankColId: tableIdSchema.optional(),
+})
+
 /**
  * Kind-specific payload, a discriminated union on `kind`. Every shape arm and
  * the `text` arm are empty objects, and that is deliberate — exactly as
@@ -1131,6 +1664,14 @@ export const canvasConnectorAnchorSchema = z.enum([
  */
 export const canvasElementPropsSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('rectangle') }),
+  // The picture's bytes live in a CanvasAsset row; the element stores only its
+  // id and the picture's natural size (the aspect ratio a resize keeps).
+  z.strictObject({
+    kind: z.literal('image'),
+    assetId: z.string().uuid(),
+    naturalWidth: z.number().int().positive().max(20000),
+    naturalHeight: z.number().int().positive().max(20000),
+  }),
   z.strictObject({ kind: z.literal('ellipse') }),
   z.strictObject({ kind: z.literal('diamond') }),
   z.strictObject({ kind: z.literal('triangle') }),
@@ -1243,6 +1784,10 @@ export const canvasElementPropsSchema = z.discriminatedUnion('kind', [
     // shape check.
     childIds: z.array(z.string().uuid()).max(1000),
   }),
+  // A table's grid. Written whole only by create (and a restore); after that
+  // only the `element:table-op` handler changes it, so concurrent cell edits
+  // by different people both survive.
+  z.strictObject({ kind: z.literal('table'), table: canvasTableSchema }),
 ])
 
 /**
@@ -1334,6 +1879,10 @@ export const createCanvasElementSchema = z
     message: 'props.kind must match kind',
     path: ['props', 'kind'],
   })
+  .refine(runsFitText, {
+    message: 'Text runs must end inside the text',
+    path: ['style', 'textRuns'],
+  })
 
 /**
  * Schema for updating a canvas element. Defined independently (not
@@ -1341,16 +1890,21 @@ export const createCanvasElementSchema = z
  * explicitly-provided columns are written. `kind` is absent: an element's
  * kind never changes.
  */
-export const updateCanvasElementSchema = z.object({
-  positionX: boardCoordSchema.optional(),
-  positionY: boardCoordSchema.optional(),
-  width: z.number().positive().max(100_000).optional(),
-  height: z.number().positive().max(100_000).optional(),
-  zIndex: canvasZIndexSchema.optional(),
-  text: z.string().max(CANVAS_TEXT_MAX_LENGTH).nullable().optional(),
-  style: canvasElementStyleSchema.optional(),
-  props: canvasElementPropsSchema.optional(),
-})
+export const updateCanvasElementSchema = z
+  .object({
+    positionX: boardCoordSchema.optional(),
+    positionY: boardCoordSchema.optional(),
+    width: z.number().positive().max(100_000).optional(),
+    height: z.number().positive().max(100_000).optional(),
+    zIndex: canvasZIndexSchema.optional(),
+    text: z.string().max(CANVAS_TEXT_MAX_LENGTH).nullable().optional(),
+    style: canvasElementStyleSchema.optional(),
+    props: canvasElementPropsSchema.optional(),
+  })
+  .refine(runsFitText, {
+    message: 'Text runs must end inside the text',
+    path: ['style', 'textRuns'],
+  })
 
 /**
  * Schema for creating a canvas board. Mirrors `createWhiteboardSchema` —
@@ -1517,8 +2071,13 @@ export type CreateIssue = z.input<typeof createIssueSchema>
 export type UpdateIssue = z.infer<typeof updateIssueSchema>
 
 export type CanvasElementKind = z.infer<typeof canvasElementKindSchema>
+export {
+  canvasBoardSettingsPatchSchema,
+  canvasBoardSettingsSchema,
+} from './canvas-board-settings'
 export type CanvasElementStyle = z.infer<typeof canvasElementStyleSchema>
 export type CanvasElementProps = z.infer<typeof canvasElementPropsSchema>
+export type TableOpInput = z.infer<typeof tableOpSchema>
 export type CanvasConnectorRouting = z.infer<
   typeof canvasConnectorRoutingSchema
 >

@@ -11,8 +11,10 @@ import { InlineNameEditor } from './InlineNameEditor'
 import { DataTypeSelector } from './DataTypeSelector'
 import { ConstraintBadges } from './ConstraintBadges'
 import { ColumnNotePopover } from './ColumnNotePopover'
+import { ColumnDetailsPopover } from './ColumnDetailsPopover'
 import { DragHandle } from './DragHandle'
 import { ColumnHandles } from './ColumnHandles'
+import type { ColumnDetailsPatch } from './ColumnDetailsPopover'
 import type { Column } from '@/data/models'
 import type { RelationshipEdgeType, ShowMode } from '@/lib/react-flow/types'
 import type { DataType } from '@/data/schema'
@@ -23,6 +25,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { useT } from '@/lib/i18n/use-t'
 
 /**
  * Lazily mounts the Tooltip machinery (GH #121 perf, opt #4) — when
@@ -74,6 +77,8 @@ export interface ColumnRowProps {
   onDelete: (column: Column) => void
   onDuplicate?: (column: Column) => void
   onDescriptionUpdate: (columnId: string, description: string) => void
+  /** Saves 中文名稱 / 長度 / 初始值 / 代碼檔 from the Column details popover. */
+  onDetailsUpdate?: (columnId: string, patch: ColumnDetailsPatch) => void
   edges: Array<RelationshipEdgeType>
   showMode?: ShowMode
   /** Called when user presses pointer on the drag handle */
@@ -95,11 +100,13 @@ export const ColumnRow = memo(
     onDelete,
     onDuplicate,
     onDescriptionUpdate,
+    onDetailsUpdate,
     edges: _edges,
     showMode = 'ALL_FIELDS',
     onDragHandlePointerDown,
     isDraggingActive = false,
   }: ColumnRowProps) => {
+    const t = useT()
     const { canEdit } = useWhiteboardPermissions()
     const isEditingName =
       editingField?.columnId === column.id && editingField.field === 'name'
@@ -218,9 +225,13 @@ export const ColumnRow = memo(
               value={column.name}
               onCommit={(newValue) => onCommitEdit(column.id, 'name', newValue)}
               onCancel={onCancelEdit}
+              fontWeight={column.isPrimaryKey ? 600 : 400}
             />
           ) : (
-            <LazyTooltip active={isRowHovered} content="Double-click to edit">
+            <LazyTooltip
+              active={isRowHovered}
+              content={t('whiteboard.column.doubleClickEdit')}
+            >
               <span
                 style={{
                   fontWeight: column.isPrimaryKey ? 600 : 400,
@@ -248,7 +259,7 @@ export const ColumnRow = memo(
           ) : (
             <LazyTooltip
               active={isRowHovered}
-              content="Double-click to edit type"
+              content={t('whiteboard.column.doubleClickEditType')}
             >
               <span
                 style={{
@@ -284,6 +295,14 @@ export const ColumnRow = memo(
           )}
         </div>
 
+        {/* Column details popover — 中文名稱 / 長度 / 初始值 / 代碼檔; write action, hidden for viewers */}
+        {canEdit && onDetailsUpdate && (
+          <ColumnDetailsPopover
+            column={column}
+            onSave={(patch) => onDetailsUpdate(column.id, patch)}
+          />
+        )}
+
         {/* Column note popover — editing a note is a write action; hidden for view-only viewers */}
         {canEdit && (
           <ColumnNotePopover
@@ -294,10 +313,15 @@ export const ColumnRow = memo(
 
         {/* Duplicate button — hover visible. Write action, hidden when !canEdit. */}
         {canEdit && (
-          <LazyTooltip active={isRowHovered} content="Duplicate field">
+          <LazyTooltip
+            active={isRowHovered}
+            content={t('whiteboard.column.duplicateField')}
+          >
             <button
               type="button"
-              aria-label={`Duplicate column ${column.name}`}
+              aria-label={t('whiteboard.column.duplicate', {
+                name: column.name,
+              })}
               onClick={handleDuplicateClick}
               className="nodrag nowheel"
               style={{
@@ -313,10 +337,10 @@ export const ColumnRow = memo(
                 lineHeight: 1,
               }}
               onMouseEnter={(e) => {
-                ;(e.currentTarget as HTMLButtonElement).style.opacity = '1'
+                e.currentTarget.style.opacity = '1'
               }}
               onMouseLeave={(e) => {
-                ;(e.currentTarget as HTMLButtonElement).style.opacity = '0'
+                e.currentTarget.style.opacity = '0'
               }}
             >
               ⧉
@@ -328,7 +352,7 @@ export const ColumnRow = memo(
         {canEdit && (
           <button
             type="button"
-            aria-label={`Delete column ${column.name}`}
+            aria-label={t('whiteboard.column.delete', { name: column.name })}
             onClick={handleDeleteClick}
             className="nodrag nowheel"
             style={{
@@ -344,16 +368,15 @@ export const ColumnRow = memo(
               lineHeight: 1,
             }}
             onMouseEnter={(e) => {
-              ;(e.currentTarget as HTMLButtonElement).style.opacity = '1'
+              e.currentTarget.style.opacity = '1'
             }}
             onMouseLeave={(e) => {
-              ;(e.currentTarget as HTMLButtonElement).style.opacity = '0'
+              e.currentTarget.style.opacity = '0'
             }}
           >
             ×
           </button>
         )}
-
       </div>
     )
   },
@@ -369,6 +392,7 @@ export const ColumnRow = memo(
     if (prev.onDelete !== next.onDelete) return false
     if (prev.onDuplicate !== next.onDuplicate) return false
     if (prev.onDescriptionUpdate !== next.onDescriptionUpdate) return false
+    if (prev.onDetailsUpdate !== next.onDetailsUpdate) return false
     if (prev.showMode !== next.showMode) return false
 
     // Check if editing state changed for this column

@@ -4,15 +4,18 @@
 // between the Node (Playwright) and Bun (seed) runtimes.
 
 import { networkInterfaces } from 'node:os'
+import { expect } from '@playwright/test'
+import { slotIndex, slotPorts, slotStorageState } from './worker-slot'
+import type { BrowserContext, Page } from '@playwright/test'
 
-// Default matches `bun run dev`, which serves Vite on 3000 (server.prod.ts also
-// defaults to 3000; server.dev.ts is the separate Socket.IO process on 3010).
-// Nothing in this repo serves 3001 — the previous default meant the plain
-// `bun run test:e2e` invocation could never satisfy playwright.config.ts's
-// webServer health check and died after a 120s timeout that looked like a
-// broken suite. The coedit and cimd suites are unaffected: they carry their own
-// base URLs (COEDIT_PORT in fixtures-collab.ts, 3099 in playwright.cimd.config.ts).
-export const BASE_URL = process.env.E2E_BASE_URL ?? 'http://localhost:3000'
+// Nothing in this repo serves 3001. The coedit suite carries its own base URL
+// (COEDIT_PORT in fixtures-collab.ts); the cimd suite sets E2E_BASE_URL (3099).
+//
+// In the default (managed-server) mode each Playwright worker slot has its own
+// dev stack, so the default is the slot's web port (see ./worker-slot.ts).
+// E2E_BASE_URL points every worker at one already-running server instead.
+export const BASE_URL =
+  process.env.E2E_BASE_URL ?? `http://localhost:${slotPorts(slotIndex()).web}`
 
 const PRIVATE_IPV4 =
   /^(10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)$/
@@ -67,6 +70,20 @@ export const E2E_VIEWER_USER = {
   password: 'E2eViewer123!',
 }
 
+/**
+ * Dedicated user for the forgot-password suite
+ * (e2e/forgot-password.spec.ts). NOT E2E_USER — that suite's flow changes the
+ * password and revokes every session for whoever it targets, which would
+ * break every other spec's login if it ran against the shared dogfood
+ * account. Re-seeded (password reset back to baseline) before every test by
+ * e2e/seed-forgot-password.ts.
+ */
+export const E2E_RESET_USER = {
+  username: 'e2e_forgot_pw',
+  email: 'e2e_forgot_pw@example.com',
+  password: 'E2eForgotPw123!',
+}
+
 // Deterministic, valid-v4-shaped UUIDs (server-fn Zod validates .uuid()).
 export const IDS = {
   user: '11111111-1111-4111-8111-111111111111',
@@ -106,6 +123,12 @@ export const IDS = {
   adInvoicesId: '80000000-0000-4000-8000-000000000006',
   adAuditId: '80000000-0000-4000-8000-000000000007',
 
+  // Complex-data board for the table fields drawer suite, seeded by
+  // e2e/seed-fields-drawer.ts (its tables/columns use ids a000xxxx/a001xxxx).
+  fdWhiteboard: '80000000-0000-4000-8000-0000000000f1',
+  // Table-less board for the field window tour's "no tables, no tour" test.
+  fdEmptyWhiteboard: '80000000-0000-4000-8000-0000000000f2',
+
   // Dedicated boards for the cross-file reference suite (LizMeter #83). TWO
   // boards, because the whole feature is about pointing from one file at
   // another: `trLocal` holds the reference node, `trSource` owns the table it
@@ -118,6 +141,27 @@ export const IDS = {
   trInvoicesId: '90000000-0000-4000-8000-000000000005',
   trOrdersId: '90000000-0000-4000-8000-000000000006',
   trOrdersCustomerId: '90000000-0000-4000-8000-000000000007',
+
+  // Reference-to-reference suite (e2e/table-reference-connect.spec.ts). The
+  // local board holds TWO reference nodes (orders, customers) plus a real
+  // `invoices` table; the source board owns the real orders/customers tables.
+  rcLocalWhiteboard: '91000000-0000-4000-8000-000000000001',
+  rcSourceWhiteboard: '91000000-0000-4000-8000-000000000002',
+  rcOrdersTable: '91000000-0000-4000-8000-000000000003',
+  rcCustomersTable: '91000000-0000-4000-8000-000000000004',
+  rcOrdersId: '91000000-0000-4000-8000-000000000005',
+  rcOrdersCustomerId: '91000000-0000-4000-8000-000000000006',
+  rcCustomersId: '91000000-0000-4000-8000-000000000007',
+  rcCustomersName: '91000000-0000-4000-8000-000000000008',
+  rcRefOrders: '91000000-0000-4000-8000-000000000009',
+  rcRefCustomers: '91000000-0000-4000-8000-00000000000a',
+  rcInvoicesTable: '91000000-0000-4000-8000-00000000000b',
+  rcInvoicesId: '91000000-0000-4000-8000-00000000000c',
+  rcStubOrdersId: '91000000-0000-4000-8000-00000000000d',
+  rcStubOrdersCustomerId: '91000000-0000-4000-8000-00000000000e',
+  rcStubOrdersDead: '91000000-0000-4000-8000-00000000000f',
+  rcStubCustomersId: '91000000-0000-4000-8000-000000000010',
+  rcStubCustomersName: '91000000-0000-4000-8000-000000000011',
 
   // Dedicated board for the React Flow perf stress fixture (GH #121). Owns a
   // fixed id (distinct from the boards above) so `e2e/seed-stress.ts` can be
@@ -156,6 +200,33 @@ export const IDS = {
   // with LOD — e2e/seed-autolayout.ts reproduces that by seeding NULL
   // heights.
   autoLayoutWhiteboard: '40000000-0000-4000-8000-000000000001',
+
+  // Boards for the Auto Layout engine quality e2e
+  // (e2e/auto-layout-quality.spec.ts). The first holds a seeded snowflake
+  // schema with NULL heights and a tangled starting grid; the second is left
+  // EMPTY so the spec can import the same snowflake DDL into it.
+  autoLayoutQualityWhiteboard: '40000000-0000-4000-8000-000000000011',
+  autoLayoutQualityImportWhiteboard: '40000000-0000-4000-8000-000000000012',
+
+  // Dedicated board for the area-aware Auto Layout suite. The suite re-seeds it
+  // before every test via e2e/seed-auto-layout-areas.ts (it resets only this
+  // board).
+  alaWhiteboard: 'c1000000-0000-4000-8000-000000000001',
+  alaArea: 'c1000000-0000-4000-8000-000000000002',
+  alaMember1: 'c1000000-0000-4000-8000-000000000011',
+  alaMember2: 'c1000000-0000-4000-8000-000000000012',
+  alaMember3: 'c1000000-0000-4000-8000-000000000013',
+  alaFree1: 'c1000000-0000-4000-8000-000000000014',
+  alaFree2: 'c1000000-0000-4000-8000-000000000015',
+
+  // Dedicated board for the multi-drag-of-area-members suite (#2258).
+  // Re-seeded before every test via e2e/seed-multi-drag-area.ts.
+  mdaWhiteboard: 'c2000000-0000-4000-8000-000000000001',
+  mdaArea: 'c2000000-0000-4000-8000-000000000002',
+  mdaMember1: 'c2000000-0000-4000-8000-000000000011',
+  mdaMember2: 'c2000000-0000-4000-8000-000000000012',
+  mdaMember3: 'c2000000-0000-4000-8000-000000000013',
+  mdaFree: 'c2000000-0000-4000-8000-000000000014',
 
   // Dedicated project/board for the shapes-and-connectors suite (Phase 1).
   // Isolated on purpose (Artemis's recommendation): this suite draws,
@@ -284,6 +355,18 @@ export const IDS = {
   handleVisUsersId: '90000000-0000-4000-8000-000000000004',
   handleVisOrdersUserId: '90000000-0000-4000-8000-000000000005',
 
+  // Dedicated board for relationship-auto-fk.spec.ts: orders (source side),
+  // customers and segments (targets), each with a realistic column list and
+  // NO relationship and NO FK flag. The spec creates relationships live.
+  autoFkWhiteboard: 'b1000000-0000-4000-8000-000000000001',
+  autoFkOrdersTable: 'b1000000-0000-4000-8000-000000000002',
+  autoFkCustomersTable: 'b1000000-0000-4000-8000-000000000003',
+  autoFkSegmentsTable: 'b1000000-0000-4000-8000-000000000004',
+  autoFkOrdersId: 'b1000000-0000-4000-8000-000000000005',
+  autoFkOrdersCustomerId: 'b1000000-0000-4000-8000-000000000006',
+  autoFkCustomersId: 'b1000000-0000-4000-8000-000000000007',
+  autoFkSegmentsId: 'b1000000-0000-4000-8000-000000000008',
+
   // Dedicated board for canvas-search.spec.ts (canvas-cmd-k-search-panel
   // tactical plan). Reuses IDS.canvasProject (not a new project) — this
   // suite adds no ProjectMember, so the Share-panel member-list layout
@@ -292,6 +375,17 @@ export const IDS = {
   // delete a labelled element and silently change this suite's own
   // element-count assertion (test 3 below).
   canvasSearchBoard: 'a0000000-0000-4000-8000-000000000001',
+  // Dedicated board for canvas-diagram-style.spec.ts: ellipse -> rect A -> rect
+  // B -> rect C chain plus an unconnected note, no board settings row value.
+  canvasStyleBoard: 'c0000000-0000-4000-8000-000000000001',
+  canvasStyleStart: 'c0000000-0000-4000-8000-000000000002',
+  canvasStyleRectA: 'c0000000-0000-4000-8000-000000000003',
+  canvasStyleRectB: 'c0000000-0000-4000-8000-000000000004',
+  canvasStyleRectC: 'c0000000-0000-4000-8000-000000000005',
+  canvasStyleNote: 'c0000000-0000-4000-8000-000000000006',
+  canvasStyleConnStartA: 'c0000000-0000-4000-8000-000000000007',
+  canvasStyleConnAB: 'c0000000-0000-4000-8000-000000000008',
+  canvasStyleConnBC: 'c0000000-0000-4000-8000-000000000009',
   // `alpha crate` — matches "alpha", groups under Shapes.
   canvasSearchRect: 'a0000000-0000-4000-8000-000000000002',
   // `beta sphere` — second shape; must filter OUT when searching "alpha".
@@ -329,6 +423,168 @@ export const IDS = {
   issueViewerBoard: 'c1550000-0000-4000-8000-000000000011',
   issueViewerState: 'c1550000-0000-4000-8000-000000000012',
   issueViewerIssue: 'c1550000-0000-4000-8000-000000000013',
+
+  // e2e/group-auto-fit.spec.ts — own project and board, re-seeded before
+  // every test by e2e/seed-group-fit.ts. One group around two rectangles
+  // joined by a connector.
+  groupFitProject: 'c7000000-0000-4000-8000-000000000001',
+  groupFitBoard: 'c7000000-0000-4000-8000-000000000002',
+  groupFitRectA: 'c7000000-0000-4000-8000-000000000003',
+  groupFitRectB: 'c7000000-0000-4000-8000-000000000004',
+  groupFitConnector: 'c7000000-0000-4000-8000-000000000005',
+  groupFitGroup: 'c7000000-0000-4000-8000-000000000006',
+
+  // Dedicated ER board for e2e/space-pan.spec.ts. Own board because that
+  // suite's control case (no space held) DOES move a table and persist it —
+  // asserting the modifier is not vacuous requires proving the same drag
+  // moves the node when space is up. Re-seeded before every test by
+  // e2e/seed-space-pan.ts, so the moved position never leaks into the next
+  // test or into another spec's shared board.
+  spWhiteboard: 'b0000000-0000-4000-8000-000000000001',
+  spUsersTable: 'b0000000-0000-4000-8000-000000000002',
+  spOrdersTable: 'b0000000-0000-4000-8000-000000000003',
+  spUsersId: 'b0000000-0000-4000-8000-000000000004',
+  spOrdersId: 'b0000000-0000-4000-8000-000000000005',
+
+  // Dedicated project + boards for e2e/board-render.spec.ts (MCP board images).
+  // Own project so the suite's token minting never depends on another spec's
+  // membership changes. Table names are Chinese on purpose: the render page
+  // must paint CJK text, and an empty-box glyph is the failure to catch.
+  // `renderFarTable` and `renderCanvasFar` sit thousands of world units from
+  // the others so the fit zoom drops below the 0.35 level-of-detail threshold and
+  // the tile grid has more than one occupied tile.
+  renderProject: 'e1000000-0000-4000-8000-000000000001',
+  renderWhiteboard: 'e1000000-0000-4000-8000-000000000002',
+  renderUsersTable: 'e1000000-0000-4000-8000-000000000003',
+  renderOrdersTable: 'e1000000-0000-4000-8000-000000000004',
+  renderFarTable: 'e1000000-0000-4000-8000-000000000005',
+  renderUsersId: 'e1000000-0000-4000-8000-000000000006',
+  renderUsersName: 'e1000000-0000-4000-8000-000000000007',
+  renderOrdersId: 'e1000000-0000-4000-8000-000000000008',
+  renderOrdersUserId: 'e1000000-0000-4000-8000-000000000009',
+  renderFarId: 'e1000000-0000-4000-8000-00000000000a',
+  renderRelationship: 'e1000000-0000-4000-8000-00000000000b',
+  renderCanvasBoard: 'e1000000-0000-4000-8000-000000000010',
+  renderCanvasRect: 'e1000000-0000-4000-8000-000000000011',
+  renderCanvasText: 'e1000000-0000-4000-8000-000000000012',
+  renderCanvasFar: 'e1000000-0000-4000-8000-000000000013',
+
+  // Dedicated project for the breadcrumb-picker + navigator-search suite
+  // (e2e/navigator-breadcrumb.spec.ts). Own project so its folder/board names
+  // never leak into another spec's sidebar assertions. Layout (see
+  // e2e/seed-navigator.ts):
+  //   Nav Project / Nav Root ERD (whiteboard)
+  //   Nav Project / Design / Design Overview (whiteboard)
+  //   Nav Project / Design / Specs / Quarterly Orders ERD (whiteboard)
+  //   Nav Project / Design / Specs / Quarterly Flow Sketch (canvas)
+  //   Nav Project / Empty Folder
+  navProject: 'c0000000-0000-4000-8000-000000000001',
+  navRootBoard: 'c0000000-0000-4000-8000-000000000002',
+  navDesignFolder: 'c0000000-0000-4000-8000-000000000003',
+  navSpecsFolder: 'c0000000-0000-4000-8000-000000000004',
+  navEmptyFolder: 'c0000000-0000-4000-8000-000000000005',
+  navDesignBoard: 'c0000000-0000-4000-8000-000000000006',
+  navSpecsBoard: 'c0000000-0000-4000-8000-000000000007',
+  navSpecsCanvas: 'c0000000-0000-4000-8000-000000000008',
+
+  // Dedicated project for e2e/project-grid-delete.spec.ts (see
+  // e2e/seed-grid-delete.ts): two ERD boards and two canvas boards at root.
+  gridDelProject: 'f1000000-0000-4000-8000-000000000001',
+  gridDelErdKeep: 'f1000000-0000-4000-8000-000000000002',
+  gridDelErdDrop: 'f1000000-0000-4000-8000-000000000003',
+  gridDelCanvasKeep: 'f1000000-0000-4000-8000-000000000004',
+  gridDelCanvasDrop: 'f1000000-0000-4000-8000-000000000005',
+
+  // Dedicated project for e2e/schema-export.spec.ts (see
+  // e2e/seed-schema-export.ts): one ERD board with two tables and a
+  // relationship, plus one empty ERD board.
+  schemaExpProject: 'f2000000-0000-4000-8000-000000000001',
+  schemaExpBoard: 'f2000000-0000-4000-8000-000000000002',
+  schemaExpEmptyBoard: 'f2000000-0000-4000-8000-000000000003',
+  schemaExpCustomers: 'f2000000-0000-4000-8000-000000000004',
+  schemaExpOrders: 'f2000000-0000-4000-8000-000000000005',
+  schemaExpCustomersId: 'f2000000-0000-4000-8000-000000000006',
+  schemaExpCustomersEmail: 'f2000000-0000-4000-8000-000000000007',
+  schemaExpOrdersId: 'f2000000-0000-4000-8000-000000000008',
+  schemaExpOrdersCustomerId: 'f2000000-0000-4000-8000-000000000009',
+  schemaExpRelationship: 'f2000000-0000-4000-8000-00000000000a',
+
+  // Dedicated project for e2e/table-definition-export.spec.ts (see
+  // e2e/seed-table-definition.ts): one ERD board with the THOU and SCRole
+  // tables, in a project named THIS.
+  tdefProject: 'f3000000-0000-4000-8000-000000000001',
+  tdefBoard: 'f3000000-0000-4000-8000-000000000002',
+  tdefThou: 'f3000000-0000-4000-8000-000000000003',
+  tdefScrole: 'f3000000-0000-4000-8000-000000000004',
+
+  // Dedicated project for e2e/connector-elbow-routing.spec.ts (see
+  // e2e/seed-elbow-routing.ts): one canvas board with the three reported
+  // elbow layouts and a loose box the spec drags into a line's way.
+  elbowProject: 'f4000000-0000-4000-8000-000000000001',
+  elbowBoard: 'f4000000-0000-4000-8000-000000000002',
+  elbowArea: 'f4000000-0000-4000-8000-000000000003',
+  elbowPool: 'f4000000-0000-4000-8000-000000000004',
+  elbowMemberB: 'f4000000-0000-4000-8000-000000000005',
+  elbowMemberC: 'f4000000-0000-4000-8000-000000000006',
+  elbowCalc: 'f4000000-0000-4000-8000-000000000007',
+  elbowShopee: 'f4000000-0000-4000-8000-000000000008',
+  elbowCoupang: 'f4000000-0000-4000-8000-000000000009',
+  elbowStep4: 'f4000000-0000-4000-8000-00000000000a',
+  elbowBlocker: 'f4000000-0000-4000-8000-00000000000b',
+  elbowPoolB: 'f4000000-0000-4000-8000-00000000000c',
+  elbowPoolC: 'f4000000-0000-4000-8000-00000000000d',
+  elbowCalcShopee: 'f4000000-0000-4000-8000-00000000000e',
+  elbowCoupang4: 'f4000000-0000-4000-8000-00000000000f',
+
+  // Dedicated user for the forgot-password suite — see
+  // E2E_RESET_USER's comment above for why this is separate from E2E_USER.
+  resetPwUser: 'd0000000-0000-4000-8000-000000000001',
 }
 
-export const STORAGE_STATE = 'e2e/.auth/state.json'
+export const STORAGE_STATE = slotStorageState(slotIndex())
+
+/**
+ * Wait until no dock menu is open. A Radix menu stays mounted through its close
+ * animation, so opening the next menu before it unmounts races the old one.
+ */
+export async function waitForMenusClosed(page: Page) {
+  await expect(page.getByRole('menu')).toHaveCount(0)
+}
+
+/**
+ * Open the dock's "More tools" menu and click one of its items. Secondary
+ * tools (Import SQL, Version history, Export as image, Connect an MCP client,
+ * Zen mode, Keyboard shortcuts) live in this menu rather than on the dock.
+ */
+export async function clickMoreTool(page: Page, name: string | RegExp) {
+  await waitForMenusClosed(page)
+  await page.getByRole('button', { name: 'More tools' }).click()
+  await page.getByRole('menuitem', { name }).click()
+  await waitForMenusClosed(page)
+}
+
+/** Open the dock's zoom % menu and click one of its items (e.g. "Fit to screen"). */
+export async function clickZoomMenuItem(page: Page, name: string | RegExp) {
+  await waitForMenusClosed(page)
+  await page.getByTestId('zoom-menu-trigger').click()
+  await page.getByRole('menuitem', { name }).click()
+  await waitForMenusClosed(page)
+}
+
+/** localStorage key of the field window tour's "seen" flag (see use-field-window-prefs.ts). */
+export const TOUR_SEEN_KEY = 'fields-window-tour-seen'
+
+/**
+ * The field window tour starts on the first field window of a browser and its
+ * mask blocks the canvas. Saved sessions carry the flag (global-setup); a
+ * context built with an empty storage state must set it itself.
+ */
+export async function markTourSeen(context: BrowserContext) {
+  await context.addInitScript((key) => {
+    try {
+      localStorage.setItem(key, 'true')
+    } catch {
+      // Storage is blocked on this page; the tour then shows once per page view.
+    }
+  }, TOUR_SEEN_KEY)
+}

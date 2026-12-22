@@ -17,18 +17,30 @@ import {
   createDiagramTable,
   findDiagramTablesByWhiteboardId,
 } from './diagram-table'
-import { createColumn } from './column'
-import { createRelationship } from './relationship'
+import { createColumn, findColumnsByTableId } from './column'
+import {
+  createRelationship,
+  findRelationshipsByWhiteboardId,
+} from './relationship'
 import { createArea, findAreaById, findAreasByWhiteboard } from './area'
+import {
+  createTableReference,
+  isTableReference,
+  resolveTableReferences,
+} from './table-reference'
 import { createShape, findShapesByWhiteboard } from './shape'
 import { createConnector, findConnectorsByWhiteboard } from './connector'
 import type * as DbModule from '@/db'
+import { db, insert, nowMs, toDbJson } from '@/db'
 import {
+  makeColumn,
   makeProject,
+  makeTable,
   makeUser,
   makeWhiteboard,
   resetDb,
 } from '@/test/db-helpers'
+import { SYSTEM } from '@/lib/schema-changelog'
 
 // AC8 rollback test needs a way to force a write failure partway through the
 // restore transaction. Mock `insert` to throw for the Relationship table
@@ -57,57 +69,75 @@ function makeWhiteboardId(): string {
 
 /** Seed a small but representative diagram: 2 tables, 1 relationship, 1 area. */
 async function seedDiagram(whiteboardId: string) {
-  const t1 = await createDiagramTable({
-    whiteboardId,
-    name: 'users',
-    positionX: 0,
-    positionY: 0,
-  })
-  const c1 = await createColumn({
-    tableId: t1.id,
-    name: 'id',
-    dataType: 'uuid',
-    isPrimaryKey: true,
-    isForeignKey: false,
-    isUnique: true,
-    isNullable: false,
-    order: 0,
-  })
-  const t2 = await createDiagramTable({
-    whiteboardId,
-    name: 'posts',
-    positionX: 100,
-    positionY: 100,
-  })
-  const c2 = await createColumn({
-    tableId: t2.id,
-    name: 'user_id',
-    dataType: 'uuid',
-    isForeignKey: true,
-    isPrimaryKey: false,
-    isUnique: false,
-    isNullable: false,
-    order: 0,
-  })
-  const rel = await createRelationship({
-    whiteboardId,
-    sourceTableId: t1.id,
-    targetTableId: t2.id,
-    sourceColumnId: c1.id,
-    targetColumnId: c2.id,
-    cardinality: 'ONE_TO_MANY',
-    routingPoints: [{ x: 10, y: 20 }],
-  })
-  const area = await createArea({
-    whiteboardId,
-    name: 'Core',
-    color: 'blue',
-    positionX: 0,
-    positionY: 0,
-    width: 400,
-    height: 300,
-    memberTableIds: [t1.id, t2.id],
-  })
+  const t1 = await createDiagramTable(
+    {
+      whiteboardId,
+      name: 'users',
+      positionX: 0,
+      positionY: 0,
+    },
+    SYSTEM,
+  )
+  const c1 = await createColumn(
+    {
+      tableId: t1.id,
+      name: 'id',
+      dataType: 'uuid',
+      isPrimaryKey: true,
+      isForeignKey: false,
+      isUnique: true,
+      isNullable: false,
+      order: 0,
+    },
+    SYSTEM,
+  )
+  const t2 = await createDiagramTable(
+    {
+      whiteboardId,
+      name: 'posts',
+      positionX: 100,
+      positionY: 100,
+    },
+    SYSTEM,
+  )
+  const c2 = await createColumn(
+    {
+      tableId: t2.id,
+      name: 'user_id',
+      dataType: 'uuid',
+      isForeignKey: true,
+      isPrimaryKey: false,
+      isUnique: false,
+      isNullable: false,
+      order: 0,
+    },
+    SYSTEM,
+  )
+  const rel = await createRelationship(
+    {
+      whiteboardId,
+      sourceTableId: t1.id,
+      targetTableId: t2.id,
+      sourceColumnId: c1.id,
+      targetColumnId: c2.id,
+      cardinality: 'ONE_TO_MANY',
+      routingPoints: [{ x: 10, y: 20 }],
+    },
+    SYSTEM,
+  )
+  const area = await createArea(
+    {
+      whiteboardId,
+      name: 'Core',
+      color: 'blue',
+      positionX: 0,
+      positionY: 0,
+      width: 400,
+      height: 300,
+      memberTableIds: [t1.id, t2.id],
+    },
+    SYSTEM,
+  )
   const shape = await createShape({
     whiteboardId,
     kind: 'rectangle',
@@ -267,9 +297,9 @@ describe('restoreWhiteboardFromSnapshot', () => {
     const payload = await captureWhiteboardState(whiteboardId)
 
     // Mutate live state after capture.
-    await createDiagramTable({ whiteboardId, name: 'extra_table' })
+    await createDiagramTable({ whiteboardId, name: 'extra_table' }, SYSTEM)
 
-    await restoreWhiteboardFromSnapshot(whiteboardId, payload)
+    await restoreWhiteboardFromSnapshot(whiteboardId, payload, SYSTEM)
 
     const tables = await findDiagramTablesByWhiteboardId(whiteboardId)
     expect(tables.map((t) => t.id).sort()).toEqual([t1.id, t2.id].sort())
@@ -289,15 +319,115 @@ describe('restoreWhiteboardFromSnapshot', () => {
     expect(connectors.map((c) => c.id)).toEqual([connector.id])
   })
 
+  it('restores under fresh ids the rows whose ids another whiteboard now holds, remapping every reference', async () => {
+    // Rows deleted before ids were tombstoned (RetiredId) can have had their
+    // ids claimed from another project. The restore must still succeed, and
+    // must leave the squatter's rows alone.
+    const whiteboardId = makeWhiteboardId()
+    const { t1, c1, t2, c2, rel, area } = await seedDiagram(whiteboardId)
+    const payload = await captureWhiteboardState(whiteboardId)
+
+    db.prepare('DELETE FROM "Area" WHERE "whiteboardId" = ?').run(whiteboardId)
+    db.prepare('DELETE FROM "DiagramTable" WHERE "whiteboardId" = ?').run(
+      whiteboardId,
+    )
+    db.exec('DELETE FROM "RetiredId"')
+
+    const elsewhere = makeWhiteboardId()
+    const ts = nowMs()
+    insert('DiagramTable', {
+      id: t1.id,
+      whiteboardId: elsewhere,
+      name: 'squat',
+      createdAt: ts,
+      updatedAt: ts,
+    })
+    insert('Column', {
+      id: c2.id,
+      tableId: t1.id,
+      name: 'INJECTED',
+      dataType: 'text',
+      isPrimaryKey: 0,
+      isForeignKey: 0,
+      isUnique: 0,
+      isNullable: 0,
+      order: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+    insert('Area', {
+      id: area.id,
+      whiteboardId: elsewhere,
+      name: 'squat area',
+      color: 'red',
+      positionX: 0,
+      positionY: 0,
+      width: 1,
+      height: 1,
+      memberTableIds: toDbJson([]),
+      createdAt: ts,
+      updatedAt: ts,
+    })
+
+    await restoreWhiteboardFromSnapshot(whiteboardId, payload, SYSTEM)
+
+    const tables = await findDiagramTablesByWhiteboardId(whiteboardId)
+    expect(tables).toHaveLength(2)
+    const users = tables.find((t) => t.name === 'users')!
+    const posts = tables.find((t) => t.name === 'posts')!
+    expect(users.id).not.toBe(t1.id)
+    expect(posts.id).toBe(t2.id)
+
+    const usersColumns = db
+      .prepare('SELECT "id" FROM "Column" WHERE "tableId" = ?')
+      .all(users.id)
+      .map((r) => r.id)
+    expect(usersColumns).toEqual([c1.id])
+    const postsColumns = db
+      .prepare('SELECT "id" FROM "Column" WHERE "tableId" = ?')
+      .all(posts.id)
+      .map((r) => r.id)
+    expect(postsColumns).toHaveLength(1)
+    expect(postsColumns[0]).not.toBe(c2.id)
+
+    const [restoredRel] = await findRelationshipsByWhiteboardId(whiteboardId)
+    expect(restoredRel.id).toBe(rel.id)
+    expect(restoredRel.sourceTableId).toBe(users.id)
+    expect(restoredRel.sourceColumnId).toBe(c1.id)
+    expect(restoredRel.targetTableId).toBe(posts.id)
+    expect(restoredRel.targetColumnId).toBe(postsColumns[0])
+
+    const [restoredArea] = await findAreasByWhiteboard(whiteboardId)
+    expect(restoredArea.id).not.toBe(area.id)
+    expect(restoredArea.memberTableIds.slice().sort()).toEqual(
+      [users.id, posts.id].sort(),
+    )
+
+    // The squatter's rows are untouched.
+    const squatTable = db
+      .prepare(
+        'SELECT "whiteboardId", "name" FROM "DiagramTable" WHERE "id" = ?',
+      )
+      .get(t1.id)
+    expect({ ...squatTable }).toEqual({
+      whiteboardId: elsewhere,
+      name: 'squat',
+    })
+    const squatColumn = db
+      .prepare('SELECT "tableId", "name" FROM "Column" WHERE "id" = ?')
+      .get(c2.id)
+    expect({ ...squatColumn }).toEqual({ tableId: t1.id, name: 'INJECTED' })
+    expect((await findAreaById(area.id))?.whiteboardId).toBe(elsewhere)
+  })
+
   it('restores whiteboard scalars (name, canvasState, textSource)', async () => {
     const whiteboardId = makeWhiteboardId()
     const payload = await captureWhiteboardState(whiteboardId)
     payload.whiteboard.name = 'Renamed Board'
     payload.whiteboard.textSource = 'erDiagram\n  users'
 
-    await restoreWhiteboardFromSnapshot(whiteboardId, payload)
+    await restoreWhiteboardFromSnapshot(whiteboardId, payload, SYSTEM)
 
-    const db = (await import('@/db')).db
     const row = db
       .prepare('SELECT * FROM "Whiteboard" WHERE "id" = ?')
       .get(whiteboardId) as any
@@ -313,7 +443,7 @@ describe('restoreWhiteboardFromSnapshot', () => {
     ;(globalThis as any).__FORCE_INSERT_FAIL_TABLE__ = 'Relationship'
 
     await expect(
-      restoreWhiteboardFromSnapshot(whiteboardId, payload),
+      restoreWhiteboardFromSnapshot(whiteboardId, payload, SYSTEM),
     ).rejects.toThrow('Simulated write failure')
 
     delete (globalThis as any).__FORCE_INSERT_FAIL_TABLE__
@@ -378,10 +508,13 @@ describe('UNIT-06: restore round-trip — the only test that catches a missing w
     const { updateShape } = await import('./shape')
     await updateShape(shape.id, { positionX: 12345 })
     const { updateArea } = await import('./area')
-    await updateArea(area.id, { name: 'Renamed while dirty' })
-    await createDiagramTable({ whiteboardId, name: 'dirty_extra_table' })
+    await updateArea(area.id, { name: 'Renamed while dirty' }, SYSTEM)
+    await createDiagramTable(
+      { whiteboardId, name: 'dirty_extra_table' },
+      SYSTEM,
+    )
 
-    await restoreWhiteboardFromSnapshot(whiteboardId, S1)
+    await restoreWhiteboardFromSnapshot(whiteboardId, S1, SYSTEM)
 
     const S2 = await captureWhiteboardState(whiteboardId)
 
@@ -409,7 +542,7 @@ describe('UNIT-07: legacy (pre-feature) snapshot payload restore (FR-035a — ma
     expect(await findConnectorsByWhiteboard(whiteboardId)).not.toHaveLength(0)
 
     await expect(
-      restoreWhiteboardFromSnapshot(whiteboardId, legacyPayload),
+      restoreWhiteboardFromSnapshot(whiteboardId, legacyPayload, SYSTEM),
     ).resolves.not.toThrow()
 
     // Missing key reads as an empty collection: shapes/connectors are wiped,
@@ -423,5 +556,201 @@ describe('UNIT-07: legacy (pre-feature) snapshot payload restore (FR-035a — ma
     expect(tables.map((t) => t.id).sort()).toEqual([t1.id, t2.id].sort())
     const areas = await findAreasByWhiteboard(whiteboardId)
     expect(areas.map((a) => a.id)).toEqual([area.id])
+  })
+})
+
+describe('restore of a cross-file table reference', () => {
+  /** A local board holding a reference to `orders` on a source board, wired to a local table. */
+  async function seedReference() {
+    const project = makeProject()
+    const local = makeWhiteboard({ projectId: project.id, name: 'Local' })
+    const source = makeWhiteboard({ projectId: project.id, name: 'Billing' })
+    const orders = makeTable({ whiteboardId: source.id, name: 'orders' })
+    const ordersId = makeColumn({
+      tableId: orders.id,
+      name: 'id',
+      isPrimaryKey: true,
+      order: 0,
+    })
+    const ordersCustomer = makeColumn({
+      tableId: orders.id,
+      name: 'customer_id',
+      order: 1,
+    })
+    const ref = await createTableReference(
+      {
+        whiteboardId: local.id,
+        sourceWhiteboardId: source.id,
+        sourceTableId: orders.id,
+        sourceColumnIds: [ordersId.id, ordersCustomer.id],
+        positionX: 10,
+        positionY: 20,
+      },
+      SYSTEM,
+    )
+    const invoices = await createDiagramTable(
+      {
+        whiteboardId: local.id,
+        name: 'invoices',
+        positionX: 0,
+        positionY: 0,
+      },
+      SYSTEM,
+    )
+    const invoiceCol = await createColumn(
+      {
+        tableId: invoices.id,
+        name: 'order_id',
+        dataType: 'uuid',
+        isPrimaryKey: false,
+        isForeignKey: true,
+        isUnique: false,
+        isNullable: false,
+        order: 0,
+      },
+      SYSTEM,
+    )
+    const stubId = ref.columns.find((c) => c.sourceColumnId === ordersId.id)!
+    const rel = await createRelationship(
+      {
+        whiteboardId: local.id,
+        sourceTableId: ref.table.id,
+        targetTableId: invoices.id,
+        sourceColumnId: stubId.id,
+        targetColumnId: invoiceCol.id,
+        cardinality: 'ONE_TO_MANY',
+      },
+      SYSTEM,
+    )
+    return { local, source, orders, ordersId, ordersCustomer, ref, rel }
+  }
+
+  /** Mimic storage: createWhiteboardSnapshot -> findSnapshotById round-trips JSON. */
+  async function snapshotOf(whiteboardId: string) {
+    const created = await createWhiteboardSnapshot({
+      whiteboardId,
+      label: null,
+      createdByUserId: null,
+      isAuto: false,
+      payload: await captureWhiteboardState(whiteboardId),
+    })
+    return (await findSnapshotById(created.id))!.payload
+  }
+
+  it('keeps the reference fields and resolves the node live after a restore', async () => {
+    const { local, source, orders, ordersId, ordersCustomer, ref, rel } =
+      await seedReference()
+    const payload = await snapshotOf(local.id)
+    // Capture already carries the reference fields; only restore dropped them.
+    const captured = payload.tables.find((t) => t.id === ref.table.id)!
+    expect(captured.sourceTableId).toBe(orders.id)
+    expect(captured.columns.map((c) => c.sourceColumnId)).toContain(ordersId.id)
+
+    await restoreWhiteboardFromSnapshot(local.id, payload, SYSTEM)
+
+    const tables = await findDiagramTablesByWhiteboardId(local.id)
+    const restoredRef = tables.find((t) => t.name === ref.table.name)!
+    expect(restoredRef.id).toBe(ref.table.id)
+    expect(isTableReference(restoredRef)).toBe(true)
+    expect(restoredRef.sourceWhiteboardId).toBe(source.id)
+    expect(restoredRef.sourceTableId).toBe(orders.id)
+    const stubs = await findColumnsByTableId(restoredRef.id)
+    expect(stubs.map((c) => c.sourceColumnId).sort()).toEqual(
+      [ordersId.id, ordersCustomer.id].sort(),
+    )
+
+    const [resolved] = await resolveTableReferences(local.id)
+    expect(resolved.missing).toBe(false)
+    expect(resolved.columns.map((c) => c.missing)).toEqual([false, false])
+
+    const [restoredRel] = await findRelationshipsByWhiteboardId(local.id)
+    expect(restoredRel.id).toBe(rel.id)
+    expect(restoredRel.sourceTableId).toBe(restoredRef.id)
+  })
+
+  it('leaves the source board untouched and does not remap source ids when the reference node itself is restored under fresh ids', async () => {
+    const { local, source, orders, ordersId, ref, rel } = await seedReference()
+    const payload = await snapshotOf(local.id)
+
+    // Free the ids, then let another board claim the reference node's table
+    // id and its stub column ids (the squatter case the backstop handles).
+    db.prepare('DELETE FROM "DiagramTable" WHERE "whiteboardId" = ?').run(
+      local.id,
+    )
+    db.exec('DELETE FROM "RetiredId"')
+    const elsewhere = makeWhiteboardId()
+    const ts = nowMs()
+    insert('DiagramTable', {
+      id: ref.table.id,
+      whiteboardId: elsewhere,
+      name: 'squat',
+      createdAt: ts,
+      updatedAt: ts,
+    })
+    for (const stub of ref.columns) {
+      insert('Column', {
+        id: stub.id,
+        tableId: ref.table.id,
+        name: `INJECTED-${stub.id}`,
+        dataType: 'text',
+        isPrimaryKey: 0,
+        isForeignKey: 0,
+        isUnique: 0,
+        isNullable: 0,
+        order: 9,
+        createdAt: ts,
+        updatedAt: ts,
+      })
+    }
+
+    await restoreWhiteboardFromSnapshot(local.id, payload, SYSTEM)
+
+    const restoredRef = (await findDiagramTablesByWhiteboardId(local.id)).find(
+      (t) => t.name === ref.table.name,
+    )!
+    expect(restoredRef.id).not.toBe(ref.table.id)
+    expect(restoredRef.sourceWhiteboardId).toBe(source.id)
+    expect(restoredRef.sourceTableId).toBe(orders.id)
+    const stubs = await findColumnsByTableId(restoredRef.id)
+    expect(stubs.every((c) => !ref.columns.some((o) => o.id === c.id))).toBe(
+      true,
+    )
+    expect(stubs.map((c) => c.sourceColumnId)).toContain(ordersId.id)
+
+    const [resolved] = await resolveTableReferences(local.id)
+    expect(resolved.missing).toBe(false)
+    expect(resolved.columns.every((c) => !c.missing)).toBe(true)
+
+    const [restoredRel] = await findRelationshipsByWhiteboardId(local.id)
+    expect(restoredRel.id).toBe(rel.id)
+    expect(restoredRel.sourceTableId).toBe(restoredRef.id)
+    expect(stubs.map((c) => c.id)).toContain(restoredRel.sourceColumnId)
+
+    expect((await findDiagramTablesByWhiteboardId(source.id))[0].id).toBe(
+      orders.id,
+    )
+  })
+
+  it('restores a snapshot taken before reference fields were captured as a plain table', async () => {
+    const { local, ref } = await seedReference()
+    const payload = await snapshotOf(local.id)
+    for (const table of payload.tables) {
+      delete (table as Record<string, unknown>).sourceWhiteboardId
+      delete (table as Record<string, unknown>).sourceTableId
+      for (const column of table.columns) {
+        delete (column as Record<string, unknown>).sourceColumnId
+      }
+    }
+
+    await restoreWhiteboardFromSnapshot(local.id, payload, SYSTEM)
+
+    const restored = (await findDiagramTablesByWhiteboardId(local.id)).find(
+      (t) => t.id === ref.table.id,
+    )!
+    expect(restored.sourceWhiteboardId).toBeNull()
+    expect(restored.sourceTableId).toBeNull()
+    expect(isTableReference(restored)).toBe(false)
+    const stubs = await findColumnsByTableId(restored.id)
+    expect(stubs.every((c) => c.sourceColumnId === null)).toBe(true)
   })
 })

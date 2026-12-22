@@ -13,39 +13,111 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import { chromium } from '@playwright/test'
-import { BASE_URL, E2E_USER, STORAGE_STATE } from './fixtures'
+import { E2E_USER, E2E_VIEWER_USER } from './fixtures'
 import { signIn } from './helpers'
-import type { BrowserContext, FullConfig } from '@playwright/test'
+import {
+  slotDbPath,
+  slotPorts,
+  slotStorageState,
+  slotViewerStorageState,
+  usesExternalServer,
+  workerCount,
+} from './worker-slot'
+import type { BrowserContext, FullConfig, Page } from '@playwright/test'
 
-export default async function globalSetup(_config: FullConfig) {
-  // 1. Seed via Bun.
-  execFileSync('bun', ['run', 'e2e/seed.ts'], { stdio: 'inherit' })
-
-  // 2. Log in and capture the session cookie.
+export default async function globalSetup(config: FullConfig) {
+  // A --workers flag above the slot count would send workers to stacks that
+  // do not exist. Set E2E_WORKERS instead.
+  if (config.workers > workerCount()) {
+    throw new Error(
+      `e2e global-setup: ${config.workers} workers requested but only ${workerCount()} stacks are configured. Set E2E_WORKERS=${config.workers} instead of --workers.`,
+    )
+  }
   mkdirSync('e2e/.auth', { recursive: true })
+
+  if (usesExternalServer()) {
+    // One external server, one database (E2E_DB_PATH or data/app.db), one login.
+    await seedAndLogin(
+      process.env.E2E_BASE_URL as string,
+      slotStorageState(0),
+      slotViewerStorageState(0),
+      process.env,
+    )
+    return
+  }
+
+  // One stack per worker slot, each with its own database and saved login.
+  for (let i = 0; i < workerCount(); i++) {
+    await seedAndLogin(
+      `http://localhost:${slotPorts(i).web}`,
+      slotStorageState(i),
+      slotViewerStorageState(i),
+      { ...process.env, E2E_DB_PATH: slotDbPath(i) },
+    )
+  }
+}
+
+async function seedAndLogin(
+  baseUrl: string,
+  storageStatePath: string,
+  viewerStatePath: string,
+  env: NodeJS.ProcessEnv,
+) {
+  // 1. Seed via Bun. seed-stress.ts creates the VIEWER user (seed.ts does not).
+  execFileSync('bun', ['run', 'e2e/seed.ts'], { stdio: 'inherit', env })
+  execFileSync('bun', ['run', 'e2e/seed-stress.ts'], { stdio: 'inherit', env })
+
+  // 2. Log each user in ONCE and save the session. Specs reuse these files
+  // instead of logging in per test: /login allows 30 attempts per 15 min per
+  // IP, and in dev every client shares one bucket per server process.
+  await loginAndSaveState(baseUrl, E2E_USER, storageStatePath)
+  await loginAndSaveState(baseUrl, E2E_VIEWER_USER, viewerStatePath)
+}
+
+async function loginAndSaveState(
+  baseUrl: string,
+  user: { email: string; password: string },
+  storageStatePath: string,
+) {
   const browser = await chromium.launch()
   const context = await browser.newContext()
+  await context.addInitScript(() => {
+    localStorage.setItem('fields-window-tour-seen', 'true')
+  })
   const page = await context.newPage()
 
-  await signIn(page, E2E_USER, { base: BASE_URL })
+  await signIn(page, user, { base: baseUrl })
 
   // Wait until the HttpOnly session cookie exists (independent of any redirect).
-  await expectSessionCookie(context)
+  await expectSessionCookie(context, page)
 
-  await context.storageState({ path: STORAGE_STATE })
+  await context.storageState({ path: storageStatePath })
   await browser.close()
 }
 
-async function expectSessionCookie(context: BrowserContext) {
-  const deadline = Date.now() + 15_000
-  while (Date.now() < deadline) {
+async function expectSessionCookie(context: BrowserContext, page: Page) {
+  // Monotonic clock on purpose. `Date.now()` is the wall clock, and a wall
+  // clock that steps forward (WSL2 on this machine steps +15 s and back every
+  // few seconds) ends a 15 s deadline at once, while the login is still
+  // running ("Signing in...") and has set no cookie yet.
+  const deadline = performance.now() + 15_000
+  while (performance.now() < deadline) {
     const cookies = await context.cookies()
-    if (cookies.some((c) => c.name === 'session_token' && c.value.length > 0)) {
+    const cookieName =
+      new URL(page.url()).protocol === 'https:'
+        ? '__Host-session_token'
+        : 'session_token'
+    if (cookies.some((c) => c.name === cookieName && c.value.length > 0)) {
       return
     }
     await new Promise((r) => setTimeout(r, 250))
   }
+  // Say what the page showed (for example the IP rate limit's "Too many
+  // attempts") so a refused login does not read as a mystery.
+  const shown = await page
+    .evaluate(() => document.body.innerText.slice(0, 400))
+    .catch(() => '(page unreadable)')
   throw new Error(
-    'e2e global-setup: session_token cookie was never set after login',
+    `e2e global-setup: session_token cookie was never set after login. Page ${page.url()} showed: ${JSON.stringify(shown)}`,
   )
 }

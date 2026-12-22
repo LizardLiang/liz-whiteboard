@@ -56,6 +56,11 @@ const FloatType = createToken({ name: 'FloatType', pattern: /float/ })
 const SerialType = createToken({ name: 'SerialType', pattern: /serial/ })
 const MoneyType = createToken({ name: 'MoneyType', pattern: /money/ })
 const StringType = createToken({ name: 'StringType', pattern: /string/ })
+const NVarcharType = createToken({
+  name: 'NVarcharType',
+  pattern: /nvarchar/,
+})
+const NCharType = createToken({ name: 'NCharType', pattern: /nchar/ })
 const VarcharType = createToken({ name: 'VarcharType', pattern: /varchar/ })
 const CharType = createToken({ name: 'CharType', pattern: /char/ })
 const TextType = createToken({ name: 'TextType', pattern: /text/ })
@@ -187,6 +192,8 @@ const allTokens = [
   SerialType,
   MoneyType,
   StringType,
+  NVarcharType,
+  NCharType,
   VarcharType,
   CharType,
   TextType,
@@ -289,6 +296,8 @@ class DiagramParser extends CstParser {
       { ALT: () => this.CONSUME(SerialType) },
       { ALT: () => this.CONSUME(MoneyType) },
       { ALT: () => this.CONSUME(StringType) },
+      { ALT: () => this.CONSUME(NVarcharType) },
+      { ALT: () => this.CONSUME(NCharType) },
       { ALT: () => this.CONSUME(VarcharType) },
       { ALT: () => this.CONSUME(CharType) },
       { ALT: () => this.CONSUME(TextType) },
@@ -475,6 +484,8 @@ class DiagramVisitor extends BaseCstVisitor {
     if (ctx.SerialType) return 'serial'
     if (ctx.MoneyType) return 'money'
     if (ctx.StringType) return 'string'
+    if (ctx.NVarcharType) return 'nvarchar'
+    if (ctx.NCharType) return 'nchar'
     if (ctx.VarcharType) return 'varchar'
     if (ctx.CharType) return 'char'
     if (ctx.TextType) return 'text'

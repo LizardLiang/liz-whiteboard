@@ -60,6 +60,8 @@ const postgresTypes: Record<string, string> = {
   string: 'VARCHAR',
   char: 'CHAR', // approximate mapping (generic char with no length on the Column model)
   varchar: 'VARCHAR',
+  nvarchar: 'VARCHAR',
+  nchar: 'CHAR',
   text: 'TEXT',
   boolean: 'BOOLEAN',
   bit: 'BIT', // approximate mapping (generic bit with no length defaults to BIT(1))
@@ -88,6 +90,8 @@ const mysqlTypes: Record<string, string> = {
   string: 'VARCHAR(255)',
   char: 'CHAR(1)', // approximate mapping (generic char with no length on the Column model)
   varchar: 'VARCHAR(255)',
+  nvarchar: 'VARCHAR(255)',
+  nchar: 'CHAR(1)',
   text: 'TEXT',
   boolean: 'TINYINT(1)',
   bit: 'BIT(1)',
@@ -116,6 +120,8 @@ const mssqlTypes: Record<string, string> = {
   string: 'NVARCHAR(255)',
   char: 'NCHAR(1)', // approximate mapping (generic char with no length on the Column model)
   varchar: 'NVARCHAR(255)',
+  nvarchar: 'NVARCHAR(255)',
+  nchar: 'NCHAR(1)',
   text: 'NVARCHAR(MAX)',
   boolean: 'BIT',
   bit: 'BIT',

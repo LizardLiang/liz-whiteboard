@@ -73,9 +73,9 @@ const makeEdge = (
 })
 
 describe('useTableMutations', () => {
-  let setNodes: Mock<(...args: Array<any>) => any>
-  let setEdges: Mock<(...args: Array<any>) => any>
-  let emitTableDelete: Mock<(...args: Array<any>) => any>
+  let setNodes: Mock
+  let setEdges: Mock
+  let emitTableDelete: Mock
   let nodes: Array<TableNodeType>
   let edges: Array<RelationshipEdgeType>
 
@@ -277,8 +277,7 @@ describe('useTableMutations', () => {
 
     expect(toast.error).toHaveBeenCalled()
     // Toast message should contain failure language
-    const callArgs = (toast.error as Mock<(...args: Array<any>) => any>).mock
-      .calls[0]
+    const callArgs = (toast.error as Mock).mock.calls[0]
     expect(typeof callArgs[0] === 'string' && callArgs[0].length > 0).toBe(true)
   })
 
@@ -375,7 +374,7 @@ describe('useTableMutations', () => {
   // useColumnMutations.updateColumn.
   // -------------------------------------------------------------------------
   describe('updateTable', () => {
-    let emitTableUpdate: Mock<(...args: Array<any>) => any>
+    let emitTableUpdate: Mock
 
     beforeEach(() => {
       emitTableUpdate = vi.fn()
@@ -517,6 +516,119 @@ describe('useTableMutations', () => {
       ).toBeNull()
     })
 
+    it('rename: optimistically sets the name, and a rejected rename rolls it back', () => {
+      const before = nodes.find((n) => n.id === 'tbl-001')?.data.table.name
+      const { result } = renderHook(() =>
+        useTableMutations(
+          setNodes,
+          setEdges,
+          emitTableDelete,
+          true,
+          emitTableUpdate,
+        ),
+      )
+
+      act(() => {
+        result.current.updateTable('tbl-001', { name: 'renamed' })
+      })
+      expect(nodes.find((n) => n.id === 'tbl-001')?.data.table.name).toBe(
+        'renamed',
+      )
+      expect(emitTableUpdate).toHaveBeenCalledWith(
+        'tbl-001',
+        { name: 'renamed' },
+        expect.any(Function),
+      )
+
+      act(() => {
+        result.current.onTableUpdateError({
+          event: 'table:update',
+          tableId: 'tbl-001',
+          error: 'DUPLICATE_NAME',
+          message: 'A table named "renamed" already exists on this whiteboard',
+        })
+      })
+      expect(nodes.find((n) => n.id === 'tbl-001')?.data.table.name).toBe(
+        before,
+      )
+      expect(toast.error).toHaveBeenCalledWith(
+        'A table named "renamed" already exists on this whiteboard',
+      )
+    })
+
+    it('rename: starts an overlay edit, settles it on the ack, and settles a rejected edit with the previous name', () => {
+      const port = {
+        begin: vi.fn(() => 7),
+        settle: vi.fn(),
+      }
+      const { result } = renderHook(() =>
+        useTableMutations(
+          setNodes,
+          setEdges,
+          emitTableDelete,
+          true,
+          emitTableUpdate,
+          port,
+        ),
+      )
+      const before = nodes.find((n) => n.id === 'tbl-001')?.data.table.name
+
+      act(() => {
+        result.current.updateTable('tbl-001', { name: 'renamed' })
+      })
+      expect(port.begin).toHaveBeenCalledWith('tbl-001', { name: 'renamed' })
+
+      act(() => {
+        result.current.onTableUpdateError({
+          event: 'table:update',
+          tableId: 'tbl-001',
+        })
+      })
+      expect(port.settle).toHaveBeenLastCalledWith(
+        7,
+        'tbl-001',
+        false,
+        { name: 'renamed' },
+        { name: before },
+      )
+
+      const ack = emitTableUpdate.mock.calls.at(-1)?.[2] as (
+        ok: boolean,
+      ) => void
+      ack(true)
+      expect(port.settle).toHaveBeenLastCalledWith(
+        7,
+        'tbl-001',
+        true,
+        { name: 'renamed' },
+        { name: before },
+      )
+    })
+
+    it('rename: an older edit ack does not clear a newer edit rollback slot', () => {
+      let id = 0
+      const port = { begin: vi.fn(() => ++id), settle: vi.fn() }
+      const { result } = renderHook(() =>
+        useTableMutations(
+          setNodes,
+          setEdges,
+          emitTableDelete,
+          true,
+          emitTableUpdate,
+          port,
+        ),
+      )
+      act(() => {
+        result.current.updateTable('tbl-001', { name: 'first' })
+        result.current.updateTable('tbl-001', { name: 'second' })
+      })
+      const ackFirst = emitTableUpdate.mock.calls[0]?.[2] as (
+        ok: boolean,
+      ) => void
+      ackFirst(true)
+      expect(result.current.pendingMutations.current.has('tbl-001')).toBe(true)
+    })
+
     it('TC-TU-06: onTableUpdateError shows a toast error', () => {
       const { result } = renderHook(() =>
         useTableMutations(
@@ -620,6 +732,62 @@ describe('useTableMutations', () => {
       })
 
       expect(result.current.pendingMutations.current.has('tbl-001')).toBe(false)
+    })
+  })
+
+  describe('table edit overlay on delete', () => {
+    const port = () => {
+      const dropped = { entries: undefined, acks: [] }
+      return {
+        dropped,
+        port: {
+          begin: vi.fn(() => 1),
+          settle: vi.fn(),
+          drop: vi.fn(() => dropped),
+          restore: vi.fn(),
+        },
+      }
+    }
+
+    it('drops the overlay entries when the table is deleted', () => {
+      const { port: p } = port()
+      const { result } = renderHook(() =>
+        useTableMutations(setNodes, setEdges, emitTableDelete, true, null, p),
+      )
+
+      act(() => result.current.deleteTable('tbl-001'))
+
+      expect(p.drop).toHaveBeenCalledWith('tbl-001')
+      expect(p.restore).not.toHaveBeenCalled()
+    })
+
+    it('restores the dropped entries when the server refuses the delete', () => {
+      const { port: p, dropped } = port()
+      const { result } = renderHook(() =>
+        useTableMutations(setNodes, setEdges, emitTableDelete, true, null, p),
+      )
+      act(() => result.current.deleteTable('tbl-001'))
+
+      act(() =>
+        result.current.onTableError({
+          event: 'table:delete',
+          tableId: 'tbl-001',
+        }),
+      )
+
+      expect(p.restore).toHaveBeenCalledWith('tbl-001', dropped)
+      expect(nodes.find((n) => n.id === 'tbl-001')).toBeDefined()
+    })
+
+    it('drops nothing when not connected', () => {
+      const { port: p } = port()
+      const { result } = renderHook(() =>
+        useTableMutations(setNodes, setEdges, emitTableDelete, false, null, p),
+      )
+
+      act(() => result.current.deleteTable('tbl-001'))
+
+      expect(p.drop).not.toHaveBeenCalled()
     })
   })
 })

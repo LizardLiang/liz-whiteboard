@@ -17,6 +17,7 @@
 //   canvasBoard       — the editor board. Every mutating test uses it.
 //   canvasViewerBoard — read-only gate only. Kept separate so the VIEWER
 //                       assertions can never race a mutating test.
+import './busy-report'
 import { Database } from 'bun:sqlite'
 import { IDS } from './fixtures'
 
@@ -31,7 +32,10 @@ db.exec('PRAGMA foreign_keys = ON')
 // This script re-seeds once per test, unlike the once-per-file seed.ts, which
 // raises real contention odds against the live dev server's own WAL writer.
 // busy_timeout makes SQLite retry internally instead of throwing SQLITE_BUSY.
-db.exec('PRAGMA busy_timeout = 5000')
+// busy_timeout is 30 s, not 5 s: a full run saw this script throw SQLITE_BUSY after
+// exactly ~5 s, so something held the write lock longer than 5 s (the holder was
+// not identified). A longer wait rides that out; a lock that never clears still fails.
+db.exec('PRAGMA busy_timeout = 30000')
 const now = Date.now()
 
 // ── Wipe prior rows on the fixed ids (defensive, mirrors seed-shapes.ts) ────
@@ -304,8 +308,9 @@ element({
 // ── grouping board (canvas-element-grouping tactical plan, Wave 8) ─────────
 //
 // `canvasGroupRectA`/`canvasGroupRectB` side by side, bound into
-// `canvasGroup` — the frame is the members' own tight union (A8), stored
-// explicitly rather than derived, and its zIndex sits ONE BELOW its lowest
+// `canvasGroup` — the frame is the members' union plus the 24px fit padding
+// (group-fit.ts), so loading the board refits nothing, and its zIndex sits
+// ONE BELOW its lowest
 // member's (mirrors `groupSelection`'s own invariant, so hit-testing a
 // member does not get shadowed by the group's own frame).
 element({
@@ -334,10 +339,10 @@ element({
   id: IDS.canvasGroup,
   boardId: IDS.canvasGroupBoard,
   kind: 'group',
-  x: 300,
-  y: 300,
-  w: 400,
-  h: 100,
+  x: 276,
+  y: 276,
+  w: 448,
+  h: 148,
   text: null,
   zIndex: 0,
   childIds: [IDS.canvasGroupRectA, IDS.canvasGroupRectB],
@@ -389,10 +394,9 @@ element({
 
 // A TWO-LEVEL nested group — `canvasGroupOuter` -> `canvasGroupInner` ->
 // {canvasGroupInnerA, canvasGroupInnerB} — the one fixture the "ungroup
-// dissolves exactly one level" test needs. `canvasGroupOuter`'s frame is the
-// SAME rect as `canvasGroupInner`'s (a group containing only one group has
-// no wider bounds to unify) — realistic, since `boundsOfMany` on a
-// single-group selection always produces exactly this.
+// dissolves exactly one level" test needs. Each frame is its content plus
+// the 24px fit padding: `canvasGroupInner` around its two rects,
+// `canvasGroupOuter` around `canvasGroupInner`'s frame.
 element({
   id: IDS.canvasGroupInnerA,
   boardId: IDS.canvasGroupBoard,
@@ -419,10 +423,10 @@ element({
   id: IDS.canvasGroupInner,
   boardId: IDS.canvasGroupBoard,
   kind: 'group',
-  x: 300,
-  y: 700,
-  w: 320,
-  h: 80,
+  x: 276,
+  y: 676,
+  w: 368,
+  h: 128,
   text: null,
   zIndex: 7,
   childIds: [IDS.canvasGroupInnerA, IDS.canvasGroupInnerB],
@@ -431,10 +435,10 @@ element({
   id: IDS.canvasGroupOuter,
   boardId: IDS.canvasGroupBoard,
   kind: 'group',
-  x: 300,
-  y: 700,
-  w: 320,
-  h: 80,
+  x: 252,
+  y: 652,
+  w: 416,
+  h: 176,
   text: null,
   zIndex: 6,
   childIds: [IDS.canvasGroupInner],

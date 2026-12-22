@@ -4,8 +4,19 @@
 import { Server as SocketIOServer } from 'socket.io'
 import { z } from 'zod'
 import type { Server as HTTPServer } from 'node:http'
-import type { CursorPosition } from '@/data/schema'
+import type { AreaBounds, CursorPosition } from '@/data/schema'
 import type { EffectiveRole } from '@/data/permission'
+import type { ChangeContext } from '@/lib/schema-changelog'
+import { clientErrorMessage } from '@/lib/client-error'
+import {
+  SYSTEM,
+  acceptBatchId,
+  batchIdSchema,
+  ensureBatch,
+  isSystemContext,
+  userContext,
+  withBatch,
+} from '@/lib/schema-changelog'
 import {
   createCollaborationSession,
   deleteCollaborationSession,
@@ -34,6 +45,7 @@ import {
   updateTableSchema,
 } from '@/data/schema'
 import {
+  DuplicateTableNameError,
   createDiagramTable,
   deleteDiagramTable,
   findDiagramTableById,
@@ -43,6 +55,7 @@ import {
   updateDiagramTablePosition,
 } from '@/data/diagram-table'
 import { findWhiteboardByIdWithDiagram } from '@/data/whiteboard'
+import { ALREADY_EXISTS, AlreadyExistsError } from '@/data/already-exists'
 import {
   createArea,
   deleteArea,
@@ -59,11 +72,13 @@ import {
   findConnectorById,
 } from '@/data/connector'
 import {
+  cascadeSourceColumnIds,
   createColumn,
   deleteColumn,
   duplicateColumn,
   findColumnById,
   findColumnsByTableId,
+  foreignKeyStates,
   reorderColumns,
   updateColumn,
 } from '@/data/column'
@@ -100,12 +115,25 @@ import { getWhiteboardProjectId } from '@/data/resolve-project'
 import { setupCanvasNamespace } from '@/lib/canvas-board/handlers'
 import { setupIssueNamespace } from '@/lib/issue-board/handlers'
 import { startAttachmentSweep } from '@/lib/issue-attachments/sweep'
+import {
+  guardSocketHandlers,
+  safeConnectionHandler,
+} from '@/lib/socket-safe'
+import { startSessionSweep } from '@/lib/auth/session-sweep'
+import { admitUserConnection, refuseConnection } from '@/lib/socket-rate-limit'
 import { db } from '@/db'
 import {
   CONNECTED_EVENT,
   SERVER_ERROR_EVENT,
   SESSION_EXPIRED_EVENT,
 } from '@/lib/socket-protocol'
+import {
+  createEventLimiter,
+  cursorPayloadSchema,
+  findForeignAreaIds,
+  findForeignTableIds,
+  tableMovePayloadSchema,
+} from '@/lib/socket-payload'
 
 // ---------------------------------------------------------------------------
 // FR-022 — Sender acknowledgement type
@@ -125,17 +153,92 @@ type AckResult =
         columns?: number
         connectors?: number
       }
+      /** Columns whose `isForeignKey` flag the write changed. */
+      columnUpdates?: Array<ForeignKeyState>
     }
   | {
       ok: false
       code:
         | 'VALIDATION_ERROR'
+        | typeof ALREADY_EXISTS
         | 'NOT_FOUND'
         | 'FORBIDDEN'
         | 'SESSION_EXPIRED'
         | 'INTERNAL_ERROR'
       message: string
     }
+
+/**
+ * The failure code of a create handler. A create that names an id a row on
+ * this whiteboard already has is `ALREADY_EXISTS`: refused, the stored row
+ * unchanged. An id held on another whiteboard is refused with the generic
+ * failure, like any other failed create (src/data/already-exists.ts).
+ */
+function createFailureCode(
+  error: unknown,
+): typeof ALREADY_EXISTS | 'VALIDATION_ERROR' {
+  return error instanceof AlreadyExistsError
+    ? ALREADY_EXISTS
+    : 'VALIDATION_ERROR'
+}
+
+/**
+ * Tell the other clients about a create that is already committed. A throw
+ * from the broadcast is logged and swallowed: it must not turn the ack of a
+ * stored row into a failure, because a caller that reads the failure as "not
+ * stored" would send the create again.
+ */
+function broadcastCommitted(event: string, emit: () => void): void {
+  try {
+    emit()
+  } catch (error) {
+    console.error(`Failed to broadcast ${event}:`, error)
+  }
+}
+
+type ForeignKeyState = ReturnType<typeof foreignKeyStates>[number]
+
+/**
+ * Tell every client that a relationship write changed a column's
+ * `isForeignKey` flag, in the shape of a `column:updated` broadcast. Peers get
+ * the sender's id as `updatedBy`. The sender gets the same event under
+ * `updatedBy: 'system'`, so its client does not skip it as its own echo.
+ */
+function emitForeignKeyChanges(
+  socket: {
+    emit: (e: string, p: any) => void
+    broadcast: { emit: (e: string, p: any) => void }
+  },
+  userId: string,
+  states: Array<ForeignKeyState>,
+): void {
+  broadcastCommitted('column:updated', () => {
+    for (const state of states) {
+      socket.broadcast.emit('column:updated', { ...state, updatedBy: userId })
+      socket.emit('column:updated', { ...state, updatedBy: 'system' })
+    }
+  })
+}
+
+/**
+ * Report a failed create: log it, emit the `error` event and ack the failure
+ * with the code `createFailureCode` picks. `extra` adds fields to the `error`
+ * event only.
+ */
+function ackCreateFailure(
+  socket: { emit: (e: string, p: any) => void },
+  event: string,
+  noun: string,
+  error: unknown,
+  cb: ((res: AckResult) => void) | undefined,
+  extra: Record<string, unknown> = {},
+): void {
+  console.error(`Failed to create ${noun}:`, error)
+  const message = clientErrorMessage(error, `Failed to create ${noun}`)
+  const code = createFailureCode(error)
+  socket.emit('error', { event, error: code, message, ...extra })
+  cb?.({ ok: false, code, message })
+}
 
 /**
  * Ack callback payload for the area:move atomic-drag handler
@@ -232,6 +335,9 @@ export function initializeSocketIO(httpServer: HTTPServer): SocketIOServer {
   // Attachment storage directory + the 24 h staged-upload sweep.
   startAttachmentSweep()
 
+  // Delete expired login sessions at boot and hourly.
+  startSessionSweep()
+
   // Cleanup stale sessions every 5 minutes
   setInterval(
     async () => {
@@ -288,94 +394,103 @@ function setupWhiteboardNamespace(ioServer: SocketIOServer): void {
   // there is exactly one copy of them.
   whiteboardNsp.use(authenticateSocketHandshake)
 
-  whiteboardNsp.on('connection', async (socket) => {
-    // Extract whiteboard ID from namespace
-    const namespace = socket.nsp.name
-    const whiteboardId = namespace.replace('/whiteboard/', '')
+  whiteboardNsp.on(
+    'connection',
+    safeConnectionHandler(async (socket) => {
+      guardSocketHandlers(socket)
+      // Extract whiteboard ID from namespace
+      const namespace = socket.nsp.name
+      const whiteboardId = namespace.replace('/whiteboard/', '')
 
-    // userId is set by the io.use() handshake middleware (authenticated)
-    const userId = socket.data.userId as string
+      // userId is set by the io.use() handshake middleware (authenticated)
+      const userId = socket.data.userId as string
 
-    if (!userId) {
-      socket.disconnect(true)
-      return
-    }
+      if (!userId) {
+        socket.disconnect(true)
+        return
+      }
 
-    console.log(
-      `User ${userId} connected to whiteboard ${whiteboardId} (socket: ${socket.id})`,
-    )
+      if (!admitUserConnection(socket, userId)) {
+        refuseConnection(socket, userId)
+        return
+      }
 
-    // Authorization check: verify the user has at least VIEWER access to this
-    // whiteboard's project before creating any session or emitting any data.
-    // The io.use() handshake middleware only validates authentication, not
-    // project-level RBAC — any authenticated user could otherwise join any
-    // whiteboard's live collab namespace. Reuses whiteboardProjectIfRole (AD-1) so the
-    // emitted payload matches the canonical SEC-ERR-02 shape the client expects
-    // ({ code: 'FORBIDDEN', event, message }) and fail-closed behavior is shared
-    // with every other gated event.
-    const admitted = await admitSocket(socket, () =>
-      whiteboardProjectIfRole(socket, whiteboardId, 'connection', 'VIEWER'),
-    )
-    if (!admitted) return
+      console.log(
+        `User ${userId} connected to whiteboard ${whiteboardId} (socket: ${socket.id})`,
+      )
 
-    try {
-      // Create collaboration session
-      const session = await createCollaborationSession({
-        whiteboardId,
-        userId,
-        socketId: socket.id,
-      })
+      // Authorization check: verify the user has at least VIEWER access to this
+      // whiteboard's project before creating any session or emitting any data.
+      // The io.use() handshake middleware only validates authentication, not
+      // project-level RBAC — any authenticated user could otherwise join any
+      // whiteboard's live collab namespace. Reuses whiteboardProjectIfRole (AD-1)
+      // so the emitted payload matches the canonical SEC-ERR-02 shape the client
+      // expects ({ code: 'FORBIDDEN', event, message }) and fail-closed behavior
+      // is shared with every other gated event.
+      const admitted = await admitSocket(socket, () =>
+        whiteboardProjectIfRole(socket, whiteboardId, 'connection', 'VIEWER'),
+      )
+      if (!admitted) return
 
-      // Handle disconnection. Registered the moment the session row exists: a
-      // throw in anything below disconnects the socket, and this removes the
-      // row and tells the peers, instead of leaving ghost presence until the
-      // stale-session sweep.
-      socket.on('disconnect', async () => {
-        console.log(
-          `User ${userId} disconnected from whiteboard ${whiteboardId}`,
-        )
+      try {
+        // Create collaboration session
+        const session = await createCollaborationSession({
+          whiteboardId,
+          userId,
+          socketId: socket.id,
+        })
 
-        try {
-          await deleteCollaborationSession(socket.id)
-          socket.broadcast.emit('user:disconnected', { userId })
-        } catch (error) {
-          console.error('Failed to cleanup session on disconnect:', error)
-        }
-      })
+        // Handle disconnection. Registered the moment the session row exists: a
+        // throw in anything below disconnects the socket, and this removes the
+        // row and tells the peers, instead of leaving ghost presence until the
+        // stale-session sweep.
+        socket.on('disconnect', async () => {
+          console.log(
+            `User ${userId} disconnected from whiteboard ${whiteboardId}`,
+          )
 
-      // Get active collaborators
-      const activeUsers = await findActiveCollaborators(whiteboardId)
+          try {
+            await deleteCollaborationSession(socket.id)
+            socket.broadcast.emit('user:disconnected', { userId })
+          } catch (error) {
+            console.error('Failed to cleanup session on disconnect:', error)
+          }
+        })
 
-      // Notify other users of new connection
-      socket.broadcast.emit('user:connected', {
-        userId,
-        sessionId: session.id,
-      })
+        // Get active collaborators
+        const activeUsers = await findActiveCollaborators(whiteboardId)
 
-      // Setup event handlers
-      setupCollaborationEventHandlers(socket, whiteboardId, userId)
+        // Notify other users of new connection
+        socket.broadcast.emit('user:connected', {
+          userId,
+          sessionId: session.id,
+        })
 
-      // Last: the client flushes the writes it queued on this event, so every
-      // handler must exist and everything that can throw must have run.
-      // Packets sent earlier have no listener and are dropped.
-      socket.emit(CONNECTED_EVENT, {
-        sessionId: session.id,
-        activeUsers: activeUsers
-          .filter((s) => s.socketId !== socket.id)
-          .map((s) => ({
-            userId: s.userId,
-            cursor: s.cursor as CursorPosition | null,
-            lastActivityAt: s.lastActivityAt.toISOString(),
-          })),
-      })
-    } catch (error) {
-      console.error('Failed to setup collaboration session:', error)
-      // Past admission, so this is the server's fault (its database), not the
-      // user's access: the client reconnects instead of waiting on a reload.
-      socket.emit(SERVER_ERROR_EVENT)
-      socket.disconnect(true)
-    }
-  })
+        // Setup event handlers
+        setupCollaborationEventHandlers(socket, whiteboardId, userId)
+
+        // Last: the client flushes the writes it queued on this event, so every
+        // handler must exist and everything that can throw must have run.
+        // Packets sent earlier have no listener and are dropped.
+        socket.emit(CONNECTED_EVENT, {
+          sessionId: session.id,
+          activeUsers: activeUsers
+            .filter((s) => s.socketId !== socket.id)
+            .map((s) => ({
+              userId: s.userId,
+              cursor: s.cursor as CursorPosition | null,
+              lastActivityAt: s.lastActivityAt.toISOString(),
+            })),
+        })
+      } catch (error) {
+        console.error('Failed to setup collaboration session:', error)
+        // Past admission, so this is the server's fault (its database), not the
+        // user's access: the client reconnects instead of waiting on a reload.
+        socket.emit(SERVER_ERROR_EVENT)
+        socket.disconnect(true)
+      }
+    }),
+  )
 }
 
 async function safeUpdateSessionActivity(socketId: string): Promise<void> {
@@ -415,15 +530,41 @@ async function denyIfInsufficientPermission(
 }
 
 /**
- * Setup event handlers for collaboration events
+ * Setup event handlers for collaboration events. Exported so tests drive the
+ * real handlers rather than a copy of them.
  */
-function setupCollaborationEventHandlers(
+export function setupCollaborationEventHandlers(
   socket: any,
   whiteboardId: string,
   userId: string,
 ): void {
+  // The change log's actor, built once per socket. `data.viaAgent` is set by
+  // the handshake: true on the MCP JWT path, false for the browser cookie path.
+  const baseCtx = userContext(whiteboardId, userId, {
+    viaAgent: socket.data?.viaAgent === true,
+  })
+  // A client may group writes by sending `batchId` (string, 64 characters at
+  // most); the server accepts it only when no other whiteboard or user owns it.
+  const ctxFor = (data: unknown): ChangeContext => {
+    const parsed = batchIdSchema.safeParse(
+      (data as { batchId?: unknown } | null | undefined)?.batchId,
+    )
+    return parsed.success && parsed.data !== undefined
+      ? acceptBatchId(baseCtx, parsed.data, 'agent-batch')
+      : baseCtx
+  }
+
   // Cursor update (throttled by client to 60Hz)
+  const allowCursor = createEventLimiter(60, 1000)
   socket.on('cursor:update', async (data: { x: number; y: number }) => {
+    if (isSessionExpired(socket)) {
+      socket.disconnect(true)
+      return
+    }
+    if (!allowCursor()) return
+    const cursor = cursorPayloadSchema.safeParse(data)
+    if (!cursor.success) return
+    data = cursor.data
     try {
       // Update cursor position in session
       await updateCollaborationSession(socket.id, {
@@ -443,6 +584,10 @@ function setupCollaborationEventHandlers(
 
   // Activity heartbeat
   socket.on('activity:heartbeat', async (_data: { action: string }) => {
+    if (isSessionExpired(socket)) {
+      socket.disconnect(true)
+      return
+    }
     try {
       await updateSessionActivity(socket.id)
     } catch (error) {
@@ -524,26 +669,20 @@ function setupCollaborationEventHandlers(
         })
 
         // Create table in database
-        const table = await createDiagramTable(validated)
+        const table = await createDiagramTable(validated, ctxFor(data))
 
         // Broadcast to other users
-        socket.broadcast.emit('table:created', {
-          ...table,
-          createdBy: userId,
-        })
+        broadcastCommitted('table:created', () =>
+          socket.broadcast.emit('table:created', {
+            ...table,
+            createdBy: userId,
+          }),
+        )
 
         // FR-022: ack to sender (MCP or any emitWithAck caller)
         cb?.({ ok: true, entity: table })
       } catch (error) {
-        console.error('Failed to create table:', error)
-        const message =
-          error instanceof Error ? error.message : 'Failed to create table'
-        socket.emit('error', {
-          event: 'table:create',
-          error: 'VALIDATION_ERROR',
-          message,
-        })
-        cb?.({ ok: false, code: 'VALIDATION_ERROR', message })
+        ackCreateFailure(socket, 'table:create', 'table', error, cb)
         return
       }
       await safeUpdateSessionActivity(socket.id)
@@ -619,6 +758,22 @@ function setupCollaborationEventHandlers(
         return
       }
 
+      const movePayload = tableMovePayloadSchema.safeParse(data)
+      if (!movePayload.success) {
+        socket.emit('error', {
+          event: 'table:move',
+          error: 'VALIDATION_ERROR',
+          message: 'Invalid table:move payload',
+        })
+        cb?.({
+          ok: false,
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid table:move payload',
+        })
+        return
+      }
+      data = movePayload.data
+
       try {
         // Ownership check: verify table belongs to this whiteboard (IDOR prevention)
         const table = await findDiagramTableById(data.tableId)
@@ -662,10 +817,12 @@ function setupCollaborationEventHandlers(
         //               DB value without broadcasting, so all clients converge.
         const isInit = Boolean(data.isInit)
         if (isInit) {
+          // SYSTEM context: the first-position write is the server placing a new table, so it logs no event.
           const { changes, row } = await initDiagramTablePosition(
             data.tableId,
             data.positionX,
             data.positionY,
+            SYSTEM,
           )
           if (changes > 0) {
             // This client won the race — broadcast so other clients update.
@@ -703,6 +860,7 @@ function setupCollaborationEventHandlers(
           data.tableId,
           data.positionX,
           data.positionY,
+          ctxFor(data),
         )
 
         // Broadcast to other users
@@ -751,6 +909,7 @@ function setupCollaborationEventHandlers(
         positionX: number
         positionY: number
       }>
+      areas?: Array<AreaBounds>
       userId: string
     }) => {
       // Standard auth prelude — matches every other handler in this file (Apollo R2-1).
@@ -777,6 +936,38 @@ function setupCollaborationEventHandlers(
           event: 'table:move:bulk',
           error: 'VALIDATION_ERROR',
           message: 'Invalid table:move:bulk payload',
+        })
+        return
+      }
+
+      // Every table must belong to this board: otherwise a client could move
+      // another board's tables on its collaborators' canvases.
+      if (
+        findForeignTableIds(
+          whiteboardId,
+          parsed.data.positions.map((p) => p.tableId),
+        ).length > 0
+      ) {
+        socket.emit('error', {
+          event: 'table:move:bulk',
+          error: 'FORBIDDEN',
+          message: 'Table does not belong to this whiteboard',
+        })
+        return
+      }
+
+      // Every area must belong to this board too: otherwise a client could
+      // resize another board's areas on its collaborators' canvases.
+      if (
+        findForeignAreaIds(
+          whiteboardId,
+          (parsed.data.areas ?? []).map((a) => a.id),
+        ).length > 0
+      ) {
+        socket.emit('error', {
+          event: 'table:move:bulk',
+          error: 'FORBIDDEN',
+          message: 'Area does not belong to this whiteboard',
         })
         return
       }
@@ -854,7 +1045,11 @@ function setupCollaborationEventHandlers(
         const validated = updateTableSchema.parse(updateData)
 
         // Update table in database
-        const updatedTable = await updateDiagramTable(tableId, validated)
+        const updatedTable = await updateDiagramTable(
+          tableId,
+          validated,
+          ctxFor(data),
+        )
 
         // Broadcast to other users
         socket.broadcast.emit('table:updated', {
@@ -867,12 +1062,15 @@ function setupCollaborationEventHandlers(
         cb?.({ ok: true, entity: updatedTable })
       } catch (error) {
         console.error('Failed to update table:', error)
-        const message =
-          error instanceof Error ? error.message : 'Failed to update table'
+        const message = clientErrorMessage(error, 'Failed to update table')
         socket.emit('error', {
           event: 'table:update',
-          error: 'UPDATE_FAILED',
+          error:
+            error instanceof DuplicateTableNameError
+              ? 'DUPLICATE_NAME'
+              : 'UPDATE_FAILED',
           message,
+          tableId: typeof data.tableId === 'string' ? data.tableId : undefined,
         })
         cb?.({ ok: false, code: 'VALIDATION_ERROR', message })
         return
@@ -960,11 +1158,23 @@ function setupCollaborationEventHandlers(
         const affectedCommentIds = await findCommentIdsByTableId(tableId)
 
         // Delete table from database (cascade deletes columns and relationships)
-        await deleteDiagramTable(tableId)
+        // A client batchId keeps its id; the kind is always table-delete.
+        const accepted = ctxFor(data)
+        const deleteCtx =
+          !isSystemContext(accepted) && accepted.batchId
+            ? withBatch(accepted, accepted.batchId, 'table-delete')
+            : ensureBatch(accepted, 'table-delete')
+        const survivingSources = cascadeSourceColumnIds({ tableId })
+        await deleteDiagramTable(tableId, deleteCtx)
+        const columnUpdates = foreignKeyStates(survivingSources)
 
         // GH #106: drop the deleted table from any subject area's membership so
         // no area keeps a dangling member id, and tell peers about the change.
-        const affectedAreas = await removeTableFromAreas(whiteboardId, tableId)
+        const affectedAreas = await removeTableFromAreas(
+          whiteboardId,
+          tableId,
+          deleteCtx,
+        )
         for (const area of affectedAreas) {
           socket.broadcast.emit('area:updated', {
             areaId: area.id,
@@ -978,6 +1188,7 @@ function setupCollaborationEventHandlers(
           tableId,
           deletedBy: userId,
         })
+        emitForeignKeyChanges(socket, userId, columnUpdates)
 
         // GH #110: tell every client (including the deleter) that these
         // cascade-deleted comment threads are gone. Unlike a direct
@@ -1008,7 +1219,7 @@ function setupCollaborationEventHandlers(
           event: 'table:delete',
           error: 'DELETE_FAILED',
           message,
-          tableId: data.tableId,
+          tableId: (data as { tableId?: string } | null)?.tableId,
         })
         cb?.({ ok: false, code: 'INTERNAL_ERROR', message })
         return
@@ -1038,19 +1249,28 @@ function setupCollaborationEventHandlers(
 
     try {
       const validated = createAreaSchema.parse({ ...data, whiteboardId })
-      const area = await createArea(validated)
-      socket.broadcast.emit('area:created', { ...area, createdBy: userId })
+      if (
+        findForeignTableIds(whiteboardId, validated.memberTableIds).length > 0
+      ) {
+        socket.emit('error', {
+          event: 'area:create',
+          error: 'FORBIDDEN',
+          message: 'Area members must belong to this whiteboard',
+        })
+        cb?.({
+          ok: false,
+          code: 'FORBIDDEN',
+          message: 'Area members must belong to this whiteboard',
+        })
+        return
+      }
+      const area = await createArea(validated, ctxFor(data))
+      broadcastCommitted('area:created', () =>
+        socket.broadcast.emit('area:created', { ...area, createdBy: userId }),
+      )
       cb?.({ ok: true, entity: area })
     } catch (error) {
-      console.error('Failed to create area:', error)
-      const message =
-        error instanceof Error ? error.message : 'Failed to create area'
-      socket.emit('error', {
-        event: 'area:create',
-        error: 'VALIDATION_ERROR',
-        message,
-      })
-      cb?.({ ok: false, code: 'VALIDATION_ERROR', message })
+      ackCreateFailure(socket, 'area:create', 'area', error, cb)
       return
     }
     await safeUpdateSessionActivity(socket.id)
@@ -1111,7 +1331,20 @@ function setupCollaborationEventHandlers(
         }
 
         const validated = updateAreaSchema.parse(updateData)
-        const updatedArea = await updateArea(areaId, validated)
+        if (
+          validated.memberTableIds &&
+          findForeignTableIds(whiteboardId, validated.memberTableIds).length > 0
+        ) {
+          const message = 'Area members must belong to this whiteboard'
+          socket.emit('error', {
+            event: 'area:update',
+            error: 'FORBIDDEN',
+            message,
+          })
+          cb?.({ ok: false, code: 'FORBIDDEN', message })
+          return
+        }
+        const updatedArea = await updateArea(areaId, validated, ctxFor(data))
         socket.broadcast.emit('area:updated', {
           areaId,
           ...validated,
@@ -1120,8 +1353,7 @@ function setupCollaborationEventHandlers(
         cb?.({ ok: true, entity: updatedArea })
       } catch (error) {
         console.error('Failed to update area:', error)
-        const message =
-          error instanceof Error ? error.message : 'Failed to update area'
+        const message = clientErrorMessage(error, 'Failed to update area')
         socket.emit('error', {
           event: 'area:update',
           error: 'UPDATE_FAILED',
@@ -1235,7 +1467,12 @@ function setupCollaborationEventHandlers(
         }
 
         // Persist area + all members atomically (one transaction).
-        await moveAreaAndMembers(areaId, { positionX, positionY }, members)
+        await moveAreaAndMembers(
+          areaId,
+          { positionX, positionY },
+          members,
+          ctxFor(data),
+        )
 
         // Broadcast to peers only AFTER the write succeeds — one event,
         // one render tick, no detachment window.
@@ -1254,7 +1491,7 @@ function setupCollaborationEventHandlers(
           event: 'area:move',
           error: 'UPDATE_FAILED',
           message,
-          areaId: data.areaId,
+          areaId: (data as { areaId?: string } | null)?.areaId,
         })
         cb?.({ ok: false, code: 'INTERNAL_ERROR', message })
         return
@@ -1313,7 +1550,7 @@ function setupCollaborationEventHandlers(
           return
         }
 
-        await deleteArea(areaId)
+        await deleteArea(areaId, ctxFor(data))
         socket.broadcast.emit('area:deleted', { areaId, deletedBy: userId })
         cb?.({ ok: true, entity: { id: areaId } })
       } catch (error) {
@@ -1323,7 +1560,7 @@ function setupCollaborationEventHandlers(
           event: 'area:delete',
           error: 'DELETE_FAILED',
           message,
-          areaId: data.areaId,
+          areaId: (data as { areaId?: string } | null)?.areaId,
         })
         cb?.({ ok: false, code: 'INTERNAL_ERROR', message })
         return
@@ -1374,8 +1611,7 @@ function setupCollaborationEventHandlers(
         cb?.({ ok: true, entity: shape })
       } catch (error) {
         console.error('Failed to create shape:', error)
-        const message =
-          error instanceof Error ? error.message : 'Failed to create shape'
+        const message = clientErrorMessage(error, 'Failed to create shape')
         socket.emit('error', {
           event: 'shape:create',
           error: 'VALIDATION_ERROR',
@@ -1457,8 +1693,7 @@ function setupCollaborationEventHandlers(
         cb?.({ ok: true, entity: updatedShape })
       } catch (error) {
         console.error('Failed to update shape:', error)
-        const message =
-          error instanceof Error ? error.message : 'Failed to update shape'
+        const message = clientErrorMessage(error, 'Failed to update shape')
         socket.emit('error', {
           event: 'shape:update',
           error: 'UPDATE_FAILED',
@@ -1637,8 +1872,7 @@ function setupCollaborationEventHandlers(
         cb?.({ ok: true, entity: connector })
       } catch (error) {
         console.error('Failed to create connector:', error)
-        const message =
-          error instanceof Error ? error.message : 'Failed to create connector'
+        const message = clientErrorMessage(error, 'Failed to create connector')
         socket.emit('error', {
           event: 'connector:create',
           error: 'VALIDATION_ERROR',
@@ -1797,38 +2031,25 @@ function setupCollaborationEventHandlers(
         }
 
         // Create column in database
-        const column = await createColumn(validated)
+        const column = await createColumn(validated, ctxFor(data))
 
-        // Broadcast to other users
-        socket.broadcast.emit('column:created', {
-          ...column,
-          createdBy: userId,
-        })
-
-        // Also confirm creation back to the originating socket so the client
-        // can replace its optimistic temp ID with the real database ID.
-        socket.emit('column:created', {
-          ...column,
-          createdBy: userId,
+        // Broadcast to other users, and confirm creation back to the
+        // originating socket so the client can replace its optimistic temp ID
+        // with the real database ID.
+        broadcastCommitted('column:created', () => {
+          socket.broadcast.emit('column:created', {
+            ...column,
+            createdBy: userId,
+          })
+          socket.emit('column:created', { ...column, createdBy: userId })
         })
 
         // FR-022: ack callback for MCP write tools
         cb?.({ ok: true, entity: column })
       } catch (error) {
-        console.error('Failed to create column:', error)
-        socket.emit('error', {
-          event: 'column:create',
-          error: 'VALIDATION_ERROR',
-          message:
-            error instanceof Error ? error.message : 'Failed to create column',
+        ackCreateFailure(socket, 'column:create', 'column', error, cb, {
           name: validated?.name,
           tableId: validated?.tableId,
-        })
-        cb?.({
-          ok: false,
-          code: 'VALIDATION_ERROR',
-          message:
-            error instanceof Error ? error.message : 'Failed to create column',
         })
         return
       }
@@ -1899,7 +2120,7 @@ function setupCollaborationEventHandlers(
         const validated = updateColumnSchema.parse(updateData)
 
         // Update column in database
-        const column = await updateColumn(columnId, validated)
+        const column = await updateColumn(columnId, validated, ctxFor(data))
 
         // Broadcast to other users
         socket.broadcast.emit('column:updated', {
@@ -1913,8 +2134,7 @@ function setupCollaborationEventHandlers(
         cb?.({ ok: true, entity: column })
       } catch (error) {
         console.error('Failed to update column:', error)
-        const message =
-          error instanceof Error ? error.message : 'Failed to update column'
+        const message = clientErrorMessage(error, 'Failed to update column')
         socket.emit('error', {
           event: 'column:update',
           error: 'UPDATE_FAILED',
@@ -1995,7 +2215,11 @@ function setupCollaborationEventHandlers(
         )
 
         // Delete column from database (cascade deletes relationships)
-        await deleteColumn(data.columnId)
+        const survivingSources = cascadeSourceColumnIds({
+          columnId: data.columnId,
+        })
+        await deleteColumn(data.columnId, ctxFor(data))
+        const columnUpdates = foreignKeyStates(survivingSources)
 
         // Broadcast to other users
         socket.broadcast.emit('column:deleted', {
@@ -2003,17 +2227,18 @@ function setupCollaborationEventHandlers(
           tableId: column.tableId,
           deletedBy: userId,
         })
+        emitForeignKeyChanges(socket, userId, columnUpdates)
 
         // FR-022: ack to sender with cascade count
         cb?.({
           ok: true,
           entity: { id: data.columnId },
           cascade: { relationships: relationshipCount },
+          columnUpdates,
         })
       } catch (error) {
         console.error('Failed to delete column:', error)
-        const message =
-          error instanceof Error ? error.message : 'Failed to delete column'
+        const message = clientErrorMessage(error, 'Failed to delete column')
         socket.emit('error', {
           event: 'column:delete',
           error: 'DELETE_FAILED',
@@ -2137,7 +2362,7 @@ function setupCollaborationEventHandlers(
         ]
 
         // Persist via single Prisma transaction (REQ-03)
-        await reorderColumns(tableId, mergedOrderedIds)
+        await reorderColumns(tableId, mergedOrderedIds, ctxFor(data))
 
         // Broadcast the merged order to all other clients
         socket.broadcast.emit('column:reordered', {
@@ -2162,18 +2387,12 @@ function setupCollaborationEventHandlers(
         socket.emit('error', {
           event: 'column:reorder',
           error: 'UPDATE_FAILED',
-          message:
-            error instanceof Error
-              ? error.message
-              : 'Failed to reorder columns',
+          message: clientErrorMessage(error, 'Failed to reorder columns'),
         })
         cb?.({
           ok: false,
           code: 'VALIDATION_ERROR',
-          message:
-            error instanceof Error
-              ? error.message
-              : 'Failed to reorder columns',
+          message: clientErrorMessage(error, 'Failed to reorder columns'),
         })
         return
       }
@@ -2224,7 +2443,7 @@ function setupCollaborationEventHandlers(
       }
 
       // Perform the duplicate (shifts siblings + creates new column)
-      const newColumn = await duplicateColumn(columnId)
+      const newColumn = await duplicateColumn(columnId, ctxFor(data))
 
       // The payload broadcast includes the siblings that shifted so clients can
       // re-sort without a full refetch.  We embed the new column and the
@@ -2246,9 +2465,8 @@ function setupCollaborationEventHandlers(
       socket.emit('error', {
         event: 'column:duplicate',
         error: 'DUPLICATE_FAILED',
-        message:
-          error instanceof Error ? error.message : 'Failed to duplicate column',
-        columnId: data.columnId,
+        message: clientErrorMessage(error, 'Failed to duplicate column'),
+        columnId: (data as { columnId?: string } | null)?.columnId,
       })
       return
     }
@@ -2292,28 +2510,28 @@ function setupCollaborationEventHandlers(
         })
 
         // Create relationship in database
-        const relationship = await createRelationship(validated)
+        const relationship = await createRelationship(validated, ctxFor(data))
+        const columnUpdates = foreignKeyStates([relationship.sourceColumnId])
 
         // Broadcast to other users
-        socket.broadcast.emit('relationship:created', {
-          ...relationship,
-          createdBy: userId,
-        })
+        broadcastCommitted('relationship:created', () =>
+          socket.broadcast.emit('relationship:created', {
+            ...relationship,
+            createdBy: userId,
+          }),
+        )
+        emitForeignKeyChanges(socket, userId, columnUpdates)
 
         // FR-022: ack to sender
-        cb?.({ ok: true, entity: relationship })
+        cb?.({ ok: true, entity: relationship, columnUpdates })
       } catch (error) {
-        console.error('Failed to create relationship:', error)
-        const message =
-          error instanceof Error
-            ? error.message
-            : 'Failed to create relationship'
-        socket.emit('error', {
-          event: 'relationship:create',
-          error: 'VALIDATION_ERROR',
-          message,
-        })
-        cb?.({ ok: false, code: 'VALIDATION_ERROR', message })
+        ackCreateFailure(
+          socket,
+          'relationship:create',
+          'relationship',
+          error,
+          cb,
+        )
         return
       }
       await safeUpdateSessionActivity(socket.id)
@@ -2412,10 +2630,11 @@ function setupCollaborationEventHandlers(
           try {
             await assertRelationshipEndpointsValid(mergedEndpoints)
           } catch (integrityError) {
-            const message =
-              integrityError instanceof Error
-                ? integrityError.message
-                : 'Referential integrity violation'
+            console.error('relationship:update integrity check failed:', integrityError)
+            const message = clientErrorMessage(
+              integrityError,
+              'Referential integrity violation',
+            )
             socket.emit('error', {
               event: 'relationship:update',
               error: 'VALIDATION_ERROR',
@@ -2431,7 +2650,12 @@ function setupCollaborationEventHandlers(
         const updatedRelationship = await updateRelationship(
           relationshipId,
           validated,
+          ctxFor(data),
         )
+        const columnUpdates = foreignKeyStates([
+          relationship.sourceColumnId,
+          updatedRelationship.sourceColumnId,
+        ])
 
         // Broadcast to other users
         socket.broadcast.emit('relationship:updated', {
@@ -2439,19 +2663,21 @@ function setupCollaborationEventHandlers(
           ...validated,
           updatedBy: userId,
         })
+        emitForeignKeyChanges(socket, userId, columnUpdates)
 
         // FR-022: ack to sender
-        cb?.({ ok: true, entity: updatedRelationship })
+        cb?.({ ok: true, entity: updatedRelationship, columnUpdates })
       } catch (error) {
         console.error('Failed to update relationship:', error)
-        const message =
-          error instanceof Error
-            ? error.message
-            : 'Failed to update relationship'
+        const message = clientErrorMessage(
+          error,
+          'Failed to update relationship',
+        )
         socket.emit('error', {
           event: 'relationship:update',
           error: 'UPDATE_FAILED',
           message,
+          relationshipId: data.relationshipId,
         })
         cb?.({ ok: false, code: 'VALIDATION_ERROR', message })
         return
@@ -2539,16 +2765,18 @@ function setupCollaborationEventHandlers(
         }
 
         // Delete relationship from database
-        await deleteRelationship(relationshipId)
+        await deleteRelationship(relationshipId, ctxFor(data))
+        const columnUpdates = foreignKeyStates([relationship.sourceColumnId])
 
         // Broadcast to other users
         socket.broadcast.emit('relationship:deleted', {
           relationshipId,
           deletedBy: userId,
         })
+        emitForeignKeyChanges(socket, userId, columnUpdates)
 
         // FR-022: ack to sender
-        cb?.({ ok: true, entity: { id: relationshipId } })
+        cb?.({ ok: true, entity: { id: relationshipId }, columnUpdates })
       } catch (error) {
         console.error('Failed to delete relationship:', error)
         const message = 'Failed to delete relationship'
@@ -2556,7 +2784,9 @@ function setupCollaborationEventHandlers(
           event: 'relationship:delete',
           error: 'DELETE_FAILED',
           message,
-          relationshipId: relationshipId ?? data.relationshipId,
+          relationshipId:
+            relationshipId ??
+            (data as { relationshipId?: string } | null)?.relationshipId,
         })
         cb?.({ ok: false, code: 'INTERNAL_ERROR', message })
         return
@@ -2638,8 +2868,7 @@ function setupCollaborationEventHandlers(
         cb?.({ ok: true, entity: comment })
       } catch (error) {
         console.error('Failed to create comment:', error)
-        const message =
-          error instanceof Error ? error.message : 'Failed to create comment'
+        const message = clientErrorMessage(error, 'Failed to create comment')
         socket.emit('error', {
           event: 'comment:create',
           error: 'VALIDATION_ERROR',
@@ -2733,8 +2962,7 @@ function setupCollaborationEventHandlers(
         cb?.({ ok: true, entity: updated })
       } catch (error) {
         console.error('Failed to update comment:', error)
-        const message =
-          error instanceof Error ? error.message : 'Failed to update comment'
+        const message = clientErrorMessage(error, 'Failed to update comment')
         socket.emit('error', {
           event: 'comment:update',
           error: 'VALIDATION_ERROR',
@@ -2815,8 +3043,7 @@ function setupCollaborationEventHandlers(
         cb?.({ ok: true, entity: updated })
       } catch (error) {
         console.error('Failed to resolve comment:', error)
-        const message =
-          error instanceof Error ? error.message : 'Failed to resolve comment'
+        const message = clientErrorMessage(error, 'Failed to resolve comment')
         socket.emit('error', {
           event: 'comment:resolve',
           error: 'VALIDATION_ERROR',
@@ -2919,7 +3146,7 @@ function setupCollaborationEventHandlers(
           event: 'comment:delete',
           error: 'DELETE_FAILED',
           message,
-          commentId: data.commentId,
+          commentId: (data as { commentId?: string } | null)?.commentId,
         })
         cb?.({ ok: false, code: 'INTERNAL_ERROR', message })
         return

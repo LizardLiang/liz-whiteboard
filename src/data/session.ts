@@ -2,6 +2,7 @@
 // Data access layer for auth Session entity (not CollaborationSession)
 
 import type { Session } from '@/data/models'
+import { disconnectSession } from '@/lib/auth/socket-registry'
 import { db, genId, insert, mapSession, nowMs, toDbDate } from '@/db'
 
 /**
@@ -22,6 +23,18 @@ export async function createAuthSession(data: {
   userId: string
   expiresAt: Date
 }): Promise<Session> {
+  return insertAuthSession(data)
+}
+
+/**
+ * Synchronous form of createAuthSession, so a caller can write the session
+ * row inside its own transaction (a transaction cannot span an await).
+ */
+export function insertAuthSession(data: {
+  tokenHash: string
+  userId: string
+  expiresAt: Date
+}): Session {
   const id = genId()
   const ts = nowMs()
   insert('Session', {
@@ -73,6 +86,9 @@ export async function findAuthSessionByTokenHash(
 export async function deleteAuthSession(id: string): Promise<void> {
   try {
     db.prepare('DELETE FROM "Session" WHERE "id" = ?').run(id)
+    // The browser's live sockets handshook with this session: cut them now
+    // instead of letting them outlive the logout until the session's expiry.
+    disconnectSession(id)
   } catch {
     // ignore
   }

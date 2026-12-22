@@ -73,6 +73,15 @@ import type {
   UndoStack,
 } from '@/lib/canvas-undo/undo-stack'
 import type { InverseWrite } from '@/lib/canvas-undo/inverse'
+import type { CanvasTable, TableOp } from '@/lib/canvas-engine/table'
+import {
+  applyTableOp as applyTableOpLocally,
+  redoExpectFor,
+  redoLayoutExpectFor,
+  undoExpectFor,
+  undoLayoutExpectFor,
+} from '@/lib/canvas-engine/table'
+import { useT } from '@/lib/i18n/use-t'
 import {
   fromElementSnapshot as snapshotToEngineElement,
   toElementSnapshot as toSnapshot,
@@ -85,11 +94,10 @@ import {
   pushRedoEntry,
   pushUndoEntry,
   refreshRevision,
+  removeUndoOperation,
 } from '@/lib/canvas-undo/undo-stack'
 import { buildInverse } from '@/lib/canvas-undo/inverse'
 import {
-  REDO_EXHAUSTED_MESSAGE,
-  UNDO_EXHAUSTED_MESSAGE,
   describeRedoRefusal,
   describeRedoSuccess,
   describeUndoRefusal,
@@ -104,6 +112,14 @@ export interface UseCanvasUndoParams {
   updateElements: UseCanvasElementsReturn['updateElements']
   deleteElements: UseCanvasElementsReturn['deleteElements']
   getRevision: UseCanvasElementsReturn['getRevision']
+  /** Sends one table op; absent in a consumer that never edits tables. */
+  applyTableOp?: UseCanvasElementsReturn['applyTableOp']
+  /**
+   * Raises the row height of an undo or redo text op to what the row's other
+   * cells need. The server cannot measure text, so the client does, with the
+   * measurer the row auto-grow uses. Absent: the op is sent as it is.
+   */
+  clampTableOp?: (elementId: string, op: TableOp) => TableOp
   /**
    * Called with the id of the element a successful undo/redo affected, or a
    * refusal's contested target (board-undo tactical plan, Wave 4, step 12).
@@ -273,8 +289,11 @@ export function useCanvasUndo({
   updateElements,
   deleteElements,
   getRevision,
+  applyTableOp,
+  clampTableOp,
   onAffectedElement,
 }: UseCanvasUndoParams): UseCanvasUndoReturn {
+  const t = useT()
   const stackRef = useRef<UndoStack>(EMPTY_UNDO_STACK)
   // Pre-delete-revision side-table (Hermes review, W-C) — keyed by the
   // 'delete' `CanvasUndoOperation` object itself. Safe as a WeakMap key
@@ -292,6 +311,12 @@ export function useCanvasUndo({
   // freshly-restored row's revision by coincidence.
   const lastRevisionBeforeDeleteRef = useRef(
     new WeakMap<CanvasUndoOperation, number>(),
+  )
+  // The ack of each table op's grown-frame write still in flight, keyed by
+  // the frame's own operation. `recordTableOp` sets and clears it; `undo`
+  // waits for it.
+  const frameAcksRef = useRef(
+    new WeakMap<CanvasUndoOperation, Promise<unknown>>(),
   )
   const [, bumpVersion] = useReducer((n: number) => n + 1, 0)
 
@@ -425,8 +450,10 @@ export function useCanvasUndo({
       // gesture that is irrelevant to what they assert — only the Wave 4
       // toast wording reads this.
       gesture: CanvasUpdateGesture = 'move',
+      fittedFrameIds: ReadonlyArray<string> = [],
     ) => {
       if (readOnly) return
+      const fittedFrames = new Set(fittedFrameIds)
       const beforeById = new Map(before.map((element) => [element.id, element]))
       void updateElements(elements).then((results) => {
         const operations: Array<CanvasUndoOperation> = []
@@ -457,9 +484,15 @@ export function useCanvasUndo({
         // drawn and only pressable when EXACTLY ONE connector is selected
         // (`use-canvas-input`'s `currentSelection.size === 1` gate), so a
         // multi-element bend is unreachable rather than merely unusual.
+        //
+        // The count is the elements the gesture touched: a frame the edit
+        // grew is in the entry but not in the count.
+        const touched = operations.filter(
+          (operation) => !fittedFrames.has(operation.elementId),
+        ).length
         const label: CanvasUndoLabel =
           gesture === 'move' || gesture === 'style' || gesture === 'z-order'
-            ? { gesture, count: operations.length }
+            ? { gesture, count: touched || operations.length }
             : { gesture }
         push({ label, operations })
       })
@@ -531,9 +564,7 @@ export function useCanvasUndo({
         const deleteOps = operations.filter((op) => op.kind === 'delete')
         const entry = entryFromAckedWrites(
           operations,
-          deleteOps.length > 0
-            ? { gesture, count: deleteOps.length }
-            : null,
+          deleteOps.length > 0 ? { gesture, count: deleteOps.length } : null,
         )
         if (!entry) return
         push(entry)
@@ -756,8 +787,7 @@ export function useCanvasUndo({
           ? updateElements(groupUpdates.map((update) => update.after))
           : Promise.resolve([] as Array<CanvasMutationResult>),
       ]).then(([createResult, updateResults]) => {
-        const created =
-          createResult.ok && createResult.revision !== undefined
+        const created = createResult.ok && createResult.revision !== undefined
         const operations: Array<CanvasUndoOperation> = []
         if (created) {
           operations.push({
@@ -863,6 +893,144 @@ export function useCanvasUndo({
     [boardId, deleteElements, push, readOnly, updateElements],
   )
 
+  /**
+   * One table op (a cell's text, a row appended by Tab) as ONE undo entry,
+   * pushed when the op is ISSUED, not when the server answers: Ctrl+Z right
+   * after Tab or Enter must undo that edit, and two ops issued back to back
+   * (Tab in the last cell commits its text, then appends a row) must land in
+   * issue order whatever order their acks come back in.
+   *
+   * The entry starts with the inverse `applyTableOp` computes locally from
+   * `table`, the table as it stood before the op. The ack replaces it with the
+   * server's inverse, which was computed against the latest stored table, and
+   * names the real element id of a table still being created at issue time.
+   * A refused op drops its entry. Undo sends the inverse and redo sends `op`;
+   * the contested checks are built from `table`: undo expects the cells (and
+   * layout) to hold what this edit wrote, redo what it replaced.
+   *
+   * `groupUpdates` are the group frames the op's new table size grew. They
+   * are written BEFORE the op and join the SAME entry when it is issued,
+   * ahead of the table op, so one Ctrl+Z restores both and redo writes the
+   * frames first. A frame's revision guard comes from its ack: an undo of the
+   * entry waits for the frame acks (`frameAcksRef`). A refused frame write
+   * leaves the entry. A refused op writes each grown frame back to its
+   * `before`, guarded by the revision its ack returned.
+   */
+  const recordTableOp = useCallback(
+    (
+      elementId: string,
+      op: TableOp,
+      table: CanvasTable,
+      groupUpdates: Array<MembershipUpdate> = [],
+    ) => {
+      if (readOnly || !applyTableOp) return
+      const frames = groupUpdates.map(
+        (update): Extract<CanvasUndoOperation, { kind: 'update' }> => ({
+          kind: 'update',
+          elementId: update.after.id,
+          before: toSnapshot(boardId, update.before),
+          // Set from the frame's ack. NaN matches no revision.
+          afterRevision: Number.NaN,
+          after: toSnapshot(boardId, update.after),
+        }),
+      )
+      // The revision each acknowledged frame write produced, by frame id.
+      const framesAcked: Promise<Map<string, number>> | null =
+        groupUpdates.length > 0
+          ? updateElements(groupUpdates.map((update) => update.after)).then(
+              (results) => {
+                const acked = new Map<string, number>()
+                for (const frame of frames) {
+                  const result = results.find((r) => r.id === frame.elementId)
+                  if (result?.ok && result.revision !== undefined) {
+                    frame.afterRevision = result.revision
+                    acked.set(frame.elementId, result.revision)
+                  } else {
+                    const at = operations.indexOf(frame)
+                    if (at >= 0) operations.splice(at, 1)
+                  }
+                  frameAcksRef.current.delete(frame)
+                }
+                return acked
+              },
+            )
+          : null
+      if (framesAcked) {
+        for (const frame of frames) {
+          frameAcksRef.current.set(frame, framesAcked)
+        }
+      }
+      let local: TableOp | null = null
+      try {
+        local = applyTableOpLocally(table, op).inverse
+      } catch {
+        // The local table cannot take the op; the server decides, and the
+        // entry is recorded from its answer.
+      }
+      const build = (
+        targetId: string,
+        inverse: TableOp,
+      ): Extract<CanvasUndoOperation, { kind: 'table-op' }> => {
+        const undoExpect = undoExpectFor(table, op, inverse)
+        const redoExpect = redoExpectFor(table, op, inverse)
+        const undoLayoutExpect = undoLayoutExpectFor(table, op)
+        const redoLayoutExpect = redoLayoutExpectFor(table, op)
+        return {
+          kind: 'table-op',
+          elementId: targetId,
+          op,
+          inverse,
+          ...(undoExpect ? { undoExpect } : {}),
+          ...(redoExpect ? { redoExpect } : {}),
+          ...(undoLayoutExpect ? { undoLayoutExpect } : {}),
+          ...(redoLayoutExpect ? { redoLayoutExpect } : {}),
+        }
+      }
+      const label: CanvasUndoLabel = { gesture: 'table-op', op: op.type }
+      const issued = local ? build(elementId, local) : null
+      // Shared by reference with the pushed entry, so a refused frame write
+      // can leave it when its ack arrives.
+      const operations: Array<CanvasUndoOperation> = [
+        ...frames,
+        ...(issued ? [issued] : []),
+      ]
+      if (issued) push({ label, operations })
+      void applyTableOp(elementId, op).then((result) => {
+        if (!result.ok) {
+          if (issued) {
+            stackRef.current = removeUndoOperation(stackRef.current, issued)
+            bumpVersion()
+          }
+          if (framesAcked) {
+            void framesAcked.then((acked) => {
+              const restore = groupUpdates.filter((update) =>
+                acked.has(update.after.id),
+              )
+              if (restore.length === 0) return
+              void updateElements(
+                restore.map((update) => update.before),
+                { ...EPHEMERAL, expectedRevisions: acked },
+              )
+            })
+          }
+          return
+        }
+        // A table still being created when the op was issued gets its real id
+        // from the create ack; the undo entry must name that one.
+        const targetId = result.elementId ?? elementId
+        const inverse = result.inverse ?? local
+        if (!inverse) return
+        if (issued) {
+          Object.assign(issued, build(targetId, inverse))
+          return
+        }
+        operations.push(build(targetId, inverse))
+        push({ label, operations })
+      })
+    },
+    [applyTableOp, boardId, push, readOnly, updateElements],
+  )
+
   const callbacks = useMemo<CanvasEditCallbacks>(
     () => ({
       onCreate: recordCreate,
@@ -872,6 +1040,7 @@ export function useCanvasUndo({
       onDelete: recordDelete,
       onGroup: recordGroup,
       onUngroup: recordUngroup,
+      onTableOp: recordTableOp,
     }),
     [
       recordClone,
@@ -879,6 +1048,7 @@ export function useCanvasUndo({
       recordDelete,
       recordGroup,
       recordQuickCreate,
+      recordTableOp,
       recordUngroup,
       recordUpdate,
     ],
@@ -951,6 +1121,23 @@ export function useCanvasUndo({
             revision: result.revision,
           }
         }
+        case 'table-op': {
+          if (!applyTableOp) return { ok: false, elementId: write.elementId }
+          const res = await applyTableOp(
+            write.elementId,
+            clampTableOp ? clampTableOp(write.elementId, write.op) : write.op,
+            {
+              ...EPHEMERAL,
+              expect: write.expect,
+              expectLayout: write.expectLayout,
+            },
+          )
+          return {
+            ok: res.ok,
+            elementId: write.elementId,
+            revision: res.revision,
+          }
+        }
         case 'delete': {
           const results = await deleteElements([write.elementId], {
             ...EPHEMERAL,
@@ -981,7 +1168,13 @@ export function useCanvasUndo({
         }
       }
     },
-    [createElement, deleteElements, updateElements],
+    [
+      applyTableOp,
+      clampTableOp,
+      createElement,
+      deleteElements,
+      updateElements,
+    ],
   )
 
   /**
@@ -1051,6 +1244,19 @@ export function useCanvasUndo({
             revision: result.revision,
           }
         }
+        case 'table-op': {
+          if (!applyTableOp) return { ok: false, elementId: op.elementId }
+          const res = await applyTableOp(
+            op.elementId,
+            clampTableOp ? clampTableOp(op.elementId, op.op) : op.op,
+            {
+              ...EPHEMERAL,
+              expect: op.redoExpect,
+              expectLayout: op.redoLayoutExpect,
+            },
+          )
+          return { ok: res.ok, elementId: op.elementId, revision: res.revision }
+        }
         case 'delete': {
           // Guarded exactly like the 'update' case immediately above
           // (Hermes review, W-A): an unconditional write here would
@@ -1082,17 +1288,28 @@ export function useCanvasUndo({
         }
       }
     },
-    [createElement, deleteElements, getRevision, updateElements],
+    [
+      applyTableOp,
+      clampTableOp,
+      createElement,
+      deleteElements,
+      getRevision,
+      updateElements,
+    ],
   )
 
-  const undo = useCallback(() => {
+  /**
+   * Undo the newest entry. Returns a promise only when the entry waits for
+   * its table op's frame acks; it settles once that undo's writes are done.
+   */
+  const undoNow = useCallback((): Promise<void> | undefined => {
     if (readOnly) return
     const popped = popUndoEntry(stackRef.current)
     if (popped.status === 'nothing-to-undo') {
       // "Reaching the cap is not silent" / "No own edits remain" — an
       // exhausted history is announced, not a command that appears to do
       // nothing.
-      toast.info(UNDO_EXHAUSTED_MESSAGE)
+      toast.info(t('undo.nothingToUndo'))
       return
     }
 
@@ -1103,172 +1320,205 @@ export function useCanvasUndo({
     stackRef.current = popped.stack
     bumpVersion()
 
-    const revisions = new Map(
-      popped.entry.operations.map((op) => [
-        op.elementId,
-        getRevision(op.elementId),
-      ]),
-    )
-    const inverse = buildInverse(popped.entry, revisions)
-    if (inverse.status === 'contested') {
-      // Discarded, per "Canvas Undo Refuses A Contested Element" — the entry
-      // is already gone from the stack above and is not pushed to redo.
-      // Named by the FIRST contested member: `buildInverse` only returns
-      // `status: 'contested'` when `members` is non-empty, and the
-      // spec-delta's own scenario wording is singular ("the message names
-      // the element") — this codebase's milestone-1 selections are small
-      // enough that "the first one" and "the one that matters" coincide in
-      // practice.
-      const first = inverse.members[0]
-      toast.warning(
-        describeUndoRefusal(
-          elementKindForOperation(popped.entry, first.elementId),
-          first.reason,
-        ),
+    const apply = (entry: CanvasUndoEntry): Promise<void> | undefined => {
+      const revisions = new Map(
+        entry.operations.map((op) => [op.elementId, getRevision(op.elementId)]),
       )
-      onAffectedElement?.(first.elementId)
-      return
-    }
-
-    const opsById = new Map(
-      popped.entry.operations.map((op) => [op.elementId, op]),
-    )
-    void Promise.all(
-      inverse.writes.map((write) => applyInverseWrite(write, opsById)),
-    ).then(async (results) => {
-      const allOk = results.length > 0 && results.every((r) => r.ok)
-      // Every write's revision, refreshed at the end regardless of outcome
-      // — see the loop below. Compensation (added below, for a partial
-      // failure) can OVERWRITE an entry here with a later, truer revision
-      // for the same element, which is why this is a Map keyed by
-      // elementId rather than a flat array concatenation.
-      const revisionUpdates = new Map<string, number>()
-      for (const result of results) {
-        if (result.ok && result.revision !== undefined) {
-          revisionUpdates.set(result.elementId, result.revision)
-        }
+      const inverse = buildInverse(entry, revisions)
+      if (inverse.status === 'contested') {
+        // Discarded, per "Canvas Undo Refuses A Contested Element" — the entry
+        // is already gone from the stack above and is not pushed to redo.
+        // Named by the FIRST contested member: `buildInverse` only returns
+        // `status: 'contested'` when `members` is non-empty, and the
+        // spec-delta's own scenario wording is singular ("the message names
+        // the element") — this codebase's milestone-1 selections are small
+        // enough that "the first one" and "the one that matters" coincide in
+        // practice.
+        const first = inverse.members[0]
+        toast.warning(
+          describeUndoRefusal(
+            elementKindForOperation(entry, first.elementId),
+            first.reason,
+            t,
+          ),
+        )
+        onAffectedElement?.(first.elementId)
+        return
       }
 
-      if (allOk) {
-        stackRef.current = pushRedoEntry(stackRef.current, popped.entry)
-        toast.success(describeUndoSuccess(popped.entry.label))
-        // An entry always has at least one operation (recordCreate/
-        // recordUpdate/recordDelete never push an empty one) — the first is
-        // the "primary" element to focus for a multi-element entry.
-        //
-        // The rect passed is the RESTORED (post-undo) position — headed-
-        // browser BUG-2: this must NOT be derived by the caller reading its
-        // own scene right after this call, because that scene has not yet
-        // re-rendered from the `setScene` this same write just issued. A
-        // 'create' operation's undo DELETES the element (nothing to focus);
-        // an 'update'/'delete' operation's undo writes `before` back, which
-        // is exactly the element's new state.
-        const primary = popped.entry.operations[0]
-        const restoredRect: WorldRect | null =
-          primary.kind === 'create' ? null : snapshotToWorldRect(primary.before)
-        onAffectedElement?.(primary.elementId, restoredRect)
-      } else {
-        // Partial-application guard (Hermes review, finding 1): a
-        // multi-element inverse is checked all-or-nothing client-side
-        // (`buildInverse`, above) but applied as N independent, individually
-        // conditional server writes — the client-side check can pass and one
-        // member STILL lose a race against a collaborator's own concurrent
-        // write. Left as-is, any member whose write DID land would stay
-        // reverted to `before` while the rest of the entry (and the entry
-        // itself, discarded either way below) was not — a half-reverted
-        // board with no way back, contradicting `inverse.ts`'s own
-        // documented "applied not at all, never partially" and the
-        // spec-delta's "one reversal" for a multi-element gesture.
-        //
-        // Compensated here by reapplying the FORWARD content — via the SAME
-        // shared per-operation write function `redo()` uses
-        // (`applyForwardWrite`) — for exactly the member(s) whose inverse
-        // write succeeded. Net effect: either every member reverted (the
-        // `allOk` branch above) or NONE remain reverted, restoring the
-        // "never partially" contract's OUTCOME even though the underlying
-        // writes are still N independent round-trips (the N+1-round-trips
-        // debt itself is out of scope — see use-canvas-elements.ts's own
-        // "acceptable at milestone-1 selection sizes" note).
-        const succeededOps = results
-          .filter((r) => r.ok)
-          .map((r) => opsById.get(r.elementId))
-          .filter((op): op is CanvasUndoOperation => Boolean(op))
+      const opsById = new Map(entry.operations.map((op) => [op.elementId, op]))
+      return Promise.all(
+        inverse.writes.map((write) => applyInverseWrite(write, opsById)),
+      ).then(async (results) => {
+        const allOk = results.length > 0 && results.every((r) => r.ok)
+        // Every write's revision, refreshed at the end regardless of outcome
+        // — see the loop below. Compensation (added below, for a partial
+        // failure) can OVERWRITE an entry here with a later, truer revision
+        // for the same element, which is why this is a Map keyed by
+        // elementId rather than a flat array concatenation.
+        const revisionUpdates = new Map<string, number>()
+        for (const result of results) {
+          if (result.ok && result.revision !== undefined) {
+            revisionUpdates.set(result.elementId, result.revision)
+          }
+        }
 
-        if (succeededOps.length > 0) {
-          const compensationResults = await Promise.all(
-            succeededOps.map(applyForwardWrite),
-          )
-          for (const result of compensationResults) {
-            if (result.ok && result.revision !== undefined) {
-              // The compensating write is the FINAL, authoritative state for
-              // this element — overwrites whatever the (now-reverted, then
-              // re-forward-written) inverse write recorded above.
-              revisionUpdates.set(result.elementId, result.revision)
+        if (allOk) {
+          stackRef.current = pushRedoEntry(stackRef.current, entry)
+          toast.success(describeUndoSuccess(entry.label, t))
+          // An entry always has at least one operation (recordCreate/
+          // recordUpdate/recordDelete never push an empty one) — the first is
+          // the "primary" element to focus for a multi-element entry.
+          //
+          // The rect passed is the RESTORED (post-undo) position — headed-
+          // browser BUG-2: this must NOT be derived by the caller reading its
+          // own scene right after this call, because that scene has not yet
+          // re-rendered from the `setScene` this same write just issued. A
+          // 'create' operation's undo DELETES the element (nothing to focus);
+          // an 'update'/'delete' operation's undo writes `before` back, which
+          // is exactly the element's new state.
+          const primary = entry.operations[0]
+          const restoredRect: WorldRect | null =
+            primary.kind === 'create' || primary.kind === 'table-op'
+              ? null
+              : snapshotToWorldRect(primary.before)
+          onAffectedElement?.(primary.elementId, restoredRect)
+        } else {
+          // Partial-application guard (Hermes review, finding 1): a
+          // multi-element inverse is checked all-or-nothing client-side
+          // (`buildInverse`, above) but applied as N independent, individually
+          // conditional server writes — the client-side check can pass and one
+          // member STILL lose a race against a collaborator's own concurrent
+          // write. Left as-is, any member whose write DID land would stay
+          // reverted to `before` while the rest of the entry (and the entry
+          // itself, discarded either way below) was not — a half-reverted
+          // board with no way back, contradicting `inverse.ts`'s own
+          // documented "applied not at all, never partially" and the
+          // spec-delta's "one reversal" for a multi-element gesture.
+          //
+          // Compensated here by reapplying the FORWARD content — via the SAME
+          // shared per-operation write function `redo()` uses
+          // (`applyForwardWrite`) — for exactly the member(s) whose inverse
+          // write succeeded. Net effect: either every member reverted (the
+          // `allOk` branch above) or NONE remain reverted, restoring the
+          // "never partially" contract's OUTCOME even though the underlying
+          // writes are still N independent round-trips (the N+1-round-trips
+          // debt itself is out of scope — see use-canvas-elements.ts's own
+          // "acceptable at milestone-1 selection sizes" note).
+          const succeededOps = results
+            .filter((r) => r.ok)
+            .map((r) => opsById.get(r.elementId))
+            .filter((op): op is CanvasUndoOperation => Boolean(op))
+
+          if (succeededOps.length > 0) {
+            const compensationResults = await Promise.all(
+              succeededOps.map(applyForwardWrite),
+            )
+            for (const result of compensationResults) {
+              if (result.ok && result.revision !== undefined) {
+                // The compensating write is the FINAL, authoritative state for
+                // this element — overwrites whatever the (now-reverted, then
+                // re-forward-written) inverse write recorded above.
+                revisionUpdates.set(result.elementId, result.revision)
+              }
+            }
+            const compensationFailed = compensationResults.find((r) => !r.ok)
+            if (compensationFailed) {
+              // The rare double-failure: a THIRD write (the compensation
+              // itself) also lost a race — e.g. a second collaborator edit
+              // landing in the brief window between the inverse write and the
+              // compensating one. Nothing left this hook can safely retry
+              // automatically without risking clobbering whatever THAT edit
+              // did; logged for diagnosis rather than silently swallowed. The
+              // refusal toast below is still shown either way — the user
+              // learns their undo did not go through, which remains true.
+              console.error(
+                'Canvas undo: partial-failure compensation could not fully ' +
+                  'restore element',
+                compensationFailed.elementId,
+                '— it may be left in an inconsistent state; a collaborator' +
+                  ' likely edited it again during the retry window.',
+              )
             }
           }
-          const compensationFailed = compensationResults.find((r) => !r.ok)
-          if (compensationFailed) {
-            // The rare double-failure: a THIRD write (the compensation
-            // itself) also lost a race — e.g. a second collaborator edit
-            // landing in the brief window between the inverse write and the
-            // compensating one. Nothing left this hook can safely retry
-            // automatically without risking clobbering whatever THAT edit
-            // did; logged for diagnosis rather than silently swallowed. The
-            // refusal toast below is still shown either way — the user
-            // learns their undo did not go through, which remains true.
-            console.error(
-              'Canvas undo: partial-failure compensation could not fully ' +
-                'restore element',
-              compensationFailed.elementId,
-              '— it may be left in an inconsistent state; a collaborator' +
-                ' likely edited it again during the retry window.',
+
+          // A write that fails after passing this hook's own (client-side, and
+          // therefore possibly stale) contest check is a race lost against the
+          // server's OWN conditional check — the entry is simply dropped, same
+          // as a client-detected contest, and reported the same way: named,
+          // not attributed. `use-canvas-elements.ts` suppresses its OWN
+          // generic error toast for this write (it is `ephemeral`), so this is
+          // the only report the user sees.
+          const failed = results.find((r) => !r.ok)
+          if (failed) {
+            toast.warning(
+              describeUndoRefusal(
+                elementKindForOperation(entry, failed.elementId),
+                'changed',
+                t,
+              ),
             )
+            onAffectedElement?.(failed.elementId)
           }
         }
-
-        // A write that fails after passing this hook's own (client-side, and
-        // therefore possibly stale) contest check is a race lost against the
-        // server's OWN conditional check — the entry is simply dropped, same
-        // as a client-detected contest, and reported the same way: named,
-        // not attributed. `use-canvas-elements.ts` suppresses its OWN
-        // generic error toast for this write (it is `ephemeral`), so this is
-        // the only report the user sees.
-        const failed = results.find((r) => !r.ok)
-        if (failed) {
-          toast.warning(
-            describeUndoRefusal(
-              elementKindForOperation(popped.entry, failed.elementId),
-              'changed',
-            ),
+        // Refresh EVERY successful write's target, regardless of whether the
+        // whole multi-element entry above was pushed to redo (Hermes review,
+        // BLOCKER B1): the row's revision genuinely advanced server-side for
+        // that element, and any OTHER stack entry (in `entries` OR `redo`)
+        // still referencing it — an earlier create for the same element, or
+        // this very entry once it lands in redo — must not judge a later undo
+        // against the STALE revision it was originally recorded with. Without
+        // this, the user's own undo makes their NEXT undo of the same element
+        // look contested.
+        for (const [elementId, revision] of revisionUpdates) {
+          stackRef.current = refreshRevision(
+            stackRef.current,
+            elementId,
+            revision,
           )
-          onAffectedElement?.(failed.elementId)
         }
-      }
-      // Refresh EVERY successful write's target, regardless of whether the
-      // whole multi-element entry above was pushed to redo (Hermes review,
-      // BLOCKER B1): the row's revision genuinely advanced server-side for
-      // that element, and any OTHER stack entry (in `entries` OR `redo`)
-      // still referencing it — an earlier create for the same element, or
-      // this very entry once it lands in redo — must not judge a later undo
-      // against the STALE revision it was originally recorded with. Without
-      // this, the user's own undo makes their NEXT undo of the same element
-      // look contested.
-      for (const [elementId, revision] of revisionUpdates) {
-        stackRef.current = refreshRevision(
-          stackRef.current,
-          elementId,
-          revision,
-        )
-      }
-      bumpVersion()
+        bumpVersion()
+      })
+    }
+
+    // A table op's grown frames learn their revisions from their ack. An
+    // undo issued before that ack waits for it, then undoes them too. Later
+    // undos queue behind it (`undo`), so entries still undo newest first.
+    const settling = popped.entry.operations.flatMap((op) => {
+      const ack = frameAcksRef.current.get(op)
+      return ack ? [ack] : []
     })
+    if (settling.length > 0) {
+      return Promise.all(settling).then(() => apply(popped.entry))
+    }
+    void apply(popped.entry)
+    return undefined
   }, [
     applyForwardWrite,
     applyInverseWrite,
     getRevision,
     onAffectedElement,
     readOnly,
+    t,
   ])
+
+  // Settles once a waiting undo (see `undoNow`) and every undo queued behind
+  // it are done. Null while no undo waits.
+  const queuedUndoRef = useRef<Promise<void> | null>(null)
+
+  const undo = useCallback(() => {
+    const queued = queuedUndoRef.current
+    const run = queued ? queued.then(() => undoNow()) : undoNow()
+    if (!run) return
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    queuedUndoRef.current = settled
+    void settled.then(() => {
+      if (queuedUndoRef.current === settled) queuedUndoRef.current = null
+    })
+  }, [undoNow])
 
   // ── applying (redo) ──────────────────────────────────────────────────────
 
@@ -1276,7 +1526,7 @@ export function useCanvasUndo({
     if (readOnly) return
     const popped = popRedoEntry(stackRef.current)
     if (popped.status === 'nothing-to-redo') {
-      toast.info(REDO_EXHAUSTED_MESSAGE)
+      toast.info(t('undo.nothingToRedo'))
       return
     }
 
@@ -1297,7 +1547,7 @@ export function useCanvasUndo({
       (results) => {
         const allOk = results.length > 0 && results.every((r) => r.ok)
         if (allOk) {
-          toast.success(describeRedoSuccess(popped.entry.label))
+          toast.success(describeRedoSuccess(popped.entry.label, t))
           // Symmetric to `undo()`'s own fix above (headed-browser BUG-2):
           // the rect passed is the REAPPLIED (post-redo) position, read
           // from the operation's own `after` snapshot — the write's own
@@ -1306,7 +1556,9 @@ export function useCanvasUndo({
           // (nothing to focus).
           const primary = popped.entry.operations[0]
           const reappliedRect: WorldRect | null =
-            primary.kind === 'delete' || !primary.after
+            primary.kind === 'delete' ||
+            primary.kind === 'table-op' ||
+            !primary.after
               ? null
               : snapshotToWorldRect(primary.after)
           onAffectedElement?.(primary.elementId, reappliedRect)
@@ -1323,6 +1575,7 @@ export function useCanvasUndo({
               describeRedoRefusal(
                 elementKindForOperation(popped.entry, failed.elementId),
                 'changed',
+                t,
               ),
             )
             onAffectedElement?.(failed.elementId)
@@ -1346,7 +1599,7 @@ export function useCanvasUndo({
         bumpVersion()
       },
     )
-  }, [applyForwardWrite, onAffectedElement, readOnly])
+  }, [applyForwardWrite, onAffectedElement, readOnly, t])
 
   return {
     callbacks,

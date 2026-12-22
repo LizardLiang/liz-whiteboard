@@ -3,14 +3,16 @@
 
 import { createServerFn } from '@tanstack/react-start'
 import { requireAuth } from '@/lib/auth/middleware'
-import {
-  grantPermissionAs,
-  revokePermissionAs,
-  updatePermissionAs,
-} from '@/lib/auth/grant-permission'
 import { hasMinimumRole } from '@/lib/auth/permissions'
-import { findEffectiveRole, findProjectMembers } from '@/data/permission'
+import {
+  findEffectiveRole,
+  findProjectMembers,
+  removeProjectMember,
+  setProjectMemberRole,
+} from '@/data/permission'
+import { checkAdminRoleChange } from '@/lib/auth/admin-role-guard'
 import { findUserById } from '@/data/user'
+import { grantPermissionHandler } from '@/lib/invite/email-invite-handlers'
 import { findProjectById } from '@/data/project'
 import {
   grantPermissionSchema,
@@ -25,7 +27,7 @@ import {
  * @requires admin
  */
 export const listProjectPermissions = createServerFn({ method: 'GET' })
-  .inputValidator((projectId: unknown) => {
+  .validator((projectId: unknown) => {
     if (typeof projectId !== 'string') throw new Error('Invalid projectId')
     return projectId
   })
@@ -68,26 +70,15 @@ export const listProjectPermissions = createServerFn({ method: 'GET' })
   )
 
 /**
- * Grant a permission to a user by email.
- * Requires ADMIN or OWNER effective role.
+ * Invite an email address to a project. Requires ADMIN or OWNER effective
+ * role; granting ADMIN requires OWNER. The reply never reveals whether the
+ * email has an account. See src/lib/invite/email-invite-handlers.ts.
  *
  * @requires admin
  */
 export const grantPermission = createServerFn({ method: 'POST' })
-  .inputValidator((data: unknown) => grantPermissionSchema.parse(data))
-  .handler(
-    requireAuth(async ({ user }, data) => {
-      const effectiveRole = await findEffectiveRole(user.id, data.projectId)
-      if (!hasMinimumRole(effectiveRole, 'ADMIN')) {
-        return {
-          error: 'FORBIDDEN' as const,
-          status: 403,
-          message: 'Only ADMIN or OWNER can grant permissions',
-        }
-      }
-      return grantPermissionAs(effectiveRole, data)
-    }),
-  )
+  .validator((data: unknown) => grantPermissionSchema.parse(data))
+  .handler(requireAuth(grantPermissionHandler))
 
 /**
  * Update a user's role on a project.
@@ -96,7 +87,7 @@ export const grantPermission = createServerFn({ method: 'POST' })
  * @requires admin
  */
 export const updatePermission = createServerFn({ method: 'POST' })
-  .inputValidator((data: unknown) => updatePermissionSchema.parse(data))
+  .validator((data: unknown) => updatePermissionSchema.parse(data))
   .handler(
     requireAuth(async ({ user }, data) => {
       const effectiveRole = await findEffectiveRole(user.id, data.projectId)
@@ -108,7 +99,39 @@ export const updatePermission = createServerFn({ method: 'POST' })
         }
       }
 
-      return updatePermissionAs(effectiveRole, data)
+      // The target must be a real user; the owner's access is not editable here.
+      const targetUser = await findUserById(data.userId)
+      if (!targetUser) {
+        return {
+          error: 'USER_NOT_FOUND' as const,
+          status: 404,
+          message: 'No user found with that id',
+        }
+      }
+      const project = await findProjectById(data.projectId)
+      if (project?.ownerId === data.userId) {
+        return {
+          error: 'FORBIDDEN' as const,
+          status: 403,
+          message: "Cannot modify the project owner's access",
+        }
+      }
+
+      // Granting ADMIN, or changing an existing ADMIN, needs OWNER.
+      const targetRole = await findEffectiveRole(data.userId, data.projectId)
+      const adminDenial = checkAdminRoleChange(effectiveRole, {
+        newRole: data.role,
+        targetRole,
+      })
+      if (adminDenial) return adminDenial
+
+      const member = await setProjectMemberRole({
+        projectId: data.projectId,
+        userId: data.userId,
+        role: data.role,
+      })
+
+      return { success: true, member }
     }),
   )
 
@@ -121,7 +144,7 @@ export const updatePermission = createServerFn({ method: 'POST' })
  * @requires admin
  */
 export const revokePermission = createServerFn({ method: 'POST' })
-  .inputValidator((data: unknown) => revokePermissionSchema.parse(data))
+  .validator((data: unknown) => revokePermissionSchema.parse(data))
   .handler(
     requireAuth(async ({ user }, data) => {
       const effectiveRole = await findEffectiveRole(user.id, data.projectId)
@@ -133,6 +156,25 @@ export const revokePermission = createServerFn({ method: 'POST' })
         }
       }
 
-      return revokePermissionAs(effectiveRole, data)
+      // Prevent removing the owner
+      const project = await findProjectById(data.projectId)
+      if (project?.ownerId === data.userId) {
+        return {
+          error: 'FORBIDDEN' as const,
+          status: 403,
+          message: "Cannot remove the project owner's access",
+        }
+      }
+
+      // Only OWNER can remove an ADMIN
+      const targetRole = await findEffectiveRole(data.userId, data.projectId)
+      const adminDenial = checkAdminRoleChange(effectiveRole, {
+        newRole: null,
+        targetRole,
+      })
+      if (adminDenial) return adminDenial
+
+      await removeProjectMember(data.projectId, data.userId)
+      return { success: true }
     }),
   )

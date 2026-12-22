@@ -36,7 +36,8 @@ import {
   useForceFullDetail,
 } from '@/lib/react-flow/level-of-detail'
 import { createColumnHandleId } from '@/lib/react-flow/edge-routing'
-import { useTheme } from '@/hooks/use-theme'
+import { useAppliedTheme } from '@/hooks/use-applied-theme'
+import { useT } from '@/lib/i18n/use-t'
 
 // Safe-corridor tuning (bug fix: canvas-handle-visibility) — see the
 // `lastInsideRef`/`corridorRef` doc comment inside CanvasNodeLayer for the
@@ -275,6 +276,30 @@ function drawIconHoverChip(
   ctx.restore()
 }
 
+/** Footprint (px) of the relations panel's close "×" button. */
+const REL_CLOSE_BOX = 16
+
+/** Draw the relations panel's close "×" centered at (cx, cy). */
+function drawCloseGlyph(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  color: string,
+) {
+  const r = 3.5
+  ctx.save()
+  ctx.strokeStyle = color
+  ctx.lineWidth = ICON_STROKE
+  ctx.lineCap = 'round'
+  ctx.beginPath()
+  ctx.moveTo(cx - r, cy - r)
+  ctx.lineTo(cx + r, cy + r)
+  ctx.moveTo(cx + r, cy - r)
+  ctx.lineTo(cx - r, cy + r)
+  ctx.stroke()
+  ctx.restore()
+}
+
 /**
  * Draw a drag-to-connect handle dot at world-space (cx, cy) — the canvas
  * equivalent of react-flow-theme.css's `.react-flow__handle::before` rule
@@ -470,6 +495,7 @@ export function CanvasNodeLayer({
    */
   editingTableId?: string | null
 }) {
+  const t = useT()
   const canvasRef = useRef<HTMLCanvasElement>(null)
 
   // Image export (tactical plan Phase 4, "export forces full DOM + canvas
@@ -483,12 +509,13 @@ export function CanvasNodeLayer({
   const forceFullDetail = useForceFullDetail()
 
   // Theme-change repaint (tactical plan Phase 4, item 1): `readColors` below
-  // reads `--rf-*` CSS custom properties fresh on every draw, but nothing
-  // previously triggered a redraw when ONLY the theme changed (no pan/zoom).
-  // Depending on `resolvedTheme` in the draw effect's deps closes that gap —
-  // CanvasNodeLayer renders inside `ThemeProvider` (src/routes/__root.tsx),
-  // so this hook is always available here.
-  const { resolvedTheme } = useTheme()
+  // reads `--rf-*` CSS custom properties on every draw, so a theme change
+  // alone must trigger a redraw. The key is the class on <html>
+  // (useAppliedTheme): it changes after ThemeProvider writes the class, so
+  // the redraw reads the new colors. (`useTheme().resolvedTheme` changes
+  // first, and ThemeProvider's passive effect writes the class after this
+  // component's effects, so a redraw keyed on it read the previous colors.)
+  const appliedTheme = useAppliedTheme()
 
   // Pane-resize repaint (tactical plan Phase 4, item 2): opening/closing a
   // side panel resizes the pane WITHOUT firing a `window` resize event, so a
@@ -527,6 +554,12 @@ export function CanvasNodeLayer({
     Array<{ key: string; wx: number; wy: number; hw: number; hh: number }>
   >([])
   const [hoveredKey, setHoveredKey] = useState<string | null>(null)
+  // Screen-space anchor (px, relative to the pane) of the relations-glyph
+  // tooltip while that glyph is hovered; null otherwise.
+  const [relationsTip, setRelationsTip] = useState<{
+    x: number
+    y: number
+  } | null>(null)
   // Latest world-space pointer position (bug fix: canvas-handle-visibility)
   // — read by the draw loop (via ref, same imperative-data pattern as
   // `iconHitboxesRef`) to tell which of a hovered row's two source handles
@@ -730,10 +763,26 @@ export function CanvasNodeLayer({
       const found = hitTest(world)
       parent.style.cursor = found ? 'pointer' : ''
       setHoveredKey((prev) => (prev === found ? prev : found))
+      const tipHitbox =
+        found?.endsWith('|relations') === true
+          ? iconHitboxesRef.current.find((hb) => hb.key === found)
+          : undefined
+      if (tipHitbox) {
+        const [tx, ty, zoom] = transformRef.current
+        const x = tipHitbox.wx * zoom + tx
+        const y = (tipHitbox.wy + tipHitbox.hh) * zoom + ty + 6
+        setRelationsTip((prev) =>
+          prev?.x === x && prev.y === y ? prev : { x, y },
+        )
+      } else {
+        setRelationsTip((prev) => (prev === null ? prev : null))
+      }
 
       // Safe-corridor bookkeeping (bug fix: canvas-handle-visibility) — see
       // the refs' doc comments above for the full mechanism.
-      const insideGeometry = found ? rowGeometryRef.current.get(found) : undefined
+      const insideGeometry = found
+        ? rowGeometryRef.current.get(found)
+        : undefined
       if (found && insideGeometry) {
         // Genuinely inside a row: keep refreshing the anchor, and drop any
         // in-progress corridor — both dots are already shown/interactive
@@ -779,6 +828,7 @@ export function CanvasNodeLayer({
       parent.style.cursor = ''
       pointerWorldRef.current = null
       setHoveredKey(null)
+      setRelationsTip(null)
       lastInsideRef.current = null
       disarmCorridor()
     }
@@ -798,7 +848,13 @@ export function CanvasNodeLayer({
       if (parts[1] === 'columnrow') return
       e.preventDefault()
       e.stopPropagation()
-      if (parts[1] === 'fieldnote') {
+      if (parts[1] === 'relclose') {
+        // Panel header ×: the board's relations toggle closes the panel it
+        // opened (the × only exists while this table's panel is open).
+        const sourceData = rf.getNode(parts[0])?.data as unknown as
+          TableNodeData | undefined
+        sourceData?.onPreviewRelations?.(parts[0])
+      } else if (parts[1] === 'fieldnote') {
         // Canvas-native column-note popover (tactical plan:
         // canvas-field-note-popover) — opens ColumnNotePopover in place,
         // anchored beside this column's row; never mounts the edit overlay
@@ -809,6 +865,14 @@ export function CanvasNodeLayer({
         // Canvas relations list → jump to the related table: re-anchor the
         // relations preview to it AND pan the viewport so it's centered.
         const targetId = parts[2]
+        // Prefer the board's own jump (the one the keyboard path uses): it
+        // pans, highlights the target and re-anchors the panel together.
+        const sourceData = rf.getNode(parts[0])?.data as unknown as
+          TableNodeData | undefined
+        if (sourceData?.onJumpToTable) {
+          sourceData.onJumpToTable(targetId)
+          return
+        }
         requestAffordance(targetId, 'relations')
         const tn = rf.getInternalNode(targetId)
         if (tn) {
@@ -845,9 +909,9 @@ export function CanvasNodeLayer({
           `[data-handleid="${armedDomHandleIdRef.current}"]`,
         )
         el?.classList.remove('handle-armed')
-        el
-          ?.closest('.react-flow__node-erTable')
-          ?.classList.remove('content-visibility-armed')
+        el?.closest('.react-flow__node-erTable')?.classList.remove(
+          'content-visibility-armed',
+        )
         armedDomHandleIdRef.current = null
       }
       lastInsideRef.current = null
@@ -1400,7 +1464,10 @@ export function CanvasNodeLayer({
       const REL_ROW_H = 32
 
       ctx.font = '600 11px Inter, system-ui, sans-serif'
-      let listW = ctx.measureText('Related tables').width
+      let listW =
+        ctx.measureText(t('whiteboard.relations.title')).width +
+        REL_CLOSE_BOX +
+        4
       for (const r of rl.related) {
         ctx.font = NAME_FONT
         listW = Math.max(listW, ctx.measureText(r.name).width)
@@ -1427,13 +1494,42 @@ export function CanvasNodeLayer({
       ctx.fillStyle = colors.headerText
       ctx.font = '600 11px Inter, system-ui, sans-serif'
       ctx.textAlign = 'left'
-      ctx.fillText('Related tables', px + PANEL_PAD, py + HEADER / 2 + 2)
+      ctx.fillText(
+        t('whiteboard.relations.title'),
+        px + PANEL_PAD,
+        py + HEADER / 2 + 2,
+      )
+
+      const closeCx = px + panelW - PANEL_PAD - REL_CLOSE_BOX / 2
+      const closeCy = py + HEADER / 2 + 1
+      const closeKey = `${rl.tableId}|relclose`
+      if (hoveredKey === closeKey) {
+        drawIconHoverChip(
+          ctx,
+          closeCx,
+          closeCy,
+          colors.headerText,
+          REL_CLOSE_BOX,
+        )
+      }
+      drawCloseGlyph(ctx, closeCx, closeCy, colors.headerText)
+      iconHitboxesRef.current.push({
+        key: closeKey,
+        wx: closeCx,
+        wy: closeCy,
+        hw: REL_CLOSE_BOX / 2,
+        hh: REL_CLOSE_BOX / 2,
+      })
 
       if (rl.related.length === 0) {
         ctx.font = NAME_FONT
         ctx.fillStyle = colors.text
         ctx.globalAlpha = 0.6
-        ctx.fillText('None', px + PANEL_PAD, py + HEADER + REL_ROW_H / 2)
+        ctx.fillText(
+          t('whiteboard.relations.noneShort'),
+          px + PANEL_PAD,
+          py + HEADER + REL_ROW_H / 2,
+        )
         ctx.globalAlpha = 1
       } else {
         rl.related.forEach((r, i) => {
@@ -1483,7 +1579,7 @@ export function CanvasNodeLayer({
     // `forceFullDetail` is a dep (not just read): export sets it true → this
     // component returns null (canvas unmounts) → export ends, sets it back
     // false → a NEW canvas element mounts. transform/drawNodes/
-    // resolvedTheme/resizeTick are all unchanged across that round-trip, so
+    // appliedTheme/resizeTick are all unchanged across that round-trip, so
     // without this dep the effect wouldn't re-run and the fresh canvas
     // would stay blank until an incidental pan/zoom (Hermes review
     // BLOCKER). The `!canvas` guard above already no-ops the true
@@ -1508,7 +1604,7 @@ export function CanvasNodeLayer({
     enabled,
     transform,
     drawNodes,
-    resolvedTheme,
+    appliedTheme,
     resizeTick,
     forceFullDetail,
     canEdit,
@@ -1517,15 +1613,28 @@ export function CanvasNodeLayer({
     armedHandleKey,
     isConnectingFromTable,
     edges,
+    t,
   ])
 
   if (!enabled || forceFullDetail) return null
 
   return (
-    <canvas
-      ref={canvasRef}
-      data-testid="canvas-node-layer"
-      className="pointer-events-none absolute inset-0 z-[4]"
-    />
+    <>
+      <canvas
+        ref={canvasRef}
+        data-testid="canvas-node-layer"
+        className="pointer-events-none absolute inset-0 z-[4]"
+      />
+      {relationsTip && (
+        <div
+          role="tooltip"
+          data-testid="relations-glyph-tooltip"
+          className="pointer-events-none absolute z-[5] -translate-x-1/2 rounded-md bg-primary px-3 py-1.5 text-xs whitespace-nowrap text-primary-foreground shadow-md"
+          style={{ left: relationsTip.x, top: relationsTip.y }}
+        >
+          {t('whiteboard.relations.tooltip')}
+        </div>
+      )}
+    </>
   )
 }

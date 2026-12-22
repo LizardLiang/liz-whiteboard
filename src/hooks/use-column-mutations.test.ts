@@ -12,6 +12,7 @@ import type {
   TableNodeType,
 } from '@/lib/react-flow/types'
 import type { Column } from '@/data/models'
+import { en } from '@/lib/i18n/locales/en'
 import { mockColumn, mockFKColumn, mockPKColumn } from '@/test/fixtures'
 
 vi.mock('sonner', () => ({
@@ -74,11 +75,11 @@ const makeEdge = (
 })
 
 describe('useColumnMutations', () => {
-  let setNodes: Mock<(...args: Array<any>) => any>
-  let setEdges: Mock<(...args: Array<any>) => any>
-  let emitColumnCreate: Mock<(...args: Array<any>) => any>
-  let emitColumnUpdate: Mock<(...args: Array<any>) => any>
-  let emitColumnDelete: Mock<(...args: Array<any>) => any>
+  let setNodes: Mock
+  let setEdges: Mock
+  let emitColumnCreate: Mock
+  let emitColumnUpdate: Mock
+  let emitColumnDelete: Mock
 
   const initialColumns = [mockPKColumn, mockColumn, mockFKColumn]
   let nodes: Array<TableNodeType>
@@ -409,6 +410,30 @@ describe('useColumnMutations', () => {
         updatedNode?.data.table.columns.find((c) => c.name === 'new_col'),
       ).toBeUndefined()
       expect(toast.error).toHaveBeenCalled()
+    })
+
+    it('shows the refusal text when the server refuses a column on a reference', () => {
+      const { result } = renderHook(() =>
+        useColumnMutations(
+          setNodes,
+          setEdges,
+          emitColumnCreate,
+          emitColumnUpdate,
+          emitColumnDelete,
+          true,
+        ),
+      )
+
+      act(() => {
+        result.current.onColumnError({
+          event: 'column:create',
+          error: 'VALIDATION_ERROR',
+          message: en.errors.columnOnReference,
+          tableId: 'tbl-001',
+        })
+      })
+
+      expect(toast.error).toHaveBeenCalledWith(en.errors.columnOnReference)
     })
 
     it('TC-07-11: rollback on update error — restores previous column value', async () => {

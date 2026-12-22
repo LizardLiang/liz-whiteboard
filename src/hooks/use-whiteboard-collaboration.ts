@@ -7,7 +7,13 @@ import { toast } from 'sonner'
 import { useCollaboration } from './use-collaboration'
 import type { TableErrorEvent } from './use-table-mutations'
 import type { RelationshipErrorEvent } from './use-relationship-mutations'
+import type {
+  RelationshipUpdateAck,
+  RelationshipUpdatePatch,
+} from '@/lib/react-flow/relationship-endpoints'
 import type { DiagramTable } from '@/data/models'
+import type { AreaBounds } from '@/data/schema'
+import { useT } from '@/lib/i18n/use-t'
 import { useAuthContext } from '@/components/auth/AuthContext'
 
 /**
@@ -77,8 +83,12 @@ export interface BulkPositionUpdateEvent {
     positionX: number
     positionY: number
   }>
+  /** New area bounds sent with an Auto Layout; absent for plain bulk moves */
+  areas?: Array<BulkAreaBounds>
   userId: string
 }
+
+export type BulkAreaBounds = AreaBounds
 
 export function useWhiteboardCollaboration(
   whiteboardId: string,
@@ -92,18 +102,27 @@ export function useWhiteboardCollaboration(
   onTableError?: (data: TableErrorEvent) => void,
   onRelationshipDeleted?: (relationshipId: string) => void,
   onRelationshipError?: (data: RelationshipErrorEvent) => void,
-  onRelationshipUpdated?: (relationshipId: string, label: string) => void,
+  onRelationshipUpdated?: (
+    relationshipId: string,
+    patch: RelationshipUpdatePatch,
+  ) => void,
   onBulkPositionUpdate?: (
     positions: Array<{ tableId: string; positionX: number; positionY: number }>,
+    areas?: Array<BulkAreaBounds>,
   ) => void,
   // R1 (GH #109): the public read-only /share route passes false so no
   // Socket.IO connection is ever opened on that path. Defaults to true for
   // every existing authenticated caller.
   enabled: boolean = true,
   // Table comment/note (table-comment): applies inbound table:updated events
-  // from other users (currently only `description` is threaded through, but
-  // the payload carries whatever fields the sender changed via table:update).
-  onTableUpdated?: (data: { tableId: string; description?: string }) => void,
+  // from other users (`name`, `description` and `displayName` are threaded
+  // through; the payload carries the fields the sender changed via table:update).
+  onTableUpdated?: (data: {
+    tableId: string
+    name?: string
+    description?: string
+    displayName?: string
+  }) => void,
   // Table comment/note (table-comment, W1 fix): server-side rejections of a
   // LOCAL table:update emit (FORBIDDEN / NOT_FOUND / VALIDATION_ERROR) arrive
   // on the shared `error` event. A sibling listener (separate from the
@@ -126,6 +145,9 @@ export function useWhiteboardCollaboration(
     enabled,
   )
   const router = useRouter()
+  const t = useT()
+  const tRef = useRef(t)
+  tRef.current = t
   const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // Listen for table position updates from other users
@@ -264,31 +286,36 @@ export function useWhiteboardCollaboration(
   useEffect(() => {
     if (!onRelationshipUpdated) return
 
-    const handleRelationshipUpdated = (data: {
-      relationshipId: string
-      label: string
-      updatedBy: string
-    }) => {
-      // Ignore if we updated it (already applied optimistically)
-      if (data.updatedBy === userId) return
-      onRelationshipUpdated(data.relationshipId, data.label)
+    const handleRelationshipUpdated = (
+      data: RelationshipUpdatePatch & {
+        relationshipId: string
+        updatedBy: string
+      },
+    ) => {
+      // No self-filter: the server broadcasts with socket.broadcast, which
+      // already skips the sending socket. A matching updatedBy is the same
+      // user's other tab or the MCP agent, and must be applied.
+      const { relationshipId, updatedBy: _updatedBy, ...patch } = data
+      onRelationshipUpdated(relationshipId, patch)
     }
 
     on('relationship:updated', handleRelationshipUpdated)
     return () => {
       off('relationship:updated', handleRelationshipUpdated)
     }
-  }, [on, off, userId, onRelationshipUpdated])
+  }, [on, off, onRelationshipUpdated])
 
-  // Listen for table update events from other users (table-comment: currently
-  // only the `description` field is emitted, but the payload is generic per
-  // the server's table:update contract). Mirrors the table:moved pattern.
+  // Listen for table update events from other users (table-comment: the payload
+  // carries `name`, `description` and `displayName` per the server's
+  // table:update contract). Mirrors the table:moved pattern.
   useEffect(() => {
     if (!onTableUpdated) return
 
     const handleTableUpdated = (data: {
       tableId: string
+      name?: string
       description?: string
+      displayName?: string
       updatedBy: string
     }) => {
       // Ignore updates from current user (already applied optimistically)
@@ -306,8 +333,8 @@ export function useWhiteboardCollaboration(
   useEffect(() => {
     const handlePermissionRevoked = (data: { projectId: string }) => {
       console.warn('Permission revoked for project:', data.projectId)
-      toast.error('Your access to this project has been removed', {
-        description: 'You will be redirected to the project list in 5 seconds.',
+      toast.error(tRef.current('hooks.collaboration.accessRemoved'), {
+        description: tRef.current('hooks.collaboration.redirecting'),
         duration: 5000,
       })
       redirectTimerRef.current = setTimeout(() => {
@@ -345,7 +372,7 @@ export function useWhiteboardCollaboration(
       // existing table:moved listener and as a defense against any future
       // change that might re-route the broadcast through emitToWhiteboard.
       if (data.userId === userId) return
-      onBulkPositionUpdate(data.positions)
+      onBulkPositionUpdate(data.positions, data.areas)
     }
 
     on('table:move:bulk', handler)
@@ -383,8 +410,13 @@ export function useWhiteboardCollaboration(
         positionX: number
         positionY: number
       }>,
+      areas?: Array<BulkAreaBounds>,
     ) => {
-      emit('table:move:bulk', { positions, userId })
+      emit('table:move:bulk', {
+        positions,
+        userId,
+        ...(areas && areas.length > 0 ? { areas } : {}),
+      })
     },
     [emit, userId],
   )
@@ -408,7 +440,7 @@ export function useWhiteboardCollaboration(
   const emitTableUpdate = useCallback(
     (
       tableId: string,
-      data: { description?: string },
+      data: { name?: string; description?: string },
       ack?: (ok: boolean) => void,
     ) => {
       emit(
@@ -435,10 +467,14 @@ export function useWhiteboardCollaboration(
     [emit],
   )
 
-  // Emit relationship label update to server
+  // Emit a relationship update (label and/or endpoints) to server
   const emitRelationshipUpdate = useCallback(
-    (relationshipId: string, label: string) => {
-      emit('relationship:update', { relationshipId, label })
+    (
+      relationshipId: string,
+      patch: RelationshipUpdatePatch,
+      ack?: (res: RelationshipUpdateAck) => void,
+    ) => {
+      emit('relationship:update', { relationshipId, ...patch }, ack)
     },
     [emit],
   )

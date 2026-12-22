@@ -37,7 +37,7 @@ describe('copyText: navigator.clipboard available (secure context)', () => {
 })
 
 describe('copyText: navigator.clipboard absent (plain-HTTP LAN origin)', () => {
-  let execCommandSpy: Mock<(...args: Array<any>) => any>
+  let execCommandSpy: Mock
 
   beforeEach(() => {
     // Simulate the non-secure-context shape: `navigator` exists (jsdom

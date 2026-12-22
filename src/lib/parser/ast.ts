@@ -37,6 +37,8 @@ export interface ColumnNode extends BaseNode {
     | 'string'
     | 'char'
     | 'varchar'
+    | 'nvarchar'
+    | 'nchar'
     | 'text'
     | 'boolean'
     | 'bit'

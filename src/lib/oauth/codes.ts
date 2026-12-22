@@ -25,6 +25,10 @@ export interface AuthCode {
   scope: string
   expiresAt: number // unix ms
   used: boolean
+  /** Refresh-token family the code produced; set once tokens are issued. */
+  familyId?: string
+  /** Set when a replay hit the code, even before its family was persisted. */
+  replayed?: boolean
 }
 
 // In-memory store: code → AuthCode
@@ -39,7 +43,8 @@ function startSweep(): void {
   sweepTimer = setInterval(() => {
     const now = Date.now()
     for (const [code, entry] of codeStore) {
-      if (entry.used || entry.expiresAt < now) {
+      // Used codes stay until expiry so a replay can still find its family.
+      if (entry.expiresAt < now) {
         codeStore.delete(code)
       }
     }
@@ -91,6 +96,31 @@ export function consumeAuthCode(code: string): AuthCode | null {
   // Mark as used (prevent replay)
   entry.used = true
   return entry
+}
+
+/** Record the refresh-token family that a consumed code produced. */
+export function setAuthCodeFamily(code: string, familyId: string): void {
+  const entry = codeStore.get(code)
+  if (entry?.used) entry.familyId = familyId
+}
+
+/**
+ * Record a replay of an already-used code (RFC 6749 §4.1.2) and return the
+ * refresh-token family its first use produced, or null when none is recorded
+ * yet. The replay is flagged even when the family is not persisted yet, so the
+ * first use can see it after token issuance (wasCodeReplayed). Returns null
+ * for unknown, unused or expired codes.
+ */
+export function recordCodeReplay(code: string): string | null {
+  const entry = codeStore.get(code)
+  if (!entry || !entry.used || entry.expiresAt < Date.now()) return null
+  entry.replayed = true
+  return entry.familyId ?? null
+}
+
+/** True when a replay has hit this code since it was consumed. */
+export function wasCodeReplayed(code: string): boolean {
+  return codeStore.get(code)?.replayed === true
 }
 
 /** Reset the store (for testing only) */

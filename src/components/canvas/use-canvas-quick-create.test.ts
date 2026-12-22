@@ -129,10 +129,12 @@ function setup(
   }
   const canvas = makeCanvas()
   const canvasRef = { current: canvas } as any
+  const containerRef = { current: document.createElement('div') } as any
 
   const view = renderHook(() =>
     useCanvasInput({
       canvasRef,
+      containerRef,
       scene,
       setScene: ((updater: any) => {
         scene = typeof updater === 'function' ? updater(scene) : updater
@@ -807,7 +809,7 @@ describe('deleting an endpoint deletes its connectors', () => {
     // One keystroke per render. `applyTextEdit` reads the `latest` ref, which
     // only refreshes on render — five backspaces inside one `act` would all
     // apply against the same stale caret and leave text behind.
-    for (let i = 0; i < 'hello'.length; i += 1) {
+    for (const _character of 'hello') {
       act(() => {
         h.api.textInput.onEditingKeyDown(keyEvent('Backspace'))
       })

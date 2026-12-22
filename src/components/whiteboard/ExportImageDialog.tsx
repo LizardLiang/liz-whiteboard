@@ -26,6 +26,7 @@ import {
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Button } from '@/components/ui/button'
+import { useT } from '@/lib/i18n/use-t'
 
 export interface ExportImageDialogOptions {
   format: ExportImageFormat
@@ -37,6 +38,8 @@ export interface ExportImageDialogProps {
   open: boolean
   /** Called when the dialog should open/close */
   onOpenChange: (open: boolean) => void
+  /** Runs when the dialog has closed; lets the opener take focus back. */
+  onCloseAutoFocus?: (event: Event) => void
   /** Called when the user confirms the export with the chosen options.
    * Failure handling (toast, etc.) is the caller's responsibility — this
    * dialog is a pure controlled form. */
@@ -58,8 +61,10 @@ export interface ExportImageDialogProps {
 export function ExportImageDialog({
   open,
   onOpenChange,
+  onCloseAutoFocus,
   onExport,
 }: ExportImageDialogProps) {
+  const t = useT()
   const [format, setFormat] = useState<ExportImageFormat>('png')
   const [transparent, setTransparent] = useState(false)
   const [isExporting, setIsExporting] = useState(false)
@@ -72,6 +77,9 @@ export function ExportImageDialog({
         background: transparent ? 'transparent' : 'solid',
       })
       onOpenChange(false)
+    } catch {
+      // The caller owns the user-facing error. A failed export leaves the
+      // controlled dialog open so the user can retry or choose another format.
     } finally {
       setIsExporting(false)
     }
@@ -79,17 +87,21 @@ export function ExportImageDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[425px]">
+      <DialogContent
+        className="sm:max-w-[425px]"
+        onCloseAutoFocus={onCloseAutoFocus}
+      >
         <DialogHeader>
-          <DialogTitle>Export as Image</DialogTitle>
+          <DialogTitle>{t('whiteboard.exportImage.title')}</DialogTitle>
           <DialogDescription>
-            Export the entire diagram at its natural size, regardless of the
-            current zoom or pan position.
+            {t('whiteboard.exportImage.description')}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-4 py-4">
           <div className="grid gap-2">
-            <Label htmlFor="export-format">Format</Label>
+            <Label htmlFor="export-format">
+              {t('whiteboard.exportImage.format')}
+            </Label>
             <Select
               value={format}
               onValueChange={(value) => setFormat(value as ExportImageFormat)}
@@ -104,7 +116,9 @@ export function ExportImageDialog({
             </Select>
           </div>
           <div className="flex items-center justify-between gap-2">
-            <Label htmlFor="export-transparent">Transparent background</Label>
+            <Label htmlFor="export-transparent">
+              {t('whiteboard.exportImage.transparent')}
+            </Label>
             <Switch
               id="export-transparent"
               checked={transparent}
@@ -119,14 +133,16 @@ export function ExportImageDialog({
             onClick={() => onOpenChange(false)}
             disabled={isExporting}
           >
-            Cancel
+            {t('common.cancel')}
           </Button>
           <Button
             type="button"
             onClick={() => void handleExportClick()}
             disabled={isExporting}
           >
-            {isExporting ? 'Exporting…' : 'Export'}
+            {isExporting
+              ? t('whiteboard.exportImage.exporting')
+              : t('whiteboard.exportImage.export')}
           </Button>
         </DialogFooter>
       </DialogContent>

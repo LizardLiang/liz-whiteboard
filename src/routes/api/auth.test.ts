@@ -13,37 +13,40 @@
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
-import {
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { getRequest, setResponseHeader } from '@tanstack/react-start/server'
 import type * as SessionData from '@/data/session'
-import { db, genId, mapUser, nowMs, toDbDate, transaction } from '@/db'
+import { db } from '@/db'
 import { findUserByEmail } from '@/data/user'
 import { findProjectById } from '@/data/project'
 import { deleteAuthSessionStrict } from '@/data/session'
 import { LOGOUT_FAILED, endSessionFromCookie } from '@/lib/auth/logout'
 import { hashPassword, verifyPassword } from '@/lib/auth/password'
-import { createUserSession, validateSessionToken } from '@/lib/auth/session'
+import {
+  createUserSession,
+  newSessionSecret,
+  validateSessionToken,
+} from '@/lib/auth/session'
 import {
   buildClearCookieHeaders,
   buildSetCookieHeader,
 } from '@/lib/auth/cookies'
+import { issueSignupEmail } from '@/lib/auth/signup-flow'
+import { hashOpaqueToken } from '@/lib/auth/opaque-token'
+import { isSafeRedirect, sanitizeRedirect } from '@/lib/safe-redirect'
 import {
-  checkLockout,
-  clearLockout,
-  recordFailedLogin,
-} from '@/lib/auth/login-lockout'
+  completeSignup as completeSignupRow,
+  getSignupTokenState,
+} from '@/data/signup-token'
+import { checkCredentials, failureNeedsChallenge } from '@/lib/auth/login-flow'
+import { _resetLoginFailuresForTests } from '@/lib/auth/rate-limit'
 import { makeProject, makeUser, resetDb } from '@/test/db-helpers'
 
 const GENERIC_AUTH_ERROR = 'Invalid email or password'
+
+const sendEmail = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/email/resend', () => ({ sendEmail }))
 
 vi.mock('@/data/session', async (importOriginal) => {
   const actual = await importOriginal<typeof SessionData>()
@@ -66,55 +69,83 @@ vi.mock('@tanstack/react-start/server', () => ({
 async function registerUserHandler(data: {
   username: string
   email: string
+  redirect?: string
+}) {
+  await issueSignupEmail({
+    email: data.email,
+    username: data.username,
+    redirectTo:
+      data.redirect && isSafeRedirect(data.redirect) && data.redirect !== '/'
+        ? data.redirect
+        : null,
+    locale: 'en',
+    requestOrigin: 'http://localhost:3000',
+  })
+  return { success: true as const, redirect: '/register/check-email' }
+}
+
+/** Mirrors completeSignup in auth.ts. */
+async function completeSignupHandler(data: {
+  token: string
+  username: string
   password: string
 }) {
-  const existingUser = await findUserByEmail(data.email)
-  if (existingUser) {
+  const tokenHash = hashOpaqueToken(data.token)
+  if (getSignupTokenState(tokenHash).state !== 'valid') {
+    return { success: false as const, error: 'INVALID_TOKEN' }
+  }
+  const passwordHash = await hashPassword(data.password)
+  const secret = newSessionSecret(false)
+  const result = completeSignupRow({
+    tokenHash,
+    username: data.username,
+    passwordHash,
+    session: { tokenHash: secret.tokenHash, expiresAt: secret.expiresAt },
+  })
+  if (!result.ok) {
     return {
-      success: true,
-      message: 'Registration successful. Please log in.',
-      redirect: '/login',
-      newUser: false,
+      success: false as const,
+      error:
+        result.reason === 'username_taken'
+          ? 'VALIDATION_ERROR'
+          : 'INVALID_TOKEN',
     }
   }
-
-  const passwordHash = await hashPassword(data.password)
-
-  const user = transaction(() => {
-    const userCount = Number(
-      (db.prepare('SELECT count(*) AS c FROM "User"').get() as { c: number }).c,
-    )
-    const id = genId()
-    const ts = nowMs()
-    db.prepare(
-      'INSERT INTO "User" ("id", "username", "email", "passwordHash", "failedLoginAttempts", "createdAt", "updatedAt") VALUES (?, ?, ?, ?, 0, ?, ?)',
-    ).run(id, data.username, data.email, passwordHash, ts, ts)
-
-    if (userCount === 0) {
-      db.prepare(
-        'UPDATE "Project" SET "ownerId" = ?, "updatedAt" = ? WHERE "ownerId" IS NULL',
-      ).run(id, ts)
-    }
-
-    return mapUser(db.prepare('SELECT * FROM "User" WHERE "id" = ?').get(id))!
-  })
-
-  const { token } = await createUserSession(user.id, false)
   ;(setResponseHeader as any)(
     'Set-Cookie',
-    buildSetCookieHeader(token, false, (getRequest as any)()),
+    buildSetCookieHeader(secret.token, false, (getRequest as any)()),
   )
+  return {
+    success: true as const,
+    redirect: sanitizeRedirect(result.redirectTo ?? '/'),
+  }
+}
 
-  return { success: true, redirect: '/', newUser: true }
+/** The raw signup token from the last mail sent. */
+function lastSignupToken(): string {
+  const calls = sendEmail.mock.calls
+  const text = calls[calls.length - 1][0].text as string
+  return /\/signup\/([0-9a-f]{64})/.exec(text)![1]
 }
 
 async function loginUserHandler(data: {
   email: string
   password: string
   rememberMe: boolean
+  turnstileToken?: string
 }) {
-  const user = await findUserByEmail(data.email)
-  if (!user) {
+  const result = await checkCredentials(data.email, data.password, {
+    turnstileToken: data.turnstileToken,
+    ip: '1.1.1.1',
+  })
+  if (!result.ok) {
+    if (failureNeedsChallenge(result, data.email)) {
+      return {
+        success: false,
+        error: 'CHALLENGE_REQUIRED',
+        message: GENERIC_AUTH_ERROR,
+      }
+    }
     return {
       success: false,
       error: 'AUTH_FAILED',
@@ -122,35 +153,7 @@ async function loginUserHandler(data: {
     }
   }
 
-  const lockout = await checkLockout(data.email)
-  if (lockout.locked) {
-    return {
-      success: false,
-      error: 'LOCKED',
-      message: 'Too many failed attempts. Please try again in 15 minutes.',
-      unlocksAt: lockout.unlocksAt?.toISOString(),
-    }
-  }
-
-  // Dev-only superpassword bypass (guarded by NODE_ENV) — mirrors auth.ts.
-  const superpass = process.env.DEBUG_SUPER_PASSWORD
-  const devBypass =
-    process.env.NODE_ENV !== 'production' &&
-    !!superpass &&
-    data.password === superpass
-  const valid =
-    devBypass || (await verifyPassword(data.password, user.passwordHash))
-  if (!valid) {
-    await recordFailedLogin(data.email)
-    return {
-      success: false,
-      error: 'AUTH_FAILED',
-      message: GENERIC_AUTH_ERROR,
-    }
-  }
-
-  await clearLockout(user.id)
-  const { token } = await createUserSession(user.id, data.rememberMe)
+  const { token } = await createUserSession(result.userId, data.rememberMe)
   ;(setResponseHeader as any)(
     'Set-Cookie',
     buildSetCookieHeader(token, data.rememberMe, (getRequest as any)()),
@@ -204,9 +207,10 @@ beforeAll(async () => {
 
 beforeEach(() => {
   resetDb()
+  _resetLoginFailuresForTests()
   vi.clearAllMocks()
-  // Ensure the dev superpassword bypass is inactive in these tests.
-  delete process.env.DEBUG_SUPER_PASSWORD
+  sendEmail.mockResolvedValue(undefined)
+  vi.stubEnv('APP_BASE_URL', 'http://localhost:3000')
 })
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -214,123 +218,176 @@ beforeEach(() => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('registerUser', () => {
-  // TC-P3-03: new registration creates a user + session
-  it('TC-P3-03: creates user and session for a new email', async () => {
+  // TC-P3-03: a new email gets a pending signup and a mail, no user, no cookie
+  it('TC-P3-03: new email creates no user and no session, sends the signup link', async () => {
     const result = await registerUserHandler({
       username: 'alice',
       email: 'alice@example.com',
-      password: 'secure123',
     })
 
-    expect(result).toMatchObject({
-      success: true,
-      newUser: true,
-      redirect: '/',
+    expect(result).toEqual({ success: true, redirect: '/register/check-email' })
+    expect(await findUserByEmail('alice@example.com')).toBeNull()
+    expect(countSessions()).toBe(0)
+    expect(setResponseHeader).not.toHaveBeenCalled()
+    expect(sendEmail).toHaveBeenCalledTimes(1)
+    expect(sendEmail.mock.calls[0][0].text).toContain('/signup/')
+  })
+
+  // TC-P3-04: the link sets the password, stored as a bcrypt hash, and logs in
+  it('TC-P3-04: the signup link sets a bcrypt password hash and signs the user in', async () => {
+    await registerUserHandler({ username: 'bob', email: 'bob@example.com' })
+    const result = await completeSignupHandler({
+      token: lastSignupToken(),
+      username: 'bob',
+      password: 'mySecret123',
     })
 
-    // Real DB effects: the user exists and a session was created for them.
-    const user = await findUserByEmail('alice@example.com')
+    expect(result).toEqual({ success: true, redirect: '/' })
+    const user = await findUserByEmail('bob@example.com')
     expect(user).not.toBeNull()
-    expect(user!.username).toBe('alice')
+    expect(user!.passwordHash).not.toBe('mySecret123')
+    expect(user!.passwordHash).toMatch(/^\$2[aby]\$.+/)
+    await expect(
+      verifyPassword('mySecret123', user!.passwordHash),
+    ).resolves.toBe(true)
     expect(countSessionsForUser(user!.id)).toBe(1)
-
-    // Set-Cookie was emitted with the session token.
     expect(setResponseHeader).toHaveBeenCalledWith(
       'Set-Cookie',
       expect.stringContaining('session_token'),
     )
   })
 
-  // TC-P3-04: password is stored as a bcrypt hash, never plaintext
-  it('TC-P3-04: password stored as bcrypt hash, never plaintext', async () => {
-    await registerUserHandler({
-      username: 'bob',
-      email: 'bob@example.com',
-      password: 'mySecret123',
-    })
-
-    const user = await findUserByEmail('bob@example.com')
-    expect(user).not.toBeNull()
-    expect(user!.passwordHash).not.toBe('mySecret123')
-    expect(user!.passwordHash).toMatch(/^\$2[aby]\$.+/)
-    // The stored hash actually verifies against the plaintext password.
-    await expect(
-      verifyPassword('mySecret123', user!.passwordHash),
-    ).resolves.toBe(true)
-  })
-
-  // TC-P3-05: duplicate email returns anti-enumeration response, no new user
-  it('TC-P3-05: duplicate email returns anti-enumeration success response', async () => {
+  // TC-P3-05: existing email: same reply, no new user, no cookie, the other mail
+  it('TC-P3-05: existing email returns the identical reply and sends the account-exists mail', async () => {
     makeUser({ email: 'alice@example.com', username: 'alice' })
     const usersBefore = countUsers()
 
     const result = await registerUserHandler({
       username: 'alice2',
       email: 'alice@example.com',
-      password: 'secure123',
     })
 
-    expect(result).toEqual({
-      success: true,
-      message: 'Registration successful. Please log in.',
-      redirect: '/login',
-      newUser: false,
-    })
-    // No new user, no session, no cookie set.
+    expect(result).toEqual({ success: true, redirect: '/register/check-email' })
     expect(countUsers()).toBe(usersBefore)
     expect(countSessions()).toBe(0)
     expect(setResponseHeader).not.toHaveBeenCalled()
+    expect(sendEmail.mock.calls[0][0].text).not.toContain('/signup/')
+    expect(sendEmail.mock.calls[0][0].text).toContain('/login')
   })
 
-  // TC-P3-06: duplicate-email response shape matches new-user success shape
-  it('TC-P3-06: duplicate email response has identical shape to new-user success', async () => {
-    const newUserResult = await registerUserHandler({
-      username: 'carol',
-      email: 'carol@example.com',
-      password: 'secure123',
+  // TC-P3-06: new and existing replies are deeply equal
+  it('TC-P3-06: new and existing email replies are deeply equal', async () => {
+    makeUser({ email: 'old@example.com', username: 'old' })
+    const existing = await registerUserHandler({
+      username: 'x_old',
+      email: 'old@example.com',
     })
-
-    // carol now exists → registering carol again hits the duplicate path.
-    const dupeResult = await registerUserHandler({
-      username: 'carol',
-      email: 'carol@example.com',
-      password: 'secure123',
+    const fresh = await registerUserHandler({
+      username: 'x_new',
+      email: 'new@example.com',
     })
-
-    expect(newUserResult.success).toBe(true)
-    expect(dupeResult.success).toBe(true)
-    expect(typeof newUserResult.redirect).toBe('string')
-    expect(typeof dupeResult.redirect).toBe('string')
+    expect(fresh).toEqual(existing)
   })
 
-  // TC-P3-03b: first registered user adopts ownerless projects
-  it('TC-P3-03b: first registered user triggers ownerless project migration', async () => {
-    // DB is empty of users; seed two ownerless projects.
+  it('TC-P3-06b: a taken username does not change the register reply', async () => {
+    makeUser({ email: 'o@example.com', username: 'taken' })
+    const result = await registerUserHandler({
+      username: 'taken',
+      email: 'fresh@example.com',
+    })
+    expect(result).toEqual({ success: true, redirect: '/register/check-email' })
+  })
+
+  it('TC-P3-06c: an invite return path survives register -> email link -> set password', async () => {
+    await registerUserHandler({
+      username: 'invitee',
+      email: 'invitee@example.com',
+      redirect: '/invite/abc123',
+    })
+    const result = await completeSignupHandler({
+      token: lastSignupToken(),
+      username: 'invitee',
+      password: 'secure123',
+    })
+    expect(result).toEqual({ success: true, redirect: '/invite/abc123' })
+  })
+
+  it('TC-P3-06d: an unsafe return path is dropped', async () => {
+    await registerUserHandler({
+      username: 'evil',
+      email: 'evil@example.com',
+      redirect: '//evil.com',
+    })
+    const result = await completeSignupHandler({
+      token: lastSignupToken(),
+      username: 'evil',
+      password: 'secure123',
+    })
+    expect(result).toEqual({ success: true, redirect: '/' })
+  })
+
+  it('TC-P3-06e: a used link is refused', async () => {
+    await registerUserHandler({ username: 'once', email: 'once@example.com' })
+    const token = lastSignupToken()
+    await completeSignupHandler({
+      token,
+      username: 'once',
+      password: 'secure123',
+    })
+    const again = await completeSignupHandler({
+      token,
+      username: 'once2',
+      password: 'secure123',
+    })
+    expect(again).toEqual({ success: false, error: 'INVALID_TOKEN' })
+  })
+
+  it('TC-P3-06f: a username taken before the link is used is refused, the link stays usable', async () => {
+    await registerUserHandler({ username: 'race', email: 'race@example.com' })
+    const token = lastSignupToken()
+    makeUser({ username: 'race', email: 'other@example.com' })
+    const clash = await completeSignupHandler({
+      token,
+      username: 'race',
+      password: 'secure123',
+    })
+    expect(clash).toEqual({ success: false, error: 'VALIDATION_ERROR' })
+    const ok = await completeSignupHandler({
+      token,
+      username: 'race2',
+      password: 'secure123',
+    })
+    expect(ok.success).toBe(true)
+  })
+
+  // TC-P3-03b: signup must NOT take ownerless projects
+  it('TC-P3-03b: a signed-up user does NOT adopt ownerless projects', async () => {
     const p1 = makeProject({ name: 'P1' })
     const p2 = makeProject({ name: 'P2' })
 
-    await registerUserHandler({
+    await registerUserHandler({ username: 'first', email: 'first@example.com' })
+    await completeSignupHandler({
+      token: lastSignupToken(),
       username: 'first',
-      email: 'first@example.com',
       password: 'secure123',
     })
 
-    const user = await findUserByEmail('first@example.com')
-    expect(user).not.toBeNull()
-    const proj1 = await findProjectById(p1.id)
-    const proj2 = await findProjectById(p2.id)
-    expect(proj1?.ownerId).toBe(user!.id)
-    expect(proj2?.ownerId).toBe(user!.id)
+    expect(await findUserByEmail('first@example.com')).not.toBeNull()
+    expect((await findProjectById(p1.id))?.ownerId).toBeNull()
+    expect((await findProjectById(p2.id))?.ownerId).toBeNull()
   })
 
-  it('TC-P3-03c: a later registered user does NOT adopt existing projects', async () => {
-    // Existing first user owns a project.
+  it('TC-P3-03c: a later signed-up user does NOT adopt existing projects', async () => {
     const first = makeUser({ email: 'first@example.com' })
     const proj = makeProject({ name: 'Owned', ownerId: first.id })
 
     await registerUserHandler({
       username: 'second',
       email: 'second@example.com',
+    })
+    await completeSignupHandler({
+      token: lastSignupToken(),
+      username: 'second',
       password: 'secure123',
     })
 
@@ -372,8 +429,8 @@ describe('loginUser', () => {
     expect(cookieValue).not.toContain('Secure')
   })
 
-  // TC-P3-09: wrong password returns a generic error and records a failed attempt
-  it('TC-P3-09: wrong password returns generic error and increments failed attempts', async () => {
+  // TC-P3-09: wrong password returns a generic error and no session
+  it('TC-P3-09: wrong password returns generic error', async () => {
     const user = makeUser({
       email: 'alice@example.com',
       passwordHash: VALID_HASH,
@@ -389,10 +446,6 @@ describe('loginUser', () => {
     expect(result.message).toBe(GENERIC_AUTH_ERROR)
     expect(setResponseHeader).not.toHaveBeenCalled()
     expect(countSessionsForUser(user.id)).toBe(0)
-
-    // Real effect of recordFailedLogin: the counter was bumped on the user row.
-    const updated = await findUserByEmail('alice@example.com')
-    expect(updated!.failedLoginAttempts).toBe(1)
   })
 
   // TC-P3-10: non-existent email returns generic error; nothing recorded/created
@@ -408,29 +461,49 @@ describe('loginUser', () => {
     expect(setResponseHeader).not.toHaveBeenCalled()
   })
 
-  // TC-P3-11: locked account returns lockout message without creating a session
-  it('TC-P3-11: locked account returns lockout message, no session created', async () => {
+  // TC-P3-11: after 5 failures the challenge replaces the lock
+  it('TC-P3-11: 5 failures require the challenge, same reply for a registered and an unknown email', async () => {
     const user = makeUser({
       email: 'alice@example.com',
       passwordHash: VALID_HASH,
     })
-    // Lock the account: 5 failed attempts + future lockedUntil.
-    db.prepare(
-      'UPDATE "User" SET "failedLoginAttempts" = 5, "lockedUntil" = ? WHERE "id" = ?',
-    ).run(toDbDate(new Date(Date.now() + 900_000)), user.id)
+    for (const email of ['alice@example.com', 'ghost@example.com']) {
+      for (let i = 0; i < 4; i++) {
+        const r = await loginUserHandler({
+          email,
+          password: 'bad',
+          rememberMe: false,
+        })
+        expect(r.error).toBe('AUTH_FAILED')
+      }
+      // The 5th failure already answers with the challenge, for both emails.
+      const fifth = await loginUserHandler({
+        email,
+        password: 'bad',
+        rememberMe: false,
+      })
+      expect(fifth.error).toBe('CHALLENGE_REQUIRED')
+    }
 
-    const result = await loginUserHandler({
-      // Even the correct password must be rejected while locked.
+    const real = await loginUserHandler({
+      // Even the correct password is refused without a Turnstile token.
       email: 'alice@example.com',
       password: VALID_PASSWORD,
       rememberMe: false,
     })
+    const ghost = await loginUserHandler({
+      email: 'ghost@example.com',
+      password: VALID_PASSWORD,
+      rememberMe: false,
+    })
 
-    expect(result.error).toBe('LOCKED')
-    expect(result.message).toContain('Too many failed attempts')
+    expect(real).toEqual(ghost)
+    expect(real.error).toBe('CHALLENGE_REQUIRED')
     expect(countSessionsForUser(user.id)).toBe(0)
     expect(setResponseHeader).not.toHaveBeenCalled()
-  })
+    // 10 sequential real bcrypt (cost 12) verifies: about 2.5 s on an idle
+    // machine, past the 5 s default when the full suite runs in parallel.
+  }, 30_000)
 })
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -460,6 +533,7 @@ describe('logoutUser', () => {
     expect(result.redirect).toBe('/login')
   })
 
+  // TC-P3-24: after logout the former token can no longer be validated
   it('ends both sessions when a stale plain cookie sits beside the __Host- one', async () => {
     const user = makeUser({ email: 'alice@example.com' })
     const current = await createUserSession(user.id, false)
@@ -512,7 +586,6 @@ describe('logoutUser', () => {
     expect(result.redirect).toBe('/login')
   })
 
-  // P-5: a delete that fails must not read as "logged out".
   it('keeps the cookie and throws when the session row cannot be deleted', async () => {
     const user = makeUser({ email: 'alice@example.com' })
     const { token } = await createUserSession(user.id, false)
@@ -588,15 +661,6 @@ describe('TC-P3-23: requireAuth wrapper returns 401 when unauthenticated', () =>
 describe('SEC-SP-04 Regression: superpassword bypass must be absent', () => {
   const DEBUG_SUPER_PASSWORD_VALUE = 'debug-super-password-literal-value'
 
-  beforeEach(() => {
-    // DEBUG_SUPER_PASSWORD is unset (see top-level beforeEach), so the bypass
-    // path is inactive and the value behaves like any other wrong password.
-  })
-
-  afterEach(() => {
-    delete process.env.DEBUG_SUPER_PASSWORD
-  })
-
   // TC-SP-01: a superpassword-shaped value is rejected → AUTH_FAILED, no session
   it('TC-SP-01: debug superpassword value rejected → AUTH_FAILED', async () => {
     const user = makeUser({
@@ -653,17 +717,13 @@ describe('SEC-SP-04 Regression: superpassword bypass must be absent', () => {
     expect((result1 as any).message).toBe((result2 as any).message)
   })
 
-  // TC-SP-04: structural check — any DEBUG_SUPER_PASSWORD bypass must be
-  // dev-only (guarded by a NODE_ENV !== 'production' check) and must not use
-  // the old ad-hoc identifiers.
-  it('TC-SP-04: DEBUG_SUPER_PASSWORD bypass is dev-only (NODE_ENV guarded)', () => {
+  // TC-SP-04: the env-var bypass is deleted outright, not merely guarded.
+  it('TC-SP-04: DEBUG_SUPER_PASSWORD no longer appears in auth.ts', () => {
     const authPath = resolve(dirname(fileURLToPath(import.meta.url)), 'auth.ts')
     const authContent = readFileSync(authPath, 'utf-8')
 
+    expect(authContent).not.toContain('DEBUG_SUPER_PASSWORD')
     expect(authContent).not.toContain('isSuperpassword')
     expect(authContent).not.toContain('debugSuperPassword')
-    if (authContent.includes('DEBUG_SUPER_PASSWORD')) {
-      expect(authContent).toMatch(/NODE_ENV.*!==.*production/)
-    }
   })
 })

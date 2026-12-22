@@ -65,7 +65,7 @@ async function mintCollabToken(
 ): Promise<string> {
   const { kid, privateKey } = await getSigningKeyPair()
   const now = Math.floor(Date.now() / 1000)
-  return new SignJWT({ sub })
+  return new SignJWT({ sub, token_use: 'collab' })
     .setProtectedHeader({ alg: 'RS256', kid })
     .setIssuer(opts.issuer ?? TEST_ISSUER)
     .setAudience(opts.audience ?? TEST_COLLAB_URI)
@@ -578,7 +578,7 @@ describe('folder placement across projects', () => {
     return { res, json: (await res.json()) as Record<string, unknown> }
   }
 
-  it('refuses a folder create under a parent of another project with 400', async () => {
+  it('refuses a folder create under a parent of another project with 403', async () => {
     const { owner, project } = await setup()
     const parentFolderId = await foreignFolder(owner.id)
     const { res, json } = await call(
@@ -591,15 +591,15 @@ describe('folder placement across projects', () => {
       },
       owner.id,
     )
-    expect(res.status).toBe(400)
+    expect(res.status).toBe(403)
     expect(json).toMatchObject({
-      error: 'invalid_request',
-      message: 'Folder not found',
+      error: 'FORBIDDEN',
+      message: 'You do not have access to perform this action.',
     })
     expect(countRows('Folder', 'projectId', project.id)).toBe(0)
   })
 
-  it('refuses a whiteboard create in a folder of another project with 400', async () => {
+  it('refuses a whiteboard create in a folder of another project with 403', async () => {
     const { owner, project } = await setup()
     const folderId = await foreignFolder(owner.id)
     const { res, json } = await call(
@@ -612,15 +612,15 @@ describe('folder placement across projects', () => {
       },
       owner.id,
     )
-    expect(res.status).toBe(400)
+    expect(res.status).toBe(403)
     expect(json).toMatchObject({
-      error: 'invalid_request',
-      message: 'Folder not found',
+      error: 'FORBIDDEN',
+      message: 'You do not have access to perform this action.',
     })
     expect(countRows('Whiteboard', 'projectId', project.id)).toBe(0)
   })
 
-  it('refuses a whiteboard move into a folder of another project with 400', async () => {
+  it('refuses a whiteboard move into a folder of another project with 403', async () => {
     const { owner, project } = await setup()
     const folderId = await foreignFolder(owner.id)
     const wb = makeWhiteboard({ projectId: project.id })
@@ -628,7 +628,7 @@ describe('folder placement across projects', () => {
       { entity: 'whiteboard', op: 'update', whiteboardId: wb.id, folderId },
       owner.id,
     )
-    expect(res.status).toBe(400)
+    expect(res.status).toBe(403)
     expect(countRows('Whiteboard', 'folderId', folderId)).toBe(0)
   })
 
@@ -696,5 +696,80 @@ describe('folder placement across projects', () => {
       owner.id,
     )
     expect(created.res.status).toBe(200)
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Folder ownership (M2): a folder id must belong to the project written to
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('folder ownership', () => {
+  it('refuses a whiteboard create filed under a folder of another project', async () => {
+    const { editor, project } = await setup()
+    const other = makeUser()
+    const otherProject = makeProject({ ownerId: other.id })
+    const foreign = await createFolder({
+      name: 'Foreign',
+      projectId: otherProject.id,
+    })
+    const token = await mintCollabToken(editor.id)
+    const res = await handleMcpLifecycleRequest(
+      post(
+        {
+          entity: 'whiteboard',
+          op: 'create',
+          projectId: project.id,
+          name: 'W',
+          folderId: foreign.id,
+        },
+        token,
+      ),
+    )
+    expect(res.status).toBe(403)
+    expect(countRows('Whiteboard', 'projectId', project.id)).toBe(0)
+  })
+
+  it('refuses a folder create whose parent is in another project', async () => {
+    const { editor, project } = await setup()
+    const other = makeUser()
+    const otherProject = makeProject({ ownerId: other.id })
+    const foreign = await createFolder({
+      name: 'Foreign',
+      projectId: otherProject.id,
+    })
+    const token = await mintCollabToken(editor.id)
+    const res = await handleMcpLifecycleRequest(
+      post(
+        {
+          entity: 'folder',
+          op: 'create',
+          projectId: project.id,
+          name: 'Child',
+          parentFolderId: foreign.id,
+        },
+        token,
+      ),
+    )
+    expect(res.status).toBe(403)
+    expect(countRows('Folder', 'projectId', project.id)).toBe(0)
+  })
+
+  it('still allows a same-project parent folder', async () => {
+    const { editor, project } = await setup()
+    const parent = await createFolder({ name: 'P', projectId: project.id })
+    const token = await mintCollabToken(editor.id)
+    const res = await handleMcpLifecycleRequest(
+      post(
+        {
+          entity: 'folder',
+          op: 'create',
+          projectId: project.id,
+          name: 'Child',
+          parentFolderId: parent.id,
+        },
+        token,
+      ),
+    )
+    expect(res.status).toBe(200)
   })
 })

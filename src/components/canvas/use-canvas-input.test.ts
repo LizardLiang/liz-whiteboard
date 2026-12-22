@@ -16,13 +16,24 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
-import { useCanvasInput } from './use-canvas-input'
-import type { CanvasElement, Scene } from '@/lib/canvas-engine/scene'
+import { foldPendingTextEdits, useCanvasInput } from './use-canvas-input'
+import type {
+  CanvasElement,
+  CanvasTextRun,
+  Scene,
+} from '@/lib/canvas-engine/scene'
 import type { Camera } from '@/lib/canvas-engine/camera'
 import type { CanvasTool } from './use-canvas-input'
+import {
+  GROUP_FIT_PADDING,
+  GROUP_FIT_TOP_PADDING,
+} from '@/lib/canvas-engine/group-fit'
+import { TEXT_PADDING } from '@/lib/canvas-engine/render'
+import { MAX_TEXT_RUNS } from '@/lib/canvas-engine/text-runs'
 import { DEFAULT_CAMERA } from '@/lib/canvas-engine/camera'
 import { DEFAULT_ELEMENT_STYLE, sceneFrom } from '@/lib/canvas-engine/scene'
 import { Z_MIN } from '@/lib/canvas-engine/z-order'
+import { createTable, tableSize } from '@/lib/canvas-engine/table'
 
 const TEXT_ID = '11111111-1111-4111-8111-111111111111'
 
@@ -103,6 +114,24 @@ function pointerEvent(overrides: Record<string, unknown> = {}) {
   } as any
 }
 
+/**
+ * The space-to-pan modifier, driven the way production does it.
+ *
+ * It is NOT a board handler any more: `useSpaceHeld` binds to the window so
+ * the modifier works no matter where focus sits (see its module comment).
+ * Dispatching on the window is therefore the only faithful way to arm it —
+ * calling `boardHandlers.onKeyDown(keyEvent(' '))` arms nothing.
+ */
+function pressSpace() {
+  window.dispatchEvent(
+    new KeyboardEvent('keydown', { key: ' ', code: 'Space', cancelable: true }),
+  )
+}
+
+function releaseSpace() {
+  window.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', code: 'Space' }))
+}
+
 function keyEvent(key: string, overrides: Record<string, unknown> = {}) {
   return {
     key,
@@ -116,7 +145,11 @@ function keyEvent(key: string, overrides: Record<string, unknown> = {}) {
   } as any
 }
 
-function setup(initial: Array<CanvasElement> = [makeText()]) {
+function setup(
+  initial: Array<CanvasElement> = [makeText()],
+  getMeasurer: Parameters<typeof useCanvasInput>[0]['getMeasurer'] = () => null,
+  readOnly = false,
+) {
   let scene: Scene = sceneFrom(initial)
   let camera: Camera = DEFAULT_CAMERA
   let tool: CanvasTool = 'select'
@@ -128,13 +161,21 @@ function setup(initial: Array<CanvasElement> = [makeText()]) {
     onClone: vi.fn(),
     onGroup: vi.fn(),
     onUngroup: vi.fn(),
+    onTableOp: vi.fn(),
   }
+  const onStyleChange = vi.fn()
   const canvas = makeCanvas()
   const canvasRef = { current: canvas } as any
+  // The board container. `useSpaceHeld` reads it to decide whether a
+  // window-level space press belongs to this board; jsdom leaves focus on
+  // `document.body`, which the hook treats as "focused nowhere" and so
+  // still counts.
+  const containerRef = { current: document.createElement('div') } as any
 
   const view = renderHook(() =>
     useCanvasInput({
       canvasRef,
+      containerRef,
       scene,
       setScene: ((updater: any) => {
         scene = typeof updater === 'function' ? updater(scene) : updater
@@ -147,20 +188,25 @@ function setup(initial: Array<CanvasElement> = [makeText()]) {
       setTool: (next: CanvasTool) => {
         tool = next
       },
-      readOnly: false,
-      // jsdom has no canvas context. Every path under test avoids text
-      // metrics; nothing here silently substitutes a guessed width.
-      getMeasurer: () => null,
+      readOnly,
+      // jsdom has no canvas context. Paths that need metrics pass a stub;
+      // nothing here silently substitutes a guessed width.
+      getMeasurer,
       callbacks,
+      onStyleChange,
     }),
   )
 
   return {
     view,
     callbacks,
+    onStyleChange,
     canvas,
     get scene() {
       return scene
+    },
+    get camera() {
+      return camera
     },
     get tool() {
       return tool
@@ -482,6 +528,30 @@ describe('board shortcuts stay out of the way while typing', () => {
     expect(space.preventDefault).not.toHaveBeenCalled()
   })
 
+  it('does not arm the pan modifier from a space typed into an edit', () => {
+    const h = setup([makeText()])
+    startEditing(h)
+
+    // The REAL path a typed space now takes: `useSpaceHeld` listens on the
+    // window, so the keystroke reaches it whether or not the board handler
+    // swallows it first. It must still refuse to arm while an edit is open.
+    act(() => {
+      pressSpace()
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerDown(pointerEvent({ clientX: 10 }))
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerMove(pointerEvent({ clientX: 90 }))
+    })
+    h.sync()
+    releaseSpace()
+
+    expect(h.camera.x).toBe(DEFAULT_CAMERA.x)
+  })
+
   it('still handles shortcuts once the edit is committed', () => {
     const h = setup([makeText()])
     startEditing(h)
@@ -495,6 +565,118 @@ describe('board shortcuts stay out of the way while typing', () => {
     })
 
     expect(h.tool).toBe('rectangle')
+  })
+})
+
+describe('space-to-pan always moves the camera', () => {
+  /**
+   * Drag from inside the element at (0,0)-(240,48) to 80px right. Typed
+   * structurally so both `setup` and `setupWithTool` harnesses fit.
+   */
+  function dragRight(
+    h: ReturnType<typeof setup> | ReturnType<typeof setupWithTool>,
+  ) {
+    act(() => {
+      h.api.canvasHandlers.onPointerDown(
+        pointerEvent({ clientX: 10, clientY: 10 }),
+      )
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerMove(
+        pointerEvent({ clientX: 90, clientY: 10 }),
+      )
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerUp(
+        pointerEvent({ clientX: 90, clientY: 10 }),
+      )
+    })
+    h.sync()
+  }
+
+  it('pans instead of moving the element under the pointer', () => {
+    const h = setup([makeRect('aaaaaaaa-1111-4111-8111-111111111111')])
+
+    act(() => {
+      pressSpace()
+    })
+    h.sync()
+    dragRight(h)
+    releaseSpace()
+
+    // Dragging right moves the camera LEFT in world space (panByScreenDelta
+    // subtracts the screen delta), and the element stays where it was.
+    expect(h.camera.x).toBe(-80)
+    expect(h.scene.byId.get('aaaaaaaa-1111-4111-8111-111111111111')?.x).toBe(0)
+    expect(h.callbacks.onUpdate).not.toHaveBeenCalled()
+  })
+
+  it('never registers the drag as a selection', () => {
+    const h = setup([makeRect('aaaaaaaa-1111-4111-8111-111111111111')])
+
+    act(() => {
+      pressSpace()
+    })
+    h.sync()
+    dragRight(h)
+    releaseSpace()
+
+    expect([...h.api.selectedIds]).toEqual([])
+  })
+
+  it('pans even with a shape tool armed, without drawing anything', () => {
+    const h = setupWithTool('rectangle')
+    const before = h.scene.elements.length
+
+    act(() => {
+      pressSpace()
+    })
+    h.sync()
+    dragRight(h)
+    releaseSpace()
+    h.sync()
+
+    expect(h.camera.x).toBe(-80)
+    expect(h.scene.elements.length).toBe(before)
+    expect(h.callbacks.onCreate).not.toHaveBeenCalled()
+  })
+
+  it('moves the element again once space is released', () => {
+    const h = setup([makeRect('aaaaaaaa-1111-4111-8111-111111111111')])
+
+    act(() => {
+      pressSpace()
+    })
+    h.sync()
+    act(() => {
+      releaseSpace()
+    })
+    h.sync()
+    dragRight(h)
+
+    expect(h.camera.x).toBe(DEFAULT_CAMERA.x)
+    expect(h.scene.byId.get('aaaaaaaa-1111-4111-8111-111111111111')?.x).toBe(80)
+  })
+
+  it('releases the modifier when the window loses focus mid-press', () => {
+    // Alt-tabbing away while space is down delivers no keyup at all. Without
+    // the blur reset the board stayed in pan mode indefinitely.
+    const h = setup([makeRect('aaaaaaaa-1111-4111-8111-111111111111')])
+
+    act(() => {
+      pressSpace()
+    })
+    h.sync()
+    act(() => {
+      window.dispatchEvent(new Event('blur'))
+    })
+    h.sync()
+    dragRight(h)
+
+    expect(h.camera.x).toBe(DEFAULT_CAMERA.x)
+    expect(h.scene.byId.get('aaaaaaaa-1111-4111-8111-111111111111')?.x).toBe(80)
   })
 })
 
@@ -538,6 +720,108 @@ describe('lost pointer capture ends the gesture (W5)', () => {
     })
 
     expect(h.scene.byId.get(TEXT_ID)!.x).toBe(draggedX)
+  })
+})
+
+// A touch release can arrive in the same tick as the last pointermove, before
+// React renders that move. The tests below model that by NOT calling
+// `h.sync()` between the last move and the release: the hook's own scene
+// state has the move, its render-time `latest` mirror does not yet.
+describe('a release with no render after the last move commits that move', () => {
+  function rect(): CanvasElement {
+    return makeRect(TEXT_ID, { x: 10, y: 10, width: 100, height: 100 })
+  }
+
+  it('commits the last touch move position, not the one a frame before', () => {
+    const h = setup([rect()])
+    act(() => {
+      h.api.canvasHandlers.onPointerDown(
+        pointerEvent({ pointerType: 'touch', clientX: 15, clientY: 15 }),
+      )
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerMove(
+        pointerEvent({ pointerType: 'touch', clientX: 65, clientY: 15 }),
+      )
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerMove(
+        pointerEvent({ pointerType: 'touch', clientX: 115, clientY: 15 }),
+      )
+      h.api.canvasHandlers.onPointerUp(
+        pointerEvent({ pointerType: 'touch', clientX: 115, clientY: 15 }),
+      )
+    })
+
+    expect(h.scene.byId.get(TEXT_ID)!.x).toBe(110)
+    expect(h.callbacks.onUpdate).toHaveBeenCalledTimes(1)
+    const [after, before] = h.callbacks.onUpdate.mock.calls[0]
+    expect(before[0].x).toBe(10)
+    expect(after[0].x).toBe(110)
+    expect(after[0].y).toBe(10)
+  })
+
+  it('commits the same position for a mouse release after a rendered move', () => {
+    const h = setup([rect()])
+    act(() => {
+      h.api.canvasHandlers.onPointerDown(
+        pointerEvent({ pointerType: 'mouse', clientX: 15, clientY: 15 }),
+      )
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerMove(
+        pointerEvent({ pointerType: 'mouse', clientX: 115, clientY: 15 }),
+      )
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerUp(
+        pointerEvent({ pointerType: 'mouse', clientX: 115, clientY: 15 }),
+      )
+    })
+
+    expect(h.callbacks.onUpdate).toHaveBeenCalledTimes(1)
+    expect(h.callbacks.onUpdate.mock.calls[0][0][0].x).toBe(110)
+  })
+
+  it('commits the last resize bounds', () => {
+    const h = setup([rect()])
+    act(() => {
+      h.api.setSelectedIds(new Set([TEXT_ID]))
+    })
+    h.sync()
+    act(() => {
+      // The south-east handle: the element's bottom-right corner.
+      h.api.canvasHandlers.onPointerDown(
+        pointerEvent({ pointerType: 'touch', clientX: 110, clientY: 110 }),
+      )
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerMove(
+        pointerEvent({ pointerType: 'touch', clientX: 150, clientY: 150 }),
+      )
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerMove(
+        pointerEvent({ pointerType: 'touch', clientX: 190, clientY: 170 }),
+      )
+      h.api.canvasHandlers.onPointerUp(
+        pointerEvent({ pointerType: 'touch', clientX: 190, clientY: 170 }),
+      )
+    })
+
+    const live = h.scene.byId.get(TEXT_ID)!
+    expect(live.width).toBeGreaterThan(140)
+    expect(h.callbacks.onUpdate).toHaveBeenCalledTimes(1)
+    const [after, , gesture] = h.callbacks.onUpdate.mock.calls[0]
+    expect(gesture).toBe('resize')
+    expect(after[0].width).toBe(live.width)
+    expect(after[0].height).toBe(live.height)
   })
 })
 
@@ -1038,8 +1322,8 @@ describe('grouping: move and resize (Wave 3)', () => {
   // outer > mid > {a, b}: two nested group levels, two leaves. Geometry is
   // chosen so a click at OUTER_ONLY_POINT hits `outer`'s own frame directly
   // (outside mid's frame and outside both leaves) — membership is data
-  // (`childIds`), not geometry, so nothing here needs the frames to
-  // physically contain their members' positions (FR-003).
+  // (`childIds`), not geometry. The frames below already hold their
+  // members with room to spare.
   const A_ID = '11111111-1111-4111-8111-111111111111'
   const B_ID = '44444444-4444-4444-8444-444444444444'
   const MID_ID = '22222222-2222-4222-8222-222222222222'
@@ -1203,6 +1487,47 @@ describe('grouping: move and resize (Wave 3)', () => {
     expect(h.scene.byId.get(MID_ID)).toEqual(midBefore)
     expect(h.scene.byId.get(A_ID)).toEqual(aBefore)
     expect(h.scene.byId.get(B_ID)).toEqual(bBefore)
+  })
+
+  it('stops a group resize at the smallest frame that still holds its members', () => {
+    const h = setup(makeNestedGroupScene())
+    act(() => {
+      h.api.setSelectedIds(new Set([MID_ID]))
+    })
+    h.sync()
+    const mid = h.scene.byId.get(MID_ID)!
+    const corner = { clientX: mid.x + mid.width, clientY: mid.y + mid.height }
+    // Far up-left, past member B (100..130) and toward member A.
+    const target = { clientX: 20, clientY: 20 }
+
+    act(() => {
+      h.api.canvasHandlers.onPointerDown(pointerEvent(corner))
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerMove(pointerEvent(target))
+    })
+    h.sync()
+    // Live: the frame on screen already stops at B's far edge plus padding.
+    expect(mid.x).toBe(-10)
+    const live = h.scene.byId.get(MID_ID)!
+    expect(live.x + live.width).toBe(130 + GROUP_FIT_PADDING)
+    expect(live.y + live.height).toBe(130 + GROUP_FIT_PADDING)
+    act(() => {
+      h.api.canvasHandlers.onPointerUp(pointerEvent(target))
+    })
+
+    // The fixture's frame sits only 10 from member A, closer than the
+    // padding, so the clamp also moves the top-left edges out to A's
+    // padded corner.
+    const [after] = h.callbacks.onUpdate.mock.calls[0]
+    expect(after[0]).toMatchObject({
+      id: MID_ID,
+      x: -GROUP_FIT_PADDING,
+      y: -GROUP_FIT_TOP_PADDING,
+      width: 130 + 2 * GROUP_FIT_PADDING,
+      height: 130 + GROUP_FIT_TOP_PADDING + GROUP_FIT_PADDING,
+    })
   })
 })
 
@@ -1819,10 +2144,12 @@ function setupWithTool(startTool: CanvasTool) {
     onDelete: vi.fn(),
   }
   const canvasRef = { current: makeCanvas() } as any
+  const containerRef = { current: document.createElement('div') } as any
 
   const view = renderHook(() =>
     useCanvasInput({
       canvasRef,
+      containerRef,
       scene,
       setScene: ((updater: any) => {
         scene = typeof updater === 'function' ? updater(scene) : updater
@@ -1846,6 +2173,9 @@ function setupWithTool(startTool: CanvasTool) {
     callbacks,
     get scene() {
       return scene
+    },
+    get camera() {
+      return camera
     },
     get tool() {
       return tool
@@ -1911,11 +2241,11 @@ describe('grouping: groupSelection / ungroupSelection (Wave 6)', () => {
     // childIds is the selection AS GIVEN (FR-009: a selection that already
     // contains a group nests it with no extra work).
     expect(new Set(group.group!.childIds)).toEqual(new Set([A_ID, B_ID]))
-    // The frame is the tight bounding box of the selection (A8).
-    expect(group.x).toBe(0)
-    expect(group.y).toBe(0)
-    expect(group.width).toBe(280)
-    expect(group.height).toBe(140)
+    // The frame is the selection's bounding box plus the fit padding.
+    expect(group.x).toBe(-GROUP_FIT_PADDING)
+    expect(group.y).toBe(-GROUP_FIT_TOP_PADDING)
+    expect(group.width).toBe(280 + 2 * GROUP_FIT_PADDING)
+    expect(group.height).toBe(140 + GROUP_FIT_TOP_PADDING + GROUP_FIT_PADDING)
     // Selection becomes the new group's id; whatever depth was entered resets.
     expect(h.api.selectedIds).toEqual(new Set([group.id]))
     expect(h.api.enteredPath).toEqual([])
@@ -2520,6 +2850,29 @@ describe('dragging a curved connector by its bend grip', () => {
     expect(before[0].connector).not.toHaveProperty('curvature')
   })
 
+  it('persists the last bow when the release comes before a render', () => {
+    const h = setup(board('curved'))
+    grabBend(h)
+    act(() => {
+      h.api.canvasHandlers.onPointerMove(
+        pointerEvent({ pointerType: 'touch', clientX: 200, clientY: 10 }),
+      )
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerMove(
+        pointerEvent({ pointerType: 'touch', clientX: 200, clientY: 110 }),
+      )
+      h.api.canvasHandlers.onPointerUp(
+        pointerEvent({ pointerType: 'touch', clientX: 200, clientY: 110 }),
+      )
+    })
+
+    expect(h.callbacks.onUpdate).toHaveBeenCalledTimes(1)
+    const [after] = h.callbacks.onUpdate.mock.calls[0]
+    expect(after[0].connector.curvature).toBeCloseTo(-0.3, 6)
+  })
+
   it('bows the other way for a drag to the other side', () => {
     // Positive is the LEFT-hand normal of source -> target; this line runs
     // left to right, so downward on screen is negative.
@@ -2760,5 +3113,1880 @@ describe('alignment guides during a drag and a resize', () => {
     })
     h.sync()
     expect(h.api.alignmentGuides).toEqual([])
+  })
+})
+
+describe('queued text edits', () => {
+  it('folds queued edits in order, each seeing the text and caret the last left', () => {
+    const element = makeText({ text: 'ab' })
+    const seen: Array<string> = []
+    const result = foldPendingTextEdits(
+      [
+        {
+          elementId: TEXT_ID,
+          produce: (text, caret) => ({ text: text + 'c', caret: caret + 1 }),
+        },
+        {
+          elementId: TEXT_ID,
+          produce: (text, caret, el) => {
+            seen.push(el.text ?? '')
+            return { text, caret: caret - 2 }
+          },
+        },
+        {
+          elementId: 'other',
+          produce: () => ({ text: 'ignored', caret: 0 }),
+        },
+      ],
+      element,
+      { elementId: TEXT_ID, caret: 2 },
+    )
+    expect(result).toMatchObject({ text: 'abc', caret: 1, anchor: 1 })
+    expect(seen).toEqual(['abc'])
+  })
+
+  it('keeps a key typed in the same frame as a commit', () => {
+    const h = setup([makeText({ text: 'hi' })])
+    act(() => {
+      h.api.setSelectedIds(new Set([TEXT_ID]))
+    })
+    h.sync()
+    act(() => {
+      h.api.boardHandlers.onKeyDown(keyEvent('Enter'))
+    })
+    h.sync()
+
+    act(() => {
+      h.api.textInput.insertText('!')
+      h.api.textInput.commitEditing()
+    })
+    expect(h.callbacks.onUpdate).toHaveBeenCalledTimes(1)
+    const [updated] = h.callbacks.onUpdate.mock.calls[0] as [
+      Array<CanvasElement>,
+    ]
+    expect(updated[0].text).toBe('hi!')
+  })
+})
+
+describe('text selection while editing', () => {
+  function editing(text = 'hello world') {
+    const h = setup([makeText({ text })])
+    act(() => {
+      h.api.setSelectedIds(new Set([TEXT_ID]))
+    })
+    h.sync()
+    act(() => {
+      h.api.boardHandlers.onKeyDown(keyEvent('Enter'))
+    })
+    h.sync()
+    return h
+  }
+  const press = (h: ReturnType<typeof editing>, key: string, o = {}) => {
+    act(() => {
+      h.api.textInput.onEditingKeyDown(keyEvent(key, o))
+    })
+    h.sync()
+  }
+  const range = (h: ReturnType<typeof editing>) => [
+    h.api.editing!.anchor,
+    h.api.editing!.caret,
+  ]
+
+  it('Shift+Left extends from the caret and plain Left collapses to the start', () => {
+    const h = editing()
+    expect(range(h)).toEqual([11, 11])
+    press(h, 'ArrowLeft', { shiftKey: true })
+    press(h, 'ArrowLeft', { shiftKey: true })
+    expect(range(h)).toEqual([11, 9])
+    press(h, 'ArrowLeft')
+    expect(range(h)).toEqual([9, 9])
+  })
+
+  it('plain Right collapses a selection to its end side', () => {
+    const h = editing()
+    for (let i = 0; i < 11; i += 1) press(h, 'ArrowLeft')
+    press(h, 'ArrowRight', { shiftKey: true })
+    press(h, 'ArrowRight', { shiftKey: true })
+    expect(range(h)).toEqual([0, 2])
+    press(h, 'ArrowRight')
+    expect(range(h)).toEqual([2, 2])
+  })
+
+  it('Ctrl+A selects the whole text', () => {
+    const h = editing()
+    press(h, 'a', { ctrlKey: true })
+    expect(range(h)).toEqual([0, 11])
+  })
+
+  it('typing replaces the selected range', () => {
+    const h = editing()
+    press(h, 'a', { ctrlKey: true })
+    act(() => {
+      h.api.textInput.insertText('X')
+    })
+    h.sync()
+    expect(h.scene.byId.get(TEXT_ID)!.text).toBe('X')
+    expect(range(h)).toEqual([1, 1])
+  })
+
+  it('Backspace and Delete remove the selected range', () => {
+    const h = editing()
+    press(h, 'ArrowLeft', { shiftKey: true })
+    press(h, 'ArrowLeft', { shiftKey: true })
+    press(h, 'Backspace')
+    expect(h.scene.byId.get(TEXT_ID)!.text).toBe('hello wor')
+    for (let i = 0; i < 9; i += 1) press(h, 'ArrowLeft')
+    press(h, 'ArrowRight', { shiftKey: true })
+    press(h, 'Delete')
+    expect(h.scene.byId.get(TEXT_ID)!.text).toBe('ello wor')
+  })
+
+  it('queued edits in one frame carry the selection', () => {
+    const h = editing()
+    act(() => {
+      h.api.textInput.onEditingKeyDown(keyEvent('a', { ctrlKey: true }))
+      h.api.textInput.insertText('Z')
+      h.api.textInput.insertText('!')
+    })
+    h.sync()
+    expect(h.scene.byId.get(TEXT_ID)!.text).toBe('Z!')
+  })
+
+  it('cut copies the selection and removes it; copy leaves the text', () => {
+    const h = editing()
+    press(h, 'ArrowLeft', { shiftKey: true })
+    press(h, 'ArrowLeft', { shiftKey: true })
+    press(h, 'ArrowLeft', { shiftKey: true })
+    const setData = vi.fn()
+    const copyEvent = {
+      clipboardData: { setData },
+      preventDefault: vi.fn(),
+    } as any
+    act(() => {
+      h.api.textInput.onEditingCopy(copyEvent)
+    })
+    expect(setData).toHaveBeenCalledWith('text/plain', 'rld')
+    expect(h.scene.byId.get(TEXT_ID)!.text).toBe('hello world')
+    act(() => {
+      h.api.textInput.onEditingCut(copyEvent)
+    })
+    h.sync()
+    expect(h.scene.byId.get(TEXT_ID)!.text).toBe('hello wo')
+  })
+
+  it('does not hijack copy when nothing is selected', () => {
+    const h = editing()
+    const event = {
+      clipboardData: { setData: vi.fn() },
+      preventDefault: vi.fn(),
+    } as any
+    act(() => {
+      h.api.textInput.onEditingCopy(event)
+    })
+    expect(event.preventDefault).not.toHaveBeenCalled()
+  })
+
+  it('a press inside the edited element keeps the edit open; a double-click selects the word', () => {
+    const h = editing()
+    const at = { clientX: 20, clientY: 20 }
+    act(() => {
+      h.api.canvasHandlers.onPointerDown(pointerEvent(at))
+    })
+    act(() => {
+      h.api.canvasHandlers.onPointerUp(pointerEvent(at))
+    })
+    h.sync()
+    expect(h.api.editing).not.toBeNull()
+    act(() => {
+      h.api.canvasHandlers.onDoubleClick(pointerEvent(at))
+    })
+    h.sync()
+    expect(range(h)).toEqual([6, 11])
+  })
+
+  it('a press outside the edited element still ends the edit', () => {
+    const h = editing()
+    act(() => {
+      h.api.canvasHandlers.onPointerDown(
+        pointerEvent({ clientX: 900, clientY: 900 }),
+      )
+    })
+    h.sync()
+    expect(h.api.editing).toBeNull()
+  })
+})
+
+describe('whole-label style shortcuts', () => {
+  const A_ID = '11111111-1111-4111-8111-111111111111'
+  const B_ID = '22222222-2222-4222-8222-222222222222'
+
+  function select(h: ReturnType<typeof setup>, ...ids: Array<string>) {
+    act(() => {
+      h.api.setSelectedIds(new Set(ids))
+    })
+    h.sync()
+  }
+
+  function press(
+    h: ReturnType<typeof setup>,
+    key: string,
+    overrides: Record<string, unknown> = {},
+  ) {
+    const event = keyEvent(key, { ctrlKey: true, ...overrides })
+    act(() => {
+      h.api.boardHandlers.onKeyDown(event)
+    })
+    return event
+  }
+
+  it.each([
+    ['b', {}, { target: 'fontWeight', value: 'bold' }],
+    ['i', {}, { target: 'fontStyle', value: 'italic' }],
+    ['u', {}, { target: 'underline', value: true }],
+    ['X', { shiftKey: true }, { target: 'strikethrough', value: true }],
+  ])(
+    'Ctrl+%s styles the selected label and swallows the browser default',
+    (key, mods, change) => {
+      const h = setup([makeRect(A_ID)])
+      select(h, A_ID)
+      const event = press(h, key, mods)
+      expect(event.preventDefault).toHaveBeenCalledTimes(1)
+      expect(h.onStyleChange).toHaveBeenCalledTimes(1)
+      const [targets, sent] = h.onStyleChange.mock.calls[0]
+      expect(targets.map((e: CanvasElement) => e.id)).toEqual([A_ID])
+      expect(sent).toEqual(change)
+    },
+  )
+
+  it('turns bold ON for a partly-bold selection, changing only the plain one', () => {
+    const bold = makeRect(A_ID)
+    bold.style = { ...bold.style, fontWeight: 'bold' }
+    const h = setup([bold, makeRect(B_ID)])
+    select(h, A_ID, B_ID)
+    press(h, 'b')
+    const [targets, sent] = h.onStyleChange.mock.calls[0]
+    expect(targets.map((e: CanvasElement) => e.id)).toEqual([B_ID])
+    expect(sent).toEqual({ target: 'fontWeight', value: 'bold' })
+  })
+
+  it('turns bold OFF when every selected label is bold', () => {
+    const bold = makeRect(A_ID)
+    bold.style = { ...bold.style, fontWeight: 'bold' }
+    const h = setup([bold])
+    select(h, A_ID)
+    press(h, 'b')
+    expect(h.onStyleChange.mock.calls[0][1]).toEqual({
+      target: 'fontWeight',
+      value: 'normal',
+    })
+  })
+
+  it('writes nothing with no selection', () => {
+    const h = setup([makeRect(A_ID)])
+    press(h, 'b')
+    expect(h.onStyleChange).not.toHaveBeenCalled()
+  })
+})
+
+describe('text runs while editing', () => {
+  function editing(text: string, textRuns: Array<CanvasTextRun> = []) {
+    const element = makeText({
+      text,
+      style: { ...DEFAULT_ELEMENT_STYLE, textRuns },
+    })
+    const h = setup([element])
+    act(() => {
+      h.api.setSelectedIds(new Set([TEXT_ID]))
+    })
+    h.sync()
+    act(() => {
+      h.api.boardHandlers.onKeyDown(keyEvent('Enter'))
+    })
+    h.sync()
+    return h
+  }
+  const press = (h: ReturnType<typeof editing>, key: string, o = {}) => {
+    act(() => {
+      h.api.textInput.onEditingKeyDown(keyEvent(key, o))
+    })
+    h.sync()
+  }
+  const select = (h: ReturnType<typeof editing>, from: number, to: number) => {
+    const length = h.scene.byId.get(TEXT_ID)!.text!.length
+    for (let i = 0; i < length - from; i += 1) press(h, 'ArrowLeft')
+    for (let i = 0; i < to - from; i += 1) {
+      press(h, 'ArrowRight', { shiftKey: true })
+    }
+  }
+  const runsOf = (h: ReturnType<typeof editing>) =>
+    h.scene.byId.get(TEXT_ID)!.style.textRuns
+  const text = (h: ReturnType<typeof editing>) =>
+    h.scene.byId.get(TEXT_ID)!.text
+
+  it('Ctrl+B bolds the selected word and writes nothing else', () => {
+    const h = editing('hello world')
+    select(h, 6, 11)
+    press(h, 'b', { ctrlKey: true })
+    expect(runsOf(h)).toEqual([{ start: 6, end: 11, fontWeight: 'bold' }])
+    expect(text(h)).toBe('hello world')
+  })
+
+  it('a second Ctrl+B on the same range removes the run', () => {
+    const h = editing('hello world')
+    select(h, 0, 5)
+    press(h, 'b', { ctrlKey: true })
+    press(h, 'b', { ctrlKey: true })
+    expect(runsOf(h)).toEqual([])
+  })
+
+  it('mixed selection turns bold on for all', () => {
+    const h = editing('hello world', [{ start: 0, end: 5, fontWeight: 'bold' }])
+    press(h, 'a', { ctrlKey: true })
+    press(h, 'b', { ctrlKey: true })
+    expect(runsOf(h)).toEqual([{ start: 0, end: 11, fontWeight: 'bold' }])
+  })
+
+  it('Ctrl+Shift+X strikes through and Ctrl+U underlines', () => {
+    const h = editing('hello')
+    press(h, 'a', { ctrlKey: true })
+    press(h, 'X', { ctrlKey: true, shiftKey: true })
+    press(h, 'u', { ctrlKey: true })
+    expect(runsOf(h)).toEqual([
+      { start: 0, end: 5, strikethrough: true, underline: true },
+    ])
+  })
+
+  it('a pick that changes nothing writes nothing', () => {
+    const h = editing('hello')
+    press(h, 'a', { ctrlKey: true })
+    act(() => {
+      h.api.applyEditStyle({ kind: 'set', key: 'fontSize', value: 16 })
+    })
+    h.sync()
+    expect(runsOf(h)).toEqual([])
+    act(() => {
+      h.api.textInput.commitEditing()
+    })
+    expect(h.callbacks.onUpdate).not.toHaveBeenCalled()
+  })
+
+  describe('height fit on a range style pick', () => {
+    const stub = () => (text: string, spec?: { fontSize: number }) =>
+      text.length * (spec?.fontSize ?? 16) * 0.5
+    function sized(kind: 'text' | 'rectangle') {
+      const h = setup(
+        [makeText({ kind, text: 'hello world', height: 30 })],
+        stub,
+      )
+      act(() => {
+        h.api.setSelectedIds(new Set([TEXT_ID]))
+      })
+      h.sync()
+      act(() => {
+        h.api.boardHandlers.onKeyDown(keyEvent('Enter'))
+      })
+      h.sync()
+      return h
+    }
+    const xl = (h: ReturnType<typeof sized>) => {
+      act(() => {
+        h.api.applyEditStyle({ kind: 'set', key: 'fontSize', value: 48 })
+      })
+      h.sync()
+    }
+
+    it('grows a text element and one undo entry restores text, runs and height', () => {
+      const h = sized('text')
+      select(h, 6, 11)
+      xl(h)
+      const grown = h.scene.byId.get(TEXT_ID)!
+      expect(grown.height).toBeGreaterThan(30)
+      act(() => {
+        h.api.textInput.commitEditing()
+      })
+      expect(h.callbacks.onUpdate).toHaveBeenCalledTimes(1)
+      const [after, before] = h.callbacks.onUpdate.mock.calls[0] as [
+        Array<CanvasElement>,
+        Array<CanvasElement>,
+      ]
+      expect(after[0].height).toBe(grown.height)
+      expect(after[0].style.textRuns).toHaveLength(1)
+      expect(before[0].height).toBe(30)
+      expect(before[0].text).toBe('hello world')
+      expect(before[0].style.textRuns).toEqual([])
+    })
+
+    it('keeps a shape the size it had', () => {
+      const h = sized('rectangle')
+      select(h, 6, 11)
+      xl(h)
+      expect(h.scene.byId.get(TEXT_ID)!.height).toBe(30)
+    })
+
+    it('does not grow on a pending style at a collapsed caret', () => {
+      const h = sized('text')
+      act(() => {
+        h.api.applyEditStyle({ kind: 'set', key: 'fontSize', value: 48 })
+      })
+      h.sync()
+      expect(h.scene.byId.get(TEXT_ID)!.height).toBe(30)
+    })
+  })
+
+  it('a collapsed-caret toggle is pending, applies to the next insert, then clears', () => {
+    const h = editing('ab')
+    press(h, 'b', { ctrlKey: true })
+    expect(h.api.editing!.pending).toEqual({ fontWeight: 'bold' })
+    act(() => {
+      h.api.textInput.insertText('X')
+    })
+    h.sync()
+    expect(text(h)).toBe('abX')
+    expect(runsOf(h)).toEqual([{ start: 2, end: 3, fontWeight: 'bold' }])
+    expect(h.api.editing!.pending ?? null).toBeNull()
+    act(() => {
+      h.api.textInput.insertText('Y')
+    })
+    h.sync()
+    expect(runsOf(h)).toEqual([{ start: 2, end: 4, fontWeight: 'bold' }])
+  })
+
+  it('moving the caret clears the pending style', () => {
+    const h = editing('ab')
+    press(h, 'b', { ctrlKey: true })
+    press(h, 'ArrowLeft')
+    expect(h.api.editing!.pending ?? null).toBeNull()
+  })
+
+  it('typed text inherits the character before the caret', () => {
+    const h = editing('ab', [{ start: 0, end: 2, color: '#ef4444' }])
+    press(h, 'ArrowLeft')
+    act(() => {
+      h.api.textInput.insertText('Z')
+    })
+    h.sync()
+    expect(text(h)).toBe('aZb')
+    expect(runsOf(h)).toEqual([{ start: 0, end: 3, color: '#ef4444' }])
+  })
+
+  it('deleting across a run shrinks it and shifts the runs after it', () => {
+    const h = editing('abcdef', [
+      { start: 1, end: 3, fontWeight: 'bold' },
+      { start: 4, end: 6, underline: true },
+    ])
+    select(h, 2, 5)
+    press(h, 'Backspace')
+    expect(text(h)).toBe('abf')
+    expect(runsOf(h)).toEqual([
+      { start: 1, end: 2, fontWeight: 'bold' },
+      { start: 2, end: 3, underline: true },
+    ])
+  })
+
+  it('deleting a run entirely drops it', () => {
+    const h = editing('abc', [{ start: 1, end: 2, fontWeight: 'bold' }])
+    select(h, 1, 2)
+    press(h, 'Backspace')
+    expect(runsOf(h)).toEqual([])
+  })
+
+  it('cut keeps the runs after the cut aligned', () => {
+    const h = editing('abcd', [{ start: 2, end: 4, fontWeight: 'bold' }])
+    select(h, 0, 2)
+    const setData = vi.fn()
+    act(() => {
+      h.api.textInput.onEditingCut({
+        clipboardData: { setData },
+        preventDefault: vi.fn(),
+      } as any)
+    })
+    h.sync()
+    expect(text(h)).toBe('cd')
+    expect(runsOf(h)).toEqual([{ start: 0, end: 2, fontWeight: 'bold' }])
+  })
+
+  it('refuses a pick that would pass the run cap and writes nothing', () => {
+    const word = 'ab'.repeat(MAX_TEXT_RUNS)
+    const runs: Array<CanvasTextRun> = Array.from(
+      { length: MAX_TEXT_RUNS },
+      (_, i) => ({ start: i * 2, end: i * 2 + 1, underline: true }),
+    )
+    const h = editing(word, runs)
+    select(h, 1, 2)
+    act(() => {
+      h.api.applyEditStyle({ kind: 'set', key: 'color', value: '#ef4444' })
+    })
+    h.sync()
+    expect(runsOf(h)).toHaveLength(MAX_TEXT_RUNS)
+    expect(runsOf(h)[0]).toEqual({ start: 0, end: 1, underline: true })
+  })
+
+  it('commit records the style-only edit as one text-edit update', () => {
+    const h = editing('hello')
+    press(h, 'a', { ctrlKey: true })
+    press(h, 'b', { ctrlKey: true })
+    act(() => {
+      h.api.textInput.commitEditing()
+    })
+    expect(h.callbacks.onUpdate).toHaveBeenCalledTimes(1)
+    const [after, before, gesture] = h.callbacks.onUpdate.mock.calls[0]
+    expect(after[0].style.textRuns).toEqual([
+      { start: 0, end: 5, fontWeight: 'bold' },
+    ])
+    expect(before[0].style.textRuns).toEqual([])
+    expect(gesture).toBe('text-edit')
+  })
+})
+
+describe('todo lines', () => {
+  const stub = () => (text: string, spec?: { fontSize: number }) =>
+    [...text].length * (spec?.fontSize ?? 16) * 0.5
+  const todoStyle = {
+    ...DEFAULT_ELEMENT_STYLE,
+    fontSize: 16,
+    textAlign: 'left' as const,
+    verticalAlign: 'top' as const,
+  }
+
+  function editing(text: string) {
+    const h = setup([makeText({ text, height: 120, style: todoStyle })], stub)
+    act(() => {
+      h.api.setSelectedIds(new Set([TEXT_ID]))
+    })
+    h.sync()
+    act(() => {
+      h.api.boardHandlers.onKeyDown(keyEvent('Enter'))
+    })
+    h.sync()
+    return h
+  }
+  const type = (h: ReturnType<typeof editing>, value: string) => {
+    for (const char of value) {
+      act(() => {
+        h.api.textInput.insertText(char)
+      })
+      h.sync()
+    }
+  }
+  const enter = (h: ReturnType<typeof editing>) => {
+    act(() => {
+      h.api.textInput.onEditingKeyDown(keyEvent('Enter'))
+    })
+    h.sync()
+  }
+  const text = (h: ReturnType<typeof editing>) =>
+    h.scene.byId.get(TEXT_ID)!.text
+
+  it('typing "[] " at a line start becomes an open marker', () => {
+    const h = editing('')
+    type(h, '[] milk')
+    expect(text(h)).toBe('☐ milk')
+  })
+
+  it('typing "[x] " becomes a done marker, also on a later line', () => {
+    const h = editing('')
+    type(h, 'a')
+    enter(h)
+    type(h, '[X] done')
+    expect(text(h)).toBe('a\n☑ done')
+  })
+
+  it('does not convert brackets typed mid-line', () => {
+    const h = editing('')
+    type(h, 'a [] ')
+    expect(text(h)).toBe('a [] ')
+  })
+
+  it('Enter on a todo line starts an open todo line', () => {
+    const h = editing('')
+    type(h, '[x] one')
+    enter(h)
+    expect(text(h)).toBe('☑ one\n☐ ')
+  })
+
+  it('Enter on an empty todo line removes the marker and ends the list', () => {
+    const h = editing('')
+    type(h, '[] one')
+    enter(h)
+    enter(h)
+    expect(text(h)).toBe('☐ one\n')
+  })
+
+  it('Enter with the caret between the marker and its space ends the list', () => {
+    const h = editing('')
+    type(h, '[] ')
+    act(() => {
+      h.api.textInput.onEditingKeyDown(keyEvent('ArrowLeft'))
+    })
+    h.sync()
+    enter(h)
+    expect(text(h)).toBe('')
+  })
+
+  it('the selection checklist leaves empty elements alone', () => {
+    const h = setup([makeText({ text: '', style: todoStyle })], stub)
+    act(() => {
+      h.api.toggleChecklist([...h.scene.byId.values()])
+    })
+    expect(h.callbacks.onUpdate).not.toHaveBeenCalled()
+  })
+
+  it('Enter on a plain line stays a plain newline', () => {
+    const h = editing('')
+    type(h, 'plain')
+    enter(h)
+    expect(text(h)).toBe('plain\n')
+  })
+
+  it('the checklist button toggles the caret line and back', () => {
+    const h = editing('one\ntwo')
+    act(() => {
+      h.api.applyEditChecklist()
+    })
+    h.sync()
+    expect(text(h)).toBe('one\n☐ two')
+    act(() => {
+      h.api.applyEditChecklist()
+    })
+    h.sync()
+    expect(text(h)).toBe('one\ntwo')
+  })
+
+  describe('box click outside text-edit mode', () => {
+    const left = TEXT_PADDING + 5
+    const top = TEXT_PADDING + 8
+    function board() {
+      const h = setup(
+        [makeText({ text: '☐ one\nplain', height: 120, style: todoStyle })],
+        stub,
+      )
+      return h
+    }
+
+    it('toggles the marker, records one text-edit update, selects nothing', () => {
+      const h = board()
+      act(() => {
+        h.api.canvasHandlers.onPointerDown(
+          pointerEvent({ clientX: left, clientY: top }),
+        )
+      })
+      h.sync()
+      expect(h.scene.byId.get(TEXT_ID)!.text).toBe('☑ one\nplain')
+      expect(h.callbacks.onUpdate).toHaveBeenCalledTimes(1)
+      const [after, before, gesture] = h.callbacks.onUpdate.mock.calls[0]
+      expect(after[0].text).toBe('☑ one\nplain')
+      expect(before[0].text).toBe('☐ one\nplain')
+      expect(gesture).toBe('text-edit')
+      expect(h.api.selectedIds.size).toBe(0)
+    })
+
+    it('a read-only board cannot toggle', () => {
+      const h = setup(
+        [makeText({ text: '☐ one\nplain', height: 120, style: todoStyle })],
+        stub,
+        true,
+      )
+      act(() => {
+        h.api.canvasHandlers.onPointerDown(
+          pointerEvent({ clientX: left, clientY: top }),
+        )
+      })
+      h.sync()
+      expect(h.scene.byId.get(TEXT_ID)!.text).toBe('☐ one\nplain')
+      expect(h.callbacks.onUpdate).not.toHaveBeenCalled()
+    })
+
+    it('a double-click on the box does not open the editor', () => {
+      const h = board()
+      act(() => {
+        h.api.canvasHandlers.onDoubleClick(
+          pointerEvent({ clientX: left, clientY: top }),
+        )
+      })
+      h.sync()
+      expect(h.api.editing).toBeNull()
+    })
+
+    it('a press on the text beside the box still selects', () => {
+      const h = board()
+      act(() => {
+        h.api.canvasHandlers.onPointerDown(
+          pointerEvent({ clientX: TEXT_PADDING + 40, clientY: top }),
+        )
+      })
+      h.sync()
+      expect(h.scene.byId.get(TEXT_ID)!.text).toBe('☐ one\nplain')
+      expect(h.api.selectedIds.has(TEXT_ID)).toBe(true)
+    })
+
+    it('a box press while editing only places the caret', () => {
+      const h = editing('☐ one')
+      act(() => {
+        h.api.canvasHandlers.onPointerDown(
+          pointerEvent({ clientX: left, clientY: top }),
+        )
+      })
+      h.sync()
+      expect(text(h)).toBe('☐ one')
+      expect(h.callbacks.onUpdate).not.toHaveBeenCalled()
+    })
+
+    it('checklist on a selection is one undo entry over every selected element', () => {
+      const other = '22222222-2222-4222-8222-222222222222'
+      const h = setup(
+        [
+          makeText({ text: 'a\nb', style: todoStyle }),
+          makeText({ id: other, text: 'c', style: todoStyle }),
+        ],
+        stub,
+      )
+      act(() => {
+        h.api.toggleChecklist([...h.scene.byId.values()])
+      })
+      h.sync()
+      expect(h.scene.byId.get(TEXT_ID)!.text).toBe('☐ a\n☐ b')
+      expect(h.scene.byId.get(other)!.text).toBe('☐ c')
+      expect(h.callbacks.onUpdate).toHaveBeenCalledTimes(1)
+      expect(h.callbacks.onUpdate.mock.calls[0][0]).toHaveLength(2)
+    })
+  })
+})
+
+describe('table tool', () => {
+  it('Shift+T selects the table tool', () => {
+    const h = setup([])
+    act(() => {
+      h.api.boardHandlers.onKeyDown(keyEvent('T', { shiftKey: true }))
+    })
+    expect(h.tool).toBe('table')
+  })
+
+  it('creates a 3 x 3 table from a click and selects it', () => {
+    const h = setupWithTool('table')
+    act(() => {
+      h.api.canvasHandlers.onPointerDown(
+        pointerEvent({ clientX: 20, clientY: 30 }),
+      )
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerUp(
+        pointerEvent({ clientX: 21, clientY: 31 }),
+      )
+    })
+    h.sync()
+
+    const created = h.scene.elements[0]
+    expect(created.kind).toBe('table')
+    expect(created.table?.rows).toHaveLength(3)
+    expect(created.table?.cols).toHaveLength(3)
+    expect(created.table?.headerRow).toBe(true)
+    expect(created.width).toBe(360)
+    expect(created.height).toBe(120)
+    expect(h.callbacks.onCreate).toHaveBeenCalledWith(created)
+    expect(h.tool).toBe('select')
+    expect([...h.api.selectedIds]).toEqual([created.id])
+  })
+
+  it('sizes a dragged table at one cell per 120 x 40 world px', () => {
+    const h = setupWithTool('table')
+    act(() => {
+      h.api.canvasHandlers.onPointerDown(
+        pointerEvent({ clientX: 100, clientY: 100 }),
+      )
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerMove(
+        pointerEvent({ clientX: 100 + 480, clientY: 100 + 80 }),
+      )
+    })
+    h.sync()
+    // The live preview already carries the dimensions the release will use.
+    expect(h.api.draft?.table?.cols).toHaveLength(4)
+    expect(h.api.draft?.table?.rows).toHaveLength(2)
+    act(() => {
+      h.api.canvasHandlers.onPointerUp(
+        pointerEvent({ clientX: 100 + 480, clientY: 100 + 80 }),
+      )
+    })
+    h.sync()
+
+    const created = h.scene.elements[0]
+    expect(created.table?.cols).toHaveLength(4)
+    expect(created.table?.rows).toHaveLength(2)
+    expect(created.width).toBe(480)
+    expect(created.height).toBe(80)
+  })
+
+  it('scales a table from its corner handle: live preview, then one scaleTable op', () => {
+    const table = createTable(2, 2, () => Math.random().toString(36))
+    const element = makeRect('66666666-6666-4666-8666-666666666666', {
+      kind: 'table',
+      x: 0,
+      y: 0,
+      ...tableSize(table),
+      table,
+    })
+    const h = setup([element])
+    act(() => {
+      h.api.setSelectedIds(new Set([element.id]))
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerDown(
+        pointerEvent({ clientX: element.width, clientY: element.height }),
+      )
+    })
+    h.sync()
+    expect(h.api.gestureActive).toBe(true)
+    act(() => {
+      h.api.canvasHandlers.onPointerMove(
+        pointerEvent({
+          clientX: element.width + 120,
+          clientY: element.height + 40,
+        }),
+      )
+    })
+    h.sync()
+    expect(h.scene.byId.get(element.id)?.width).toBe(360)
+    expect(h.scene.byId.get(element.id)?.height).toBe(120)
+    act(() => {
+      h.api.canvasHandlers.onPointerUp(pointerEvent())
+    })
+    h.sync()
+    expect(h.callbacks.onTableOp).toHaveBeenCalledTimes(1)
+    expect(h.callbacks.onTableOp.mock.calls[0][1]).toEqual({
+      type: 'scaleTable',
+      sx: 1.5,
+      sy: 1.5,
+    })
+    // The consumer applies the op; the preview does not stay behind to be applied twice.
+    expect(h.scene.byId.get(element.id)?.width).toBe(element.width)
+  })
+})
+
+describe('table cells', () => {
+  const TABLE_ID = '77777777-7777-4777-8777-777777777777'
+
+  function makeGrid() {
+    let n = 0
+    const table = createTable(2, 2, () => `id${(n += 1)}`)
+    // id1, id2 are the rows; id3, id4 the columns.
+    return table
+  }
+
+  function setupTable() {
+    const table = makeGrid()
+    const element = makeRect(TABLE_ID, {
+      kind: 'table',
+      x: 100,
+      y: 100,
+      ...tableSize(table),
+      table,
+    })
+    const h = setup([element])
+    return { h, table }
+  }
+
+  /** The centre of a cell, in screen px (the default camera is the identity). */
+  function centre(
+    _table: ReturnType<typeof makeGrid>,
+    row: number,
+    col: number,
+  ) {
+    return {
+      clientX: 100 + col * 120 + 60,
+      clientY: 100 + row * 40 + 20,
+    }
+  }
+
+  function press(h: ReturnType<typeof setup>, at: Record<string, unknown>) {
+    act(() => {
+      h.api.canvasHandlers.onPointerDown(pointerEvent(at))
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerUp(pointerEvent(at))
+    })
+    h.sync()
+  }
+
+  function selectTable(h: ReturnType<typeof setup>) {
+    act(() => {
+      h.api.setSelectedIds(new Set([TABLE_ID]))
+    })
+    h.sync()
+  }
+
+  it('selects the table on the first click and a cell on the next', () => {
+    const { h, table } = setupTable()
+    press(h, centre(table, 1, 1))
+    expect([...h.api.selectedIds]).toEqual([TABLE_ID])
+    expect(h.api.tableSelection).toBeNull()
+
+    press(h, centre(table, 1, 1))
+    expect(h.api.tableSelection).toEqual({
+      tableId: TABLE_ID,
+      kind: 'cells',
+      anchor: { rowId: 'id2', colId: 'id4' },
+      focus: { rowId: 'id2', colId: 'id4' },
+    })
+  })
+
+  it('extends a range with Shift-click and keeps the table selected', () => {
+    const { h, table } = setupTable()
+    selectTable(h)
+    press(h, centre(table, 0, 0))
+    press(h, { ...centre(table, 1, 1), shiftKey: true })
+    expect(h.api.tableSelection).toMatchObject({
+      kind: 'cells',
+      anchor: { rowId: 'id1', colId: 'id3' },
+      focus: { rowId: 'id2', colId: 'id4' },
+    })
+    expect([...h.api.selectedIds]).toEqual([TABLE_ID])
+  })
+
+  it('selects a row from its grabber, left of the table', () => {
+    const { h } = setupTable()
+    selectTable(h)
+    // 7px left of the table's edge, level with the second row.
+    press(h, { clientX: 93, clientY: 100 + 40 + 20 })
+    expect(h.api.tableSelection).toEqual({
+      tableId: TABLE_ID,
+      kind: 'row',
+      rowId: 'id2',
+    })
+  })
+
+  it('moves the cell selection with the arrows and drops it with Escape', () => {
+    const { h, table } = setupTable()
+    selectTable(h)
+    press(h, centre(table, 0, 0))
+    const arrow = keyEvent('ArrowRight')
+    act(() => {
+      h.api.boardHandlers.onKeyDown(arrow)
+    })
+    h.sync()
+    expect(arrow.preventDefault).toHaveBeenCalled()
+    expect(h.api.tableSelection).toMatchObject({
+      focus: { rowId: 'id1', colId: 'id4' },
+    })
+    act(() => {
+      h.api.boardHandlers.onKeyDown(keyEvent('ArrowDown'))
+    })
+    h.sync()
+    expect(h.api.tableSelection).toMatchObject({
+      focus: { rowId: 'id2', colId: 'id4' },
+    })
+    act(() => {
+      h.api.boardHandlers.onKeyDown(keyEvent('Escape'))
+    })
+    h.sync()
+    expect(h.api.tableSelection).toBeNull()
+    expect([...h.api.selectedIds]).toEqual([TABLE_ID])
+  })
+
+  it('opens the cell on Enter, as a virtual text element in the scene', () => {
+    const { h, table } = setupTable()
+    selectTable(h)
+    press(h, centre(table, 0, 1))
+    act(() => {
+      h.api.boardHandlers.onKeyDown(keyEvent('Enter'))
+    })
+    h.sync()
+    expect(h.api.editing?.cell).toEqual({
+      tableId: TABLE_ID,
+      rowId: 'id1',
+      colId: 'id4',
+    })
+    const virtual = h.scene.byId.get(h.api.editing!.elementId)
+    expect(virtual).toMatchObject({ kind: 'text', x: 220, y: 100, width: 120 })
+  })
+
+  it('starts a cell edit from a printable key, which becomes its first character', () => {
+    const { h, table } = setupTable()
+    selectTable(h)
+    press(h, centre(table, 0, 0))
+    const key = keyEvent('x')
+    act(() => {
+      h.api.boardHandlers.onKeyDown(key)
+    })
+    h.sync()
+    h.sync()
+    expect(key.preventDefault).toHaveBeenCalled()
+    expect(h.api.editing?.cell).toMatchObject({ rowId: 'id1', colId: 'id3' })
+    expect(h.scene.byId.get(h.api.editing!.elementId)?.text).toBe('x')
+  })
+
+  it('starts editing a cell on double-click', () => {
+    const { h, table } = setupTable()
+    const at = centre(table, 1, 0)
+    act(() => {
+      h.api.canvasHandlers.onDoubleClick(pointerEvent(at))
+    })
+    h.sync()
+    expect(h.api.editing?.cell).toMatchObject({ rowId: 'id2', colId: 'id3' })
+  })
+
+  it('commits a cell with Tab as one setCellText op and opens the next cell', () => {
+    const { h, table } = setupTable()
+    selectTable(h)
+    press(h, centre(table, 0, 0))
+    act(() => {
+      h.api.boardHandlers.onKeyDown(keyEvent('Enter'))
+    })
+    h.sync()
+    act(() => {
+      h.api.textInput.insertText('abc')
+    })
+    h.sync()
+    const tab = keyEvent('Tab')
+    let consumed = false
+    act(() => {
+      consumed = h.api.textInput.onEditingKeyDown(tab)
+    })
+    h.sync()
+
+    expect(consumed).toBe(true)
+    expect(h.callbacks.onTableOp).toHaveBeenCalledTimes(1)
+    expect(h.callbacks.onTableOp.mock.calls[0][0]).toBe(TABLE_ID)
+    expect(h.callbacks.onTableOp.mock.calls[0][1]).toEqual({
+      type: 'setCellText',
+      rowId: 'id1',
+      colId: 'id3',
+      text: 'abc',
+    })
+    // No `onUpdate`: a cell edit never writes the table's props whole.
+    expect(h.callbacks.onUpdate).not.toHaveBeenCalled()
+    expect(h.api.editing?.cell).toMatchObject({ rowId: 'id1', colId: 'id4' })
+    // The finished cell's virtual element is gone; only the next one remains.
+    expect(h.scene.elements.filter((e) => e.kind === 'text')).toHaveLength(1)
+  })
+
+  it('moves back with Shift+Tab', () => {
+    const { h, table } = setupTable()
+    selectTable(h)
+    press(h, centre(table, 1, 0))
+    act(() => {
+      h.api.boardHandlers.onKeyDown(keyEvent('Enter'))
+    })
+    h.sync()
+    act(() => {
+      h.api.textInput.onEditingKeyDown(keyEvent('Tab', { shiftKey: true }))
+    })
+    h.sync()
+    expect(h.api.editing?.cell).toMatchObject({ rowId: 'id1', colId: 'id4' })
+    expect(h.callbacks.onTableOp).not.toHaveBeenCalled()
+  })
+
+  it('appends a row on Tab in the last cell and moves into it', () => {
+    const { h, table } = setupTable()
+    selectTable(h)
+    press(h, centre(table, 1, 1))
+    act(() => {
+      h.api.boardHandlers.onKeyDown(keyEvent('Enter'))
+    })
+    h.sync()
+    act(() => {
+      h.api.textInput.insertText('z')
+    })
+    h.sync()
+    act(() => {
+      h.api.textInput.onEditingKeyDown(keyEvent('Tab'))
+    })
+    h.sync()
+
+    const ops = h.callbacks.onTableOp.mock.calls.map((call) => call[1])
+    expect(ops.map((op: any) => op.type)).toEqual(['setCellText', 'insertRow'])
+    expect(ops[1]).toMatchObject({ afterRowId: 'id2', row: { height: 40 } })
+    const newRowId = ops[1].row.id
+    expect(h.scene.byId.get(TABLE_ID)?.table?.rows).toHaveLength(3)
+    expect(h.api.editing?.cell).toEqual({
+      tableId: TABLE_ID,
+      rowId: newRowId,
+      colId: 'id3',
+    })
+    expect(h.scene.byId.get(TABLE_ID)?.height).toBe(120)
+  })
+
+  it('keeps Enter as a new line inside a cell', () => {
+    const { h, table } = setupTable()
+    selectTable(h)
+    press(h, centre(table, 0, 0))
+    act(() => {
+      h.api.boardHandlers.onKeyDown(keyEvent('Enter'))
+    })
+    h.sync()
+    act(() => {
+      h.api.textInput.insertText('a')
+    })
+    h.sync()
+    act(() => {
+      h.api.textInput.onEditingKeyDown(keyEvent('Enter'))
+    })
+    h.sync()
+    h.sync()
+    expect(h.scene.byId.get(h.api.editing!.elementId)?.text).toBe('a\n')
+    expect(h.callbacks.onTableOp).not.toHaveBeenCalled()
+  })
+
+  it('commits on Escape and keeps the cell selected', () => {
+    const { h, table } = setupTable()
+    selectTable(h)
+    press(h, centre(table, 0, 0))
+    act(() => {
+      h.api.boardHandlers.onKeyDown(keyEvent('Enter'))
+    })
+    h.sync()
+    act(() => {
+      h.api.textInput.insertText('hi')
+    })
+    h.sync()
+    act(() => {
+      h.api.textInput.onEditingKeyDown(keyEvent('Escape'))
+    })
+    h.sync()
+    expect(h.api.editing).toBeNull()
+    expect(h.callbacks.onTableOp).toHaveBeenCalledTimes(1)
+    expect(h.api.tableSelection).toMatchObject({
+      focus: { rowId: 'id1', colId: 'id3' },
+    })
+  })
+
+  it('commits when the press lands outside the open cell', () => {
+    const { h, table } = setupTable()
+    selectTable(h)
+    press(h, centre(table, 0, 0))
+    act(() => {
+      h.api.boardHandlers.onKeyDown(keyEvent('Enter'))
+    })
+    h.sync()
+    act(() => {
+      h.api.textInput.insertText('hi')
+    })
+    h.sync()
+    press(h, { clientX: 600, clientY: 500 })
+    expect(h.api.editing).toBeNull()
+    expect(h.callbacks.onTableOp).toHaveBeenCalledTimes(1)
+    expect(h.api.tableSelection).toBeNull()
+  })
+
+  it('sends no op when the cell text did not change', () => {
+    const { h, table } = setupTable()
+    selectTable(h)
+    press(h, centre(table, 0, 0))
+    act(() => {
+      h.api.boardHandlers.onKeyDown(keyEvent('Enter'))
+    })
+    h.sync()
+    act(() => {
+      h.api.textInput.onEditingKeyDown(keyEvent('Escape'))
+    })
+    h.sync()
+    expect(h.callbacks.onTableOp).not.toHaveBeenCalled()
+  })
+
+  it('sends the measured row height when the text wraps taller than the row', () => {
+    const { h, table } = setupTable()
+    // Three lines of 14px text plus padding exceed the 40px row.
+    const measurer = (() => (text: string) => text.length * 6) as any
+    const taller = setup(
+      [
+        makeRect(TABLE_ID, {
+          kind: 'table',
+          x: 100,
+          y: 100,
+          ...tableSize(table),
+          table,
+        }),
+      ],
+      measurer,
+    )
+    void h
+    act(() => {
+      taller.api.setSelectedIds(new Set([TABLE_ID]))
+    })
+    taller.sync()
+    press(taller, centre(table, 0, 0))
+    act(() => {
+      taller.api.boardHandlers.onKeyDown(keyEvent('Enter'))
+    })
+    taller.sync()
+    act(() => {
+      taller.api.textInput.insertText('a')
+      taller.api.textInput.onEditingKeyDown(keyEvent('Enter'))
+    })
+    taller.sync()
+    act(() => {
+      taller.api.textInput.insertText('b')
+      taller.api.textInput.onEditingKeyDown(keyEvent('Enter'))
+    })
+    taller.sync()
+    act(() => {
+      taller.api.textInput.insertText('c')
+    })
+    taller.sync()
+    act(() => {
+      taller.api.textInput.commitEditing()
+    })
+    const op = taller.callbacks.onTableOp.mock.calls[0]?.[1]
+    expect(op.text).toBe('a\nb\nc')
+    expect(op.rowHeight).toBeGreaterThan(40)
+    expect(taller.scene.byId.get(TABLE_ID)?.table?.rows[0].height).toBe(
+      op.rowHeight,
+    )
+  })
+
+  it('moves its cell edit onto the new id when the create ack renames the table', () => {
+    const { h, table } = setupTable()
+    selectTable(h)
+    press(h, centre(table, 0, 0))
+    act(() => {
+      h.api.boardHandlers.onKeyDown(keyEvent('Enter'))
+    })
+    h.sync()
+    const SERVER_ID = '88888888-8888-4888-8888-888888888888'
+    act(() => {
+      h.api.remapElementId(TABLE_ID, SERVER_ID)
+    })
+    h.sync()
+    expect(h.api.editing?.cell?.tableId).toBe(SERVER_ID)
+    expect(h.api.editing?.elementId).toBe(`${SERVER_ID}:id1:id3`)
+  })
+})
+
+describe('table rows and columns', () => {
+  const TABLE_ID = '99999999-9999-4999-8999-999999999999'
+
+  /** Rows id1, id2; columns id3, id4; at (100, 100), 240 x 80. */
+  function setupTable(readOnly = false) {
+    let n = 0
+    const table = createTable(2, 2, () => `id${(n += 1)}`)
+    const element = makeRect(TABLE_ID, {
+      kind: 'table',
+      x: 100,
+      y: 100,
+      ...tableSize(table),
+      table,
+    })
+    const h = setup([element], () => null, readOnly)
+    act(() => {
+      h.api.setSelectedIds(new Set([TABLE_ID]))
+    })
+    h.sync()
+    return h
+  }
+
+  function press(h: ReturnType<typeof setup>, at: Record<string, unknown>) {
+    act(() => {
+      h.api.canvasHandlers.onPointerDown(pointerEvent(at))
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerUp(pointerEvent(at))
+    })
+    h.sync()
+  }
+
+  function hover(h: ReturnType<typeof setup>, at: Record<string, unknown>) {
+    act(() => {
+      h.api.canvasHandlers.onPointerMove(pointerEvent({ ...at, buttons: 0 }))
+    })
+    h.sync()
+  }
+
+  function lastOp(h: ReturnType<typeof setup>) {
+    const calls = h.callbacks.onTableOp.mock.calls
+    return calls[calls.length - 1]?.[1]
+  }
+
+  it('shows the grabbers of the hovered cell, and only the one under the pointer', () => {
+    const h = setupTable()
+    hover(h, { clientX: 150, clientY: 120 })
+    expect(h.api.tableGrips).toMatchObject({
+      tableId: TABLE_ID,
+      rowId: 'id1',
+      colId: 'id3',
+      over: null,
+    })
+    // Level with the second row, 7px left of the table: that row's grabber alone.
+    hover(h, { clientX: 93, clientY: 160 })
+    expect(h.api.tableGrips).toMatchObject({
+      rowId: 'id2',
+      colId: null,
+      over: { kind: 'row', rowId: 'id2' },
+    })
+    hover(h, { clientX: 20, clientY: 20 })
+    expect(h.api.tableGrips).toBeNull()
+  })
+
+  it('shows no grabber on a read-only board or a table that is not selected', () => {
+    const ro = setupTable(true)
+    hover(ro, { clientX: 150, clientY: 120 })
+    expect(ro.api.tableGrips).toBeNull()
+    const h = setupTable()
+    act(() => {
+      h.api.setSelectedIds(new Set<string>())
+    })
+    h.sync()
+    hover(h, { clientX: 150, clientY: 120 })
+    expect(h.api.tableGrips).toBeNull()
+  })
+
+  it('shows the "+" of an inner column border and inserts a column on press', () => {
+    const h = setupTable()
+    // The "+" sits 14px below the table's bottom edge, under the border at x = 220.
+    hover(h, { clientX: 220, clientY: 180 + 14 })
+    expect(h.api.tableAffordance?.affordance).toMatchObject({
+      kind: 'insert-col',
+      afterColId: 'id3',
+    })
+    press(h, { clientX: 220, clientY: 194 })
+    expect(lastOp(h)).toMatchObject({
+      type: 'insertCol',
+      afterColId: 'id3',
+      col: { width: 120 },
+    })
+  })
+
+  it('inserts a row from the "+" of an inner row border', () => {
+    const h = setupTable()
+    hover(h, { clientX: 340 + 14, clientY: 140 })
+    expect(h.api.tableAffordance?.affordance.kind).toBe('insert-row')
+    press(h, { clientX: 354, clientY: 140 })
+    expect(lastOp(h)).toMatchObject({ type: 'insertRow', afterRowId: 'id1' })
+  })
+
+  it('appends a column or a row from the bar past the last one', () => {
+    const h = setupTable()
+    press(h, { clientX: 340 + 10, clientY: 120 })
+    expect(lastOp(h)).toMatchObject({ type: 'insertCol', afterColId: 'id4' })
+    press(h, { clientX: 200, clientY: 180 + 10 })
+    expect(lastOp(h)).toMatchObject({ type: 'insertRow', afterRowId: 'id2' })
+  })
+
+  it('offers no affordance on a table that is not the one selection', () => {
+    const h = setupTable()
+    act(() => {
+      h.api.setSelectedIds(new Set<string>())
+    })
+    h.sync()
+    hover(h, { clientX: 350, clientY: 120 })
+    expect(h.api.tableAffordance).toBeNull()
+  })
+
+  it('offers no affordance, and inserts nothing, on a read-only board', () => {
+    const h = setupTable(true)
+    hover(h, { clientX: 350, clientY: 120 })
+    expect(h.api.tableAffordance).toBeNull()
+    press(h, { clientX: 350, clientY: 120 })
+    expect(h.callbacks.onTableOp).not.toHaveBeenCalled()
+  })
+
+  it('offers no insert at the 500-cell cap', () => {
+    let n = 0
+    const table = createTable(25, 20, () => `id${(n += 1)}`)
+    const element = makeRect(TABLE_ID, {
+      kind: 'table',
+      x: 100,
+      y: 100,
+      ...tableSize(table),
+      table,
+    })
+    const h = setup([element])
+    act(() => {
+      h.api.setSelectedIds(new Set([TABLE_ID]))
+    })
+    h.sync()
+    const right = 100 + element.width
+    hover(h, { clientX: right + 10, clientY: 120 })
+    expect(h.api.tableAffordance).toBeNull()
+  })
+
+  it('drags an inner column border: live width, one resizeCol on release', () => {
+    const h = setupTable()
+    press(h, { clientX: 500, clientY: 500 })
+    act(() => {
+      h.api.setSelectedIds(new Set([TABLE_ID]))
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerDown(
+        pointerEvent({ clientX: 220, clientY: 120 }),
+      )
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerMove(
+        pointerEvent({ clientX: 280, clientY: 120 }),
+      )
+    })
+    h.sync()
+    expect(h.scene.byId.get(TABLE_ID)?.table?.cols[0].width).toBe(180)
+    expect(h.scene.byId.get(TABLE_ID)?.width).toBe(300)
+    act(() => {
+      h.api.canvasHandlers.onPointerUp(pointerEvent())
+    })
+    h.sync()
+    expect(h.callbacks.onTableOp).toHaveBeenCalledTimes(1)
+    expect(lastOp(h)).toEqual({ type: 'resizeCol', colId: 'id3', width: 180 })
+    expect(h.scene.byId.get(TABLE_ID)?.table?.cols[0].width).toBe(120)
+  })
+
+  it('sends the last border width when the release comes before a render', () => {
+    const h = setupTable()
+    act(() => {
+      h.api.canvasHandlers.onPointerDown(
+        pointerEvent({ pointerType: 'touch', clientX: 220, clientY: 120 }),
+      )
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerMove(
+        pointerEvent({ pointerType: 'touch', clientX: 250, clientY: 120 }),
+      )
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerMove(
+        pointerEvent({ pointerType: 'touch', clientX: 280, clientY: 120 }),
+      )
+      h.api.canvasHandlers.onPointerUp(
+        pointerEvent({ pointerType: 'touch', clientX: 280, clientY: 120 }),
+      )
+    })
+    h.sync()
+    expect(lastOp(h)).toEqual({ type: 'resizeCol', colId: 'id3', width: 180 })
+  })
+
+  it('stops a column border at the minimum width', () => {
+    const h = setupTable()
+    act(() => {
+      h.api.canvasHandlers.onPointerDown(
+        pointerEvent({ clientX: 220, clientY: 120 }),
+      )
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerMove(
+        pointerEvent({ clientX: 0, clientY: 120 }),
+      )
+    })
+    h.sync()
+    expect(h.scene.byId.get(TABLE_ID)?.table?.cols[0].width).toBe(40)
+  })
+
+  it('drags an inner row border into one resizeRow', () => {
+    const h = setupTable()
+    act(() => {
+      h.api.canvasHandlers.onPointerDown(
+        pointerEvent({ clientX: 150, clientY: 140 }),
+      )
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerMove(
+        pointerEvent({ clientX: 150, clientY: 170 }),
+      )
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerUp(pointerEvent())
+    })
+    h.sync()
+    expect(lastOp(h)).toEqual({ type: 'resizeRow', rowId: 'id1', height: 70 })
+  })
+
+  it('scales from the top-left handle keeping the bottom-right corner still', () => {
+    const h = setupTable()
+    act(() => {
+      h.api.canvasHandlers.onPointerDown(
+        pointerEvent({ clientX: 100, clientY: 100 }),
+      )
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerMove(
+        pointerEvent({ clientX: 40, clientY: 100 }),
+      )
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerUp(pointerEvent())
+    })
+    h.sync()
+    expect(lastOp(h)).toEqual({
+      type: 'scaleTable',
+      sx: 1.25,
+      sy: 1.25,
+      anchorX: 'right',
+      anchorY: 'bottom',
+    })
+    // The table as it stood before the drag, not the moved preview.
+    const calls = h.callbacks.onTableOp.mock.calls
+    expect(calls[calls.length - 1][4]).toMatchObject({
+      id: TABLE_ID,
+      x: 100,
+      y: 100,
+    })
+  })
+
+  it('clamps a corner scale at the smallest the columns allow', () => {
+    const h = setupTable()
+    act(() => {
+      h.api.canvasHandlers.onPointerDown(
+        pointerEvent({ clientX: 340, clientY: 180 }),
+      )
+    })
+    h.sync()
+    act(() => {
+      h.api.canvasHandlers.onPointerMove(
+        pointerEvent({ clientX: 101, clientY: 101 }),
+      )
+    })
+    h.sync()
+    // 40px columns and 24px rows are the floors: 24 / 40 = 0.6 is the tighter one.
+    expect(h.scene.byId.get(TABLE_ID)?.width).toBeCloseTo(144)
+    expect(h.scene.byId.get(TABLE_ID)?.height).toBeCloseTo(48)
+  })
+
+  describe('Delete and Backspace with part of a table picked', () => {
+    function pickCell(h: ReturnType<typeof setup>, x: number, y: number) {
+      press(h, { clientX: x, clientY: y })
+    }
+
+    it('removes a picked row, and a picked column', () => {
+      const h = setupTable()
+      act(() => {
+        h.api.canvasHandlers.onPointerDown(
+          pointerEvent({ clientX: 95, clientY: 120 }),
+        )
+      })
+      h.sync()
+      act(() => {
+        h.api.canvasHandlers.onPointerUp(pointerEvent())
+      })
+      h.sync()
+      expect(h.api.tableSelection).toMatchObject({ kind: 'row', rowId: 'id1' })
+      act(() => {
+        h.api.boardHandlers.onKeyDown(keyEvent('Delete'))
+      })
+      expect(lastOp(h)).toEqual({ type: 'removeRow', rowId: 'id1' })
+      expect(h.callbacks.onDelete).not.toHaveBeenCalled()
+
+      act(() => {
+        h.api.canvasHandlers.onPointerDown(
+          pointerEvent({ clientX: 150, clientY: 95 }),
+        )
+      })
+      h.sync()
+      act(() => {
+        h.api.canvasHandlers.onPointerUp(pointerEvent())
+      })
+      h.sync()
+      act(() => {
+        h.api.boardHandlers.onKeyDown(keyEvent('Backspace'))
+      })
+      expect(lastOp(h)).toEqual({ type: 'removeCol', colId: 'id3' })
+      expect(h.callbacks.onDelete).not.toHaveBeenCalled()
+    })
+
+    it('never removes the last row, and never deletes the table for it', () => {
+      let n = 0
+      const table = createTable(1, 2, () => `id${(n += 1)}`)
+      const element = makeRect(TABLE_ID, {
+        kind: 'table',
+        x: 100,
+        y: 100,
+        ...tableSize(table),
+        table,
+      })
+      const h = setup([element])
+      act(() => {
+        h.api.setSelectedIds(new Set([TABLE_ID]))
+      })
+      h.sync()
+      act(() => {
+        h.api.canvasHandlers.onPointerDown(
+          pointerEvent({ clientX: 95, clientY: 120 }),
+        )
+      })
+      h.sync()
+      act(() => {
+        h.api.canvasHandlers.onPointerUp(pointerEvent())
+      })
+      h.sync()
+      act(() => {
+        h.api.boardHandlers.onKeyDown(keyEvent('Delete'))
+      })
+      expect(h.callbacks.onTableOp).not.toHaveBeenCalled()
+      expect(h.callbacks.onDelete).not.toHaveBeenCalled()
+    })
+
+    it('clears the text of the picked cells in ONE op and keeps the table', () => {
+      const h = setupTable()
+      // Give two cells text through the local scene.
+      const element = h.scene.byId.get(TABLE_ID)!
+      act(() => {
+        h.view.rerender()
+      })
+      const filled = {
+        ...element,
+        table: {
+          ...element.table!,
+          cells: {
+            'id1:id3': { text: 'a', fill: '#ff0000' },
+            'id1:id4': { text: 'b' },
+          },
+        },
+      }
+      const h2 = setup([filled])
+      act(() => {
+        h2.api.setSelectedIds(new Set([TABLE_ID]))
+      })
+      h2.sync()
+      pickCell(h2, 160, 120)
+      act(() => {
+        h2.api.canvasHandlers.onPointerDown(
+          pointerEvent({ clientX: 280, clientY: 120, shiftKey: true }),
+        )
+      })
+      h2.sync()
+      act(() => {
+        h2.api.canvasHandlers.onPointerUp(pointerEvent())
+      })
+      h2.sync()
+      act(() => {
+        h2.api.boardHandlers.onKeyDown(keyEvent('Delete'))
+      })
+      expect(h2.callbacks.onTableOp).toHaveBeenCalledTimes(1)
+      expect(h2.callbacks.onTableOp.mock.calls[0][1]).toEqual({
+        type: 'restoreCells',
+        cells: [
+          { rowId: 'id1', colId: 'id3', cell: { text: '', fill: '#ff0000' } },
+          { rowId: 'id1', colId: 'id4', cell: { text: '' } },
+        ],
+        only: 'text',
+      })
+      expect(h2.callbacks.onDelete).not.toHaveBeenCalled()
+    })
+
+    it('sends nothing when the picked cells are already empty', () => {
+      const h = setupTable()
+      pickCell(h, 160, 120)
+      act(() => {
+        h.api.boardHandlers.onKeyDown(keyEvent('Delete'))
+      })
+      expect(h.callbacks.onTableOp).not.toHaveBeenCalled()
+      expect(h.callbacks.onDelete).not.toHaveBeenCalled()
+    })
+
+    it('deletes the element when the whole table is selected', () => {
+      const h = setupTable()
+      act(() => {
+        h.api.boardHandlers.onKeyDown(keyEvent('Delete'))
+      })
+      expect(h.callbacks.onDelete).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not cut the whole table while part of it is picked', () => {
+      const h = setupTable()
+      pickCell(h, 160, 120)
+      act(() => {
+        h.api.boardHandlers.onKeyDown(keyEvent('x', { ctrlKey: true }))
+      })
+      expect(h.callbacks.onDelete).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('the right-click menu', () => {
+    function rightClick(h: ReturnType<typeof setup>, x: number, y: number) {
+      act(() => {
+        h.api.canvasHandlers.onPointerDown(
+          pointerEvent({ button: 2, buttons: 2, clientX: x, clientY: y }),
+        )
+      })
+      h.sync()
+    }
+
+    it('targets the cell under the pointer and selects it', () => {
+      const h = setupTable()
+      rightClick(h, 280, 160)
+      expect(h.api.tableMenu).toMatchObject({
+        tableId: TABLE_ID,
+        rowId: 'id2',
+        colId: 'id4',
+        canDeleteRow: true,
+        canDeleteCol: true,
+      })
+      expect(h.api.tableSelection).toMatchObject({
+        kind: 'cells',
+        focus: { rowId: 'id2', colId: 'id4' },
+      })
+    })
+
+    it('has no target away from a table, and none while read-only', () => {
+      const h = setupTable()
+      rightClick(h, 600, 500)
+      expect(h.api.tableMenu).toBeNull()
+      const readOnly = setupTable(true)
+      rightClick(readOnly, 280, 160)
+      expect(readOnly.api.tableMenu).toBeNull()
+    })
+
+    it('inserts above and below, left and right, of the clicked cell', () => {
+      const h = setupTable()
+      rightClick(h, 280, 160)
+      act(() => h.api.onTableMenuAction('insertRowAbove'))
+      expect(lastOp(h)).toMatchObject({ type: 'insertRow', afterRowId: 'id1' })
+      act(() => h.api.onTableMenuAction('insertRowBelow'))
+      expect(lastOp(h)).toMatchObject({ type: 'insertRow', afterRowId: 'id2' })
+      act(() => h.api.onTableMenuAction('insertColLeft'))
+      expect(lastOp(h)).toMatchObject({ type: 'insertCol', afterColId: 'id3' })
+      act(() => h.api.onTableMenuAction('insertColRight'))
+      expect(lastOp(h)).toMatchObject({ type: 'insertCol', afterColId: 'id4' })
+    })
+
+    it('inserts above the first row and left of the first column', () => {
+      const h = setupTable()
+      rightClick(h, 160, 120)
+      act(() => h.api.onTableMenuAction('insertRowAbove'))
+      expect(lastOp(h)).toMatchObject({ type: 'insertRow', afterRowId: null })
+      act(() => h.api.onTableMenuAction('insertColLeft'))
+      expect(lastOp(h)).toMatchObject({ type: 'insertCol', afterColId: null })
+    })
+
+    it('deletes the clicked row and column, and disables both on a 1 x 1 table', () => {
+      const h = setupTable()
+      rightClick(h, 280, 160)
+      act(() => h.api.onTableMenuAction('deleteRow'))
+      expect(lastOp(h)).toEqual({ type: 'removeRow', rowId: 'id2' })
+      act(() => h.api.onTableMenuAction('deleteCol'))
+      expect(lastOp(h)).toEqual({ type: 'removeCol', colId: 'id4' })
+
+      let n = 0
+      const table = createTable(1, 1, () => `id${(n += 1)}`)
+      const single = setup([
+        makeRect(TABLE_ID, {
+          kind: 'table',
+          x: 100,
+          y: 100,
+          ...tableSize(table),
+          table,
+        }),
+      ])
+      rightClick(single, 160, 120)
+      expect(single.api.tableMenu).toMatchObject({
+        canDeleteRow: false,
+        canDeleteCol: false,
+      })
+      act(() => single.api.onTableMenuAction('deleteRow'))
+      act(() => single.api.onTableMenuAction('deleteCol'))
+      expect(single.callbacks.onTableOp).not.toHaveBeenCalled()
+    })
+  })
+})
+
+describe('image elements', () => {
+  const IMAGE_ID = '77777777-7777-4777-8777-777777777777'
+  const NEIGHBOUR_ID = '88888888-8888-4888-8888-888888888888'
+
+  /** 300x200 at (100, 100), from a 1200x800 picture: ratio 1.5. */
+  function picture(): CanvasElement {
+    return {
+      ...makeRect(IMAGE_ID, {
+        kind: 'image',
+        x: 100,
+        y: 100,
+        width: 300,
+        height: 200,
+      }),
+      image: {
+        assetId: '99999999-9999-4999-8999-999999999999',
+        naturalWidth: 1200,
+        naturalHeight: 800,
+      },
+    }
+  }
+
+  function selectPicture(h: ReturnType<typeof setup>) {
+    act(() => {
+      h.api.setSelectedIds(new Set([IMAGE_ID]))
+    })
+    h.sync()
+  }
+
+  function press(h: ReturnType<typeof setup>, x: number, y: number) {
+    act(() => {
+      h.api.canvasHandlers.onPointerDown(
+        pointerEvent({ clientX: x, clientY: y }),
+      )
+    })
+    h.sync()
+  }
+
+  function moveTo(h: ReturnType<typeof setup>, x: number, y: number) {
+    act(() => {
+      h.api.canvasHandlers.onPointerMove(
+        pointerEvent({ clientX: x, clientY: y }),
+      )
+    })
+    h.sync()
+  }
+
+  it('resizes from a corner and keeps the picture ratio', () => {
+    const h = setup([picture()])
+    selectPicture(h)
+    // The SE grip, at the bottom-right corner (400, 300).
+    press(h, 400, 300)
+    moveTo(h, 550, 380)
+    const resized = h.scene.byId.get(IMAGE_ID)!
+    expect(resized.x).toBe(100)
+    expect(resized.y).toBe(100)
+    expect(resized.width).toBe(450)
+    expect(resized.width / resized.height).toBeCloseTo(1.5, 6)
+  })
+
+  it('has no edge grips: a press on the east midpoint does not resize', () => {
+    const h = setup([picture()])
+    selectPicture(h)
+    press(h, 400, 200)
+    moveTo(h, 600, 200)
+    const after = h.scene.byId.get(IMAGE_ID)!
+    expect(after.width).toBe(300)
+    expect(after.height).toBe(200)
+  })
+
+  it('snaps the driving edge only, and the other side follows the ratio', () => {
+    const h = setup([
+      picture(),
+      makeRect(NEIGHBOUR_ID, { x: 450, y: 450, width: 100, height: 60 }),
+    ])
+    selectPicture(h)
+    press(h, 400, 300)
+    // A right edge at 548, two short of the neighbour's right edge at 550.
+    moveTo(h, 548, 380)
+    const resized = h.scene.byId.get(IMAGE_ID)!
+    expect(resized.x + resized.width).toBeCloseTo(550)
+    expect(resized.width / resized.height).toBeCloseTo(1.5, 6)
+    expect(h.api.alignmentGuides.length).toBeGreaterThan(0)
+  })
+
+  it('opens no text editor on double-click or Enter', () => {
+    const h = setup([picture()])
+    selectPicture(h)
+    act(() => {
+      h.api.canvasHandlers.onDoubleClick(
+        pointerEvent({ clientX: 250, clientY: 200 }),
+      )
+    })
+    h.sync()
+    expect(h.api.editing).toBeNull()
+    act(() => {
+      h.api.boardHandlers.onKeyDown(keyEvent('Enter'))
+    })
+    h.sync()
+    expect(h.api.editing).toBeNull()
   })
 })

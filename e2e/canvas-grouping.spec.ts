@@ -105,7 +105,7 @@ interface EngineState {
 async function engine(page: Page): Promise<EngineState> {
   const state = await page.evaluate(() => window.__canvasEngine)
   if (!state) throw new Error('window.__canvasEngine is not published')
-  return state as unknown as EngineState
+  return state
 }
 
 async function openBoard(page: Page, url = BOARD_URL): Promise<EngineState> {
@@ -222,7 +222,9 @@ test.describe('creating a group', () => {
     const a = await drawRectangle(page, { x: 950, y: 550 }, { x: 1050, y: 620 })
     const b = await drawRectangle(page, { x: 1150, y: 550 }, { x: 1250, y: 620 })
 
-    await marqueeSelect(page, { x: 900, y: 530 }, { x: 1300, y: 650 })
+    // Starts below the rectangles: the selection toolbar of the last-drawn
+    // one sits above them and covers (900, 530).
+    await marqueeSelect(page, { x: 900, y: 650 }, { x: 1300, y: 530 })
     await expect
       .poll(async () => (await engine(page)).selectedIds.length)
       .toBe(2)
@@ -332,7 +334,7 @@ test.describe('moving a group', () => {
     const rectBBefore = byId(before, IDS.canvasGroupRectB)!
 
     // (500,350) sits in the GAP between rectA (300-450) and rectB (550-700)
-    // — inside canvasGroup's own frame (300-700 x 300-400), but not on
+    // — inside canvasGroup's own frame (276-724 x 276-424), but not on
     // either member, so the click hits the group's own body directly.
     const from = await worldToPage(page, { x: 500, y: 350 })
     const to = await worldToPage(page, { x: 700, y: 550 })
@@ -344,8 +346,8 @@ test.describe('moving a group', () => {
     const rectAAfter = byId(after, IDS.canvasGroupRectA)!
     const rectBAfter = byId(after, IDS.canvasGroupRectB)!
 
-    expect(group.x).toBeCloseTo(500, 0) // 300 + 200
-    expect(group.y).toBeCloseTo(500, 0)
+    expect(group.x).toBeCloseTo(476, 0) // 276 + 200
+    expect(group.y).toBeCloseTo(476, 0)
     expect(rectAAfter.x - rectABefore.x).toBeCloseTo(200, 0)
     expect(rectAAfter.y - rectABefore.y).toBeCloseTo(200, 0)
     expect(rectBAfter.x - rectBBefore.x).toBeCloseTo(200, 0)
@@ -381,17 +383,17 @@ test.describe('resizing a group', () => {
       .poll(async () => (await engine(page)).selectedIds)
       .toEqual([IDS.canvasGroup])
 
-    // canvasGroup's own frame: (300,300)-(700,400). Its SE resize handle
+    // canvasGroup's own frame: (276,276)-(724,424). Its SE resize handle
     // sits exactly at that bottom-right corner in screen space.
-    const se = await worldToPage(page, { x: 700, y: 400 })
+    const se = await worldToPage(page, { x: 724, y: 424 })
     const to = await worldToPage(page, { x: 900, y: 600 })
     await dragMouse(page, se, to)
     await settle(page)
 
     const after = await engine(page)
     const group = byId(after, IDS.canvasGroup)!
-    expect(group.width).toBeCloseTo(600, 0) // 900 - 300
-    expect(group.height).toBeCloseTo(300, 0) // 600 - 300
+    expect(group.width).toBeCloseTo(624, 0) // 900 - 276
+    expect(group.height).toBeCloseTo(324, 0) // 600 - 276
 
     // Every member's OWN geometry is byte-for-byte untouched — resize
     // touches ONLY the group's own frame, never recurses into children.
@@ -704,7 +706,9 @@ test.describe('keyboard shortcuts (FR-020)', () => {
     const a = await drawRectangle(page, { x: 950, y: 550 }, { x: 1050, y: 620 })
     const b = await drawRectangle(page, { x: 1150, y: 550 }, { x: 1250, y: 620 })
 
-    await marqueeSelect(page, { x: 900, y: 530 }, { x: 1300, y: 650 })
+    // Starts below the rectangles: the selection toolbar of the last-drawn
+    // one sits above them and covers (900, 530).
+    await marqueeSelect(page, { x: 900, y: 650 }, { x: 1300, y: 530 })
     await expect
       .poll(async () => (await engine(page)).selectedIds.length)
       .toBe(2)
@@ -771,7 +775,9 @@ test.describe('collaboration', () => {
         { x: 1150, y: 550 },
         { x: 1250, y: 620 },
       )
-      await marqueeSelect(page, { x: 900, y: 530 }, { x: 1300, y: 650 })
+      // Starts below the rectangles: the selection toolbar of the last-drawn
+      // one sits above them and covers (900, 530).
+      await marqueeSelect(page, { x: 900, y: 650 }, { x: 1300, y: 530 })
       await expect
         .poll(async () => (await engine(page)).selectedIds.length)
         .toBe(2)

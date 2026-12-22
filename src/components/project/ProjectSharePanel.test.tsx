@@ -7,6 +7,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { toast } from 'sonner'
 import { ProjectSharePanel } from './ProjectSharePanel'
 import type { ReactNode } from 'react'
 
@@ -26,6 +27,17 @@ import {
   revokeShareLink,
 } from '@/routes/api/share'
 import { getWhiteboardsByProject } from '@/routes/api/whiteboards'
+import {
+  listPendingEmailInvites,
+  revokeEmailInvite,
+} from '@/routes/api/email-invites'
+
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+
+vi.mock('@/routes/api/email-invites', () => ({
+  listPendingEmailInvites: vi.fn(),
+  revokeEmailInvite: vi.fn(),
+}))
 
 vi.mock('@/routes/api/permissions', () => ({
   listProjectPermissions: vi.fn(),
@@ -71,12 +83,13 @@ describe('ProjectSharePanel', () => {
     vi.clearAllMocks()
     // Default resolved value so pre-existing tests that don't care about the
     // invite-link section (which now always queries on open) don't hang.
-    vi.mocked(listProjectInvites).mockResolvedValue({ invites: [] } as any)
+    vi.mocked(listProjectInvites).mockResolvedValue({ invites: [] })
     // Default resolved values so pre-existing tests that don't care about the
     // read-only share-link section (which now always queries on open) don't
     // hang.
-    vi.mocked(getWhiteboardsByProject).mockResolvedValue([] as any)
-    vi.mocked(listShareLinks).mockResolvedValue({ links: [] } as any)
+    vi.mocked(getWhiteboardsByProject).mockResolvedValue([])
+    vi.mocked(listShareLinks).mockResolvedValue({ links: [] })
+    vi.mocked(listPendingEmailInvites).mockResolvedValue({ invites: [] })
   })
 
   it('does not call listProjectPermissions while closed', () => {
@@ -126,7 +139,7 @@ describe('ProjectSharePanel', () => {
     vi.mocked(listProjectPermissions).mockResolvedValue({
       owner: null,
       members: [],
-    } as any)
+    })
     vi.mocked(grantPermission).mockResolvedValue({
       success: true,
       member: { userId: 'new-user', role: 'VIEWER' },
@@ -142,10 +155,12 @@ describe('ProjectSharePanel', () => {
       </Wrapper>,
     )
 
-    const emailInput = await screen.findByLabelText(/email address to add/i)
+    const emailInput = await screen.findByLabelText(/email address to invite/i)
     fireEvent.change(emailInput, { target: { value: 'new@example.com' } })
 
-    const addButton = await screen.findByRole('button', { name: /^add$/i })
+    const addButton = await screen.findByRole('button', {
+      name: /^send invite$/i,
+    })
     fireEvent.click(addButton)
 
     await waitFor(() => {
@@ -153,15 +168,14 @@ describe('ProjectSharePanel', () => {
     })
   })
 
-  it('shows an inline error when granting fails', async () => {
+  it('says "Invite sent" after a grant and shows no member add', async () => {
     vi.mocked(listProjectPermissions).mockResolvedValue({
       owner: null,
       members: [],
-    } as any)
+    })
     vi.mocked(grantPermission).mockResolvedValue({
-      error: 'USER_NOT_FOUND',
-      status: 404,
-      message: 'No user found with that email address',
+      success: true,
+      invited: true,
     } as any)
 
     render(
@@ -174,14 +188,90 @@ describe('ProjectSharePanel', () => {
       </Wrapper>,
     )
 
-    const emailInput = await screen.findByLabelText(/email address to add/i)
+    fireEvent.change(await screen.findByLabelText(/email address to invite/i), {
+      target: { value: 'new@example.com' },
+    })
+    fireEvent.click(
+      await screen.findByRole('button', { name: /^send invite$/i }),
+    )
+
+    await waitFor(() => {
+      expect(toast.success).toHaveBeenCalledWith('Invite sent')
+    })
+  })
+
+  it('lists pending email invites and revokes one', async () => {
+    vi.mocked(listProjectPermissions).mockResolvedValue({
+      owner: null,
+      members: [],
+    })
+    vi.mocked(listPendingEmailInvites).mockResolvedValue({
+      invites: [
+        {
+          id: 'inv-1',
+          email: 'pending@example.com',
+          role: 'EDITOR',
+          expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    } as any)
+    vi.mocked(revokeEmailInvite).mockResolvedValue({ success: true })
+
+    render(
+      <Wrapper>
+        <ProjectSharePanel
+          projectId="proj-1"
+          open={true}
+          onOpenChange={() => {}}
+        />
+      </Wrapper>,
+    )
+
+    expect(await screen.findByText('pending@example.com')).toBeTruthy()
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: /revoke invite for pending@example.com/i,
+      }),
+    )
+    await waitFor(() => {
+      expect(revokeEmailInvite).toHaveBeenCalledWith({
+        data: { projectId: 'proj-1', inviteId: 'inv-1' },
+      })
+    })
+  })
+
+  it('shows an inline error when granting fails', async () => {
+    vi.mocked(listProjectPermissions).mockResolvedValue({
+      owner: null,
+      members: [],
+    })
+    vi.mocked(grantPermission).mockResolvedValue({
+      error: 'FORBIDDEN',
+      status: 403,
+      message: 'Only ADMIN or OWNER can grant permissions',
+    } as any)
+
+    render(
+      <Wrapper>
+        <ProjectSharePanel
+          projectId="proj-1"
+          open={true}
+          onOpenChange={() => {}}
+        />
+      </Wrapper>,
+    )
+
+    const emailInput = await screen.findByLabelText(/email address to invite/i)
     fireEvent.change(emailInput, { target: { value: 'missing@example.com' } })
 
-    const addButton = await screen.findByRole('button', { name: /^add$/i })
+    const addButton = await screen.findByRole('button', {
+      name: /^send invite$/i,
+    })
     fireEvent.click(addButton)
 
     expect(
-      await screen.findByText('No user found with that email address'),
+      await screen.findByText('Only ADMIN or OWNER can grant permissions'),
     ).toBeTruthy()
   })
 
@@ -197,7 +287,7 @@ describe('ProjectSharePanel', () => {
         },
       ],
     } as any)
-    vi.mocked(revokePermission).mockResolvedValue({ success: true } as any)
+    vi.mocked(revokePermission).mockResolvedValue({ success: true })
 
     render(
       <Wrapper>
@@ -227,7 +317,7 @@ describe('ProjectSharePanel', () => {
     vi.mocked(listProjectPermissions).mockResolvedValue({
       owner: null,
       members: [],
-    } as any)
+    })
     const rawToken = 'a'.repeat(64)
     vi.mocked(createProjectInvite).mockResolvedValue({
       success: true,
@@ -272,7 +362,7 @@ describe('ProjectSharePanel', () => {
     vi.mocked(listProjectPermissions).mockResolvedValue({
       owner: null,
       members: [],
-    } as any)
+    })
     vi.mocked(listProjectInvites).mockResolvedValue({
       invites: [
         {
@@ -316,7 +406,7 @@ describe('ProjectSharePanel', () => {
     vi.mocked(listProjectPermissions).mockResolvedValue({
       owner: null,
       members: [],
-    } as any)
+    })
     vi.mocked(listProjectInvites).mockResolvedValue({
       invites: [
         {
@@ -357,7 +447,7 @@ describe('ProjectSharePanel', () => {
     vi.mocked(listProjectPermissions).mockResolvedValue({
       owner: null,
       members: [],
-    } as any)
+    })
     vi.mocked(getWhiteboardsByProject).mockResolvedValue([
       { id: 'whiteboard-1', name: 'ER Diagram' },
     ] as any)
@@ -409,7 +499,7 @@ describe('ProjectSharePanel', () => {
     vi.mocked(listProjectPermissions).mockResolvedValue({
       owner: null,
       members: [],
-    } as any)
+    })
     vi.mocked(listShareLinks).mockResolvedValue({
       links: [
         {

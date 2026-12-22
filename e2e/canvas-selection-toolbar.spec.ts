@@ -31,8 +31,8 @@
 // workaround.
 import { execFileSync } from 'node:child_process'
 import { expect, test } from '@playwright/test'
-import { BASE_URL, E2E_VIEWER_USER, IDS } from './fixtures'
-import { signIn } from './helpers'
+import { IDS } from './fixtures'
+import { openViewerPage } from './viewer-session'
 import type { Browser, Locator, Page } from '@playwright/test'
 
 const BOARD_URL = `/canvas/${IDS.canvasBoard}`
@@ -60,12 +60,8 @@ test.beforeEach(() => {
  * is what the aria-label is built from, and the strings are what the engine
  * stores.
  */
-const RED = { label: 'Red', fill: 'rgba(239, 68, 68, 0.10)', stroke: '#ef4444' }
-const TEAL = {
-  label: 'Teal',
-  fill: 'rgba(20, 184, 166, 0.10)',
-  stroke: '#14b8a6',
-}
+const RED = { label: 'Tomato', fill: '#e54d2e', stroke: '#e54d2e' }
+const TEAL = { label: 'Teal', fill: '#12a594', stroke: '#12a594' }
 /** `DEFAULT_ELEMENT_STYLE` — what an unstyled shape carries, i.e. the blue swatch. */
 const DEFAULT_FILL = 'rgba(59, 130, 246, 0.10)'
 const DEFAULT_STROKE = '#3b82f6'
@@ -106,7 +102,7 @@ interface EngineState {
 async function engine(page: Page): Promise<EngineState> {
   const state = await page.evaluate(() => window.__canvasEngine)
   if (!state) throw new Error('window.__canvasEngine is not published')
-  return state as unknown as EngineState
+  return state
 }
 
 async function waitForBoard(page: Page) {
@@ -171,27 +167,10 @@ async function settle(page: Page) {
  * asserting "no toolbar" on a board the signed-in user could freely edit.
  */
 async function loginAsViewer(browser: Browser): Promise<Page> {
-  const context = await browser.newContext({
-    baseURL: BASE_URL,
-    storageState: { cookies: [], origins: [] },
-  })
-  const page = await context.newPage()
-
-  await signIn(page, E2E_VIEWER_USER)
-
-  // The cookie, not a redirect, is the ground truth — the post-login client
-  // redirect can bounce.
-  const deadline = Date.now() + 15_000
-  while (Date.now() < deadline) {
-    const cookies = await context.cookies()
-    if (cookies.some((c) => c.name === 'session_token' && c.value.length > 0)) {
-      const fresh = await context.newPage()
-      await page.close()
-      return fresh
-    }
-    await page.waitForTimeout(250)
-  }
-  throw new Error('viewer login failed: session_token cookie was never set')
+  // No form login here: global-setup.ts logs the viewer in once per stack and
+  // saves the session. A form login per test spent the login IP limiter (30
+  // per 15 min, one shared bucket per server process). See viewer-session.ts.
+  return openViewerPage(browser)
 }
 
 const styleBar = (page: Page) =>
@@ -208,7 +187,7 @@ type SettingLabel = 'Fill' | 'Stroke' | 'Width' | 'Corner'
  * nothing at all. The `role="group"` inside the popover carries the setting's
  * name and is the handle every option query below goes through.
  *
- * `exact` on the trigger matters: "Fill" must not also match the "Fill Red"
+ * `exact` on the trigger matters: "Fill" must not also match the "Fill Tomato"
  * option that appears once the popover is open.
  */
 async function openSetting(page: Page, label: SettingLabel): Promise<Locator> {
@@ -372,6 +351,9 @@ async function pixelAtWorld(page: Page, world: { x: number; y: number }) {
 
 // ── when the bar appears ────────────────────────────────────────────────────
 
+/** Highest alpha the card shadow alone can leave on a pixel outside a shape. */
+const SHADOW_ALPHA_CEILING = 32
+
 test.describe('the style toolbar', () => {
   test('appears for a selected shape and shows its current colours', async ({
     page,
@@ -380,18 +362,18 @@ test.describe('the style toolbar', () => {
     await drawEllipse(page)
     // The draw leaves the new shape selected, so the bar should already be up.
     await expect(styleBar(page)).toBeVisible()
-    // A never-styled shape is the blue swatch in BOTH settings — the palette
+    // A never-styled shape is the slate swatch in BOTH settings — the palette
     // and the engine default agreeing, seen from the UI. One popover at a
     // time, which is what a user gets too.
     const fill = await openSetting(page, 'Fill')
     await expect(
-      fill.getByRole('button', { name: 'Fill Blue' }),
+      fill.getByRole('button', { name: 'Fill Slate' }),
     ).toHaveAttribute('aria-pressed', 'true')
     await closeSetting(page)
 
     const stroke = await openSetting(page, 'Stroke')
     await expect(
-      stroke.getByRole('button', { name: 'Stroke Blue' }),
+      stroke.getByRole('button', { name: 'Stroke Slate' }),
     ).toHaveAttribute('aria-pressed', 'true')
     await closeSetting(page)
   })
@@ -403,13 +385,15 @@ test.describe('the style toolbar', () => {
     await drawEllipse(page)
     await expect(styleBar(page)).toBeVisible()
     // The bar is one row of triggers. No swatch is on screen yet.
-    await expect(page.getByRole('button', { name: 'Fill Red' })).toBeHidden()
+    await expect(page.getByRole('button', { name: 'Fill Tomato' })).toBeHidden()
 
     const fill = await openSetting(page, 'Fill')
-    await expect(fill.getByRole('button', { name: 'Fill Red' })).toBeVisible()
+    await expect(
+      fill.getByRole('button', { name: 'Fill Tomato' }),
+    ).toBeVisible()
 
     await closeSetting(page)
-    await expect(page.getByRole('button', { name: 'Fill Red' })).toBeHidden()
+    await expect(page.getByRole('button', { name: 'Fill Tomato' })).toBeHidden()
   })
 
   test('Escape closes the open setting and LEAVES the selection alone', async ({
@@ -606,7 +590,18 @@ test.describe('changing stroke width', () => {
     // here depends on guessing where an antialiased edge lands. The board is
     // deselected before each count: selection chrome is opaque too, and
     // leaving it up would add a constant that muddies the comparison.
+    //
+    // The board is switched to the classic style first. The default card
+    // style paints an opaque body, so an alpha count over it measures the
+    // shape's area, not its outline. Classic paints the stored 10% fill, which
+    // stays under the count's alpha threshold.
     await openBoard(page)
+    await page.getByRole('button', { name: 'Board style', exact: true }).click()
+    await page.getByRole('button', { name: 'Style Classic' }).click()
+    await expect(
+      page.getByRole('button', { name: 'Style Classic' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+    await page.keyboard.press('Escape')
     await drawEllipse(page)
 
     await pickWidth(page, 1)
@@ -616,6 +611,11 @@ test.describe('changing stroke width', () => {
         timeout: 5_000,
       })
       .toBe(0)
+    await expect
+      .poll(async () => (await pixelAtWorld(page, SHAPE_CENTRE))?.[3] ?? 255, {
+        timeout: 5_000,
+      })
+      .toBeLessThan(200)
     const thin = await opaquePixelsIn(page, SHAPE_PROBE_BOX)
     expect(thin).toBeGreaterThan(0)
 
@@ -1007,7 +1007,7 @@ test.describe('corner radius', () => {
 
     const square = await pixelAtWorld(page, corner)
     expect(square).not.toBeNull()
-    expect(square![3]).toBeGreaterThan(0)
+    expect(square![3]).toBeGreaterThan(SHADOW_ALPHA_CEILING)
 
     await selectSeededRect(page)
     await pickRadius(page, 20)
@@ -1028,7 +1028,9 @@ test.describe('corner radius', () => {
     await settle(page)
 
     const rounded = await pixelAtWorld(page, corner)
-    expect(rounded![3]).toBe(0)
+    // Not `toBe(0)`: the card style's soft shadow tints a pixel just outside
+    // the rounded corner (alpha ~4). The shape's own paint is far above this.
+    expect(rounded![3]).toBeLessThanOrEqual(SHADOW_ALPHA_CEILING)
 
     // The centre is untouched — this rounded the corners, it did not clear
     // the shape.

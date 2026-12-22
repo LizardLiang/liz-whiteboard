@@ -17,17 +17,11 @@ import {
   createCanvasElementSchema,
   updateCanvasElementSchema,
 } from './schema'
+import { findCanvasAssetMeta } from './canvas-asset'
+import { claimClientId, refuseTakenIdAfterInsertError } from './already-exists'
 import type { CreateCanvasElement, UpdateCanvasElement } from './schema'
 import type { CanvasElementRecord } from './models'
-import {
-  db,
-  genId,
-  insert,
-  mapCanvasElement,
-  nowMs,
-  toDbJson,
-  update,
-} from '@/db'
+import { db, insert, mapCanvasElement, nowMs, toDbJson, update } from '@/db'
 
 /**
  * Thrown by `updateCanvasElement`/`deleteCanvasElement` when the caller
@@ -63,27 +57,51 @@ export class RevisionMismatchError extends Error {
 }
 
 /**
+ * An image element may only point at an asset stored for ITS OWN board. Without
+ * this an editor could put another board's asset id in an element and read that
+ * picture through their own board. A missing asset and another board's asset
+ * give the same refusal, so the message is no probe for asset ids.
+ */
+function assertImageAssetOnBoard(
+  props: { kind: string; assetId?: string } | undefined,
+  boardId: string,
+): void {
+  if (props?.kind !== 'image') return
+  const asset = props.assetId ? findCanvasAssetMeta(props.assetId) : null
+  if (!asset || asset.boardId !== boardId) {
+    throw new Error('Image asset not found on this board')
+  }
+}
+
+/**
  * Create a canvas element.
  *
  * `rotation` is written as 0 and is not accepted from the caller: the column
  * exists so rotation needs no schema change later, but milestone 1 has no way
  * to set it. `createShape` does the same thing for the same reason.
  *
- * `id` is normally server-generated. A caller MAY supply one instead — the
- * only user is undo restoring a deleted element under the identifier every
- * other client still has cached — and it is validated by
+ * `id` is normally server-generated. A caller MAY supply one instead — undo
+ * restoring a deleted element under the identifier every other client still
+ * has cached, and an MCP idempotent create — and it is validated by
  * `createCanvasElementSchema` exactly like every other field, so this is not
- * a second, laxer write path (board-undo tactical plan, Wave 1, step 3). A
- * collision with an existing id fails on the PRIMARY KEY constraint and
- * surfaces through the catch below like any other write fault.
+ * a second, laxer write path (board-undo tactical plan, Wave 1, step 3).
+ * An id already stored is refused and never overwritten (already-exists.ts
+ * decides what the caller learns): `AlreadyExistsError` when the element is on
+ * the caller's own board, otherwise the generic "Failed to create canvas
+ * element". An id that last belonged to another board is refused the same way.
  */
 export async function createCanvasElement(
   data: CreateCanvasElement,
 ): Promise<CanvasElementRecord> {
   const validated = createCanvasElementSchema.parse(data)
+  assertImageAssetOnBoard(validated.props, validated.boardId)
+
+  const { id, claim } = claimClientId('CanvasElement', 'canvas element', {
+    id: validated.id,
+    whiteboardId: validated.boardId,
+  })
 
   try {
-    const id = validated.id ?? genId()
     const ts = nowMs()
     insert('CanvasElement', {
       id,
@@ -114,21 +132,12 @@ export async function createCanvasElement(
       db.prepare('SELECT * FROM "CanvasElement" WHERE "id" = ?').get(id),
     )!
   } catch (error) {
+    // A UNIQUE violation on an explicit id is refused by id: the raw SQLite
+    // text embeds the literal id and "CanvasElement.id", so returning it would
+    // let any editor probe whether an arbitrary UUID exists on ANOTHER board
+    // (the oracle `ELEMENT_REFUSED` in handlers.ts closes for update/delete).
+    refuseTakenIdAfterInsertError(error, claim)
     const message = error instanceof Error ? error.message : 'Unknown error'
-    // Map the SQLite unique-index violation on the explicit-`id` restore
-    // path (undo's create-with-id) to a fixed message. The raw SQLite text
-    // embeds the literal id and "CanvasElement.id" — returned verbatim, it
-    // would let any editor on any board probe an arbitrary UUID and learn
-    // whether it exists on ANOTHER board from the ack/error alone. This is
-    // the exact existence oracle `ELEMENT_REFUSED` (handlers.ts) already
-    // closes for `element:update`/`element:delete`; this closes it for
-    // `element:create` too (Hermes review, finding 2). Full detail stays in
-    // the server log, matching `connector.ts`'s identical precedent for its
-    // own unique-index violation.
-    if (message.includes('UNIQUE constraint failed')) {
-      console.error('Canvas element id collision on create-with-id:', error)
-      throw new Error('Failed to create canvas element')
-    }
     throw new Error(`Failed to create canvas element: ${message}`)
   }
 }
@@ -228,6 +237,7 @@ export async function updateCanvasElement(
     if (validated.props !== undefined && validated.props.kind !== prior.kind) {
       throw new Error("props.kind must match the element's existing kind")
     }
+    assertImageAssetOnBoard(validated.props, prior.boardId)
 
     const values: Record<string, unknown> = {
       updatedAt: nowMs(),
@@ -325,6 +335,25 @@ export async function nextCanvasZIndex(boardId: string): Promise<number> {
   } catch (error) {
     throw new Error(
       `Failed to compute next z-index: ${error instanceof Error ? error.message : 'Unknown error'}`,
+    )
+  }
+}
+
+/**
+ * True when the board holds at least one group element. A cheap check that
+ * lets the group refit skip loading a board that has no frames to fit.
+ */
+export async function canvasBoardHasGroups(boardId: string): Promise<boolean> {
+  try {
+    const row = db
+      .prepare(
+        'SELECT 1 AS "found" FROM "CanvasElement" WHERE "boardId" = ? AND "kind" = \'group\' LIMIT 1',
+      )
+      .get(boardId)
+    return row != null
+  } catch (error) {
+    throw new Error(
+      `Failed to check for canvas groups: ${error instanceof Error ? error.message : 'Unknown error'}`,
     )
   }
 }

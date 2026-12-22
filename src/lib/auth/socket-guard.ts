@@ -9,12 +9,11 @@
 //     member, a logged-out session or an expired session loses its socket
 //     instead of keeping a live feed until the page closes.
 //
-// The socket registry lives on globalThis: server functions (logout, member
-// removal) run in the Nitro-built bundle while the namespaces are set up from
-// the raw source copy of collaboration.ts, two module instantiations in one
-// process (see the note above `io` in src/routes/api/collaboration.ts).
+// The registry itself is in ./socket-registry, a leaf module the data layer
+// can import.
 
 import type { IncomingMessage } from 'node:http'
+import type { GuardedSocket } from '@/lib/auth/socket-registry'
 import { db } from '@/db'
 import { findEffectiveRole } from '@/data/permission'
 import { warnRefusedOrigin } from '@/lib/auth/origin-guard'
@@ -31,6 +30,12 @@ import {
   SERVER_ERROR_EVENT,
   SESSION_EXPIRED_EVENT,
 } from '@/lib/socket-protocol'
+import {
+  bindSocketProject,
+  cut,
+  trackSocket,
+  trackedSockets,
+} from '@/lib/auth/socket-registry'
 
 // ─── Namespace names ────────────────────────────────────────────────────────
 
@@ -43,6 +48,14 @@ export function boardNamespaceRegex(
 ): RegExp {
   return new RegExp(`^/${prefix}/${UUID_PATTERN}$`, 'i')
 }
+
+export {
+  bindSocketProject,
+  disconnectSession,
+  disconnectUserFromProject,
+  trackSocket,
+} from '@/lib/auth/socket-registry'
+export type { GuardedSocket } from '@/lib/auth/socket-registry'
 
 // ─── Origin allowlist ───────────────────────────────────────────────────────
 
@@ -66,92 +79,6 @@ export function corsOrigin(
   if (!origin) return callback(null, true)
   const normalized = toOrigin(origin)
   callback(null, normalized !== null && isAllowedOriginName(normalized))
-}
-
-// ─── Live socket registry ───────────────────────────────────────────────────
-
-export interface GuardedSocket {
-  connected?: boolean
-  data: Record<string, unknown>
-  disconnect: (close?: boolean) => unknown
-  emit: (event: string, ...args: Array<unknown>) => unknown
-  on: (event: 'disconnect', listener: () => void) => unknown
-}
-
-declare global {
-  var __lizGuardedSockets: Set<GuardedSocket> | undefined
-}
-
-function registry(): Set<GuardedSocket> {
-  globalThis.__lizGuardedSockets ??= new Set()
-  return globalThis.__lizGuardedSockets
-}
-
-/**
- * Track a connected socket. Call it once `socket.data.userId` is set; the
- * project the socket was admitted to goes in `socket.data.projectId` through
- * `bindSocketProject` after the role check passes.
- */
-export function trackSocket(socket: GuardedSocket): void {
-  // Gone while the role check was pending: nothing will untrack it later.
-  if (socket.connected === false) return
-  registry().add(socket)
-  socket.on('disconnect', () => {
-    registry().delete(socket)
-  })
-}
-
-/** Record which project the socket was admitted to (after the role check). */
-export function bindSocketProject(
-  socket: { data: Record<string, unknown> },
-  projectId: string,
-): void {
-  socket.data.projectId = projectId
-}
-
-/**
- * Event a cut socket's client is told about first: session_expired when the
- * session really ended (the client shows the sign-in modal), server_error
- * when the server could not check it (the client reconnects).
- */
-type CutEvent = typeof SESSION_EXPIRED_EVENT | typeof SERVER_ERROR_EVENT
-
-/** Close a socket, first telling the client why when it is told at all. */
-function cut(socket: GuardedSocket, event?: CutEvent): void {
-  if (event) socket.emit(event)
-  socket.disconnect(true)
-}
-
-/**
- * Disconnect every socket of `userId` in `projectId` (member removed or role
- * changed). The socket closes without client-side reconnection; the page
- * reconnects with the new role on reload.
- */
-export function disconnectUserFromProject(
-  userId: string,
-  projectId: string,
-): number {
-  let count = 0
-  for (const socket of [...registry()]) {
-    if (socket.data.userId === userId && socket.data.projectId === projectId) {
-      cut(socket)
-      count += 1
-    }
-  }
-  return count
-}
-
-/** Disconnect the sockets opened with a browser session that was revoked. */
-export function disconnectSession(sessionId: string): number {
-  if (!sessionId) return 0
-  let count = 0
-  for (const socket of [...registry()]) {
-    if (socket.data.sessionId === sessionId) {
-      cut(socket, SESSION_EXPIRED_EVENT)
-      count += 1
-    }
-  }
-  return count
 }
 
 /** Session ids still stored and unexpired, looked up in batches. */
@@ -203,7 +130,7 @@ export async function recheckTrackedSockets(): Promise<number> {
   try {
     let cutCount = 0
     let remaining: Array<GuardedSocket> = []
-    for (const socket of [...registry()]) {
+    for (const socket of [...trackedSockets()]) {
       if (isSocketSessionExpired(socket)) {
         cut(socket, SESSION_EXPIRED_EVENT)
         cutCount += 1

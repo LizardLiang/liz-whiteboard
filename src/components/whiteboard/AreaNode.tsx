@@ -11,6 +11,7 @@ import type { NodeProps } from '@xyflow/react'
 import type { AreaNodeType } from '@/lib/react-flow/types'
 import { MIN_AREA_HEIGHT, MIN_AREA_WIDTH } from '@/lib/react-flow/types'
 import { AREA_COLORS, resolveAreaColor } from '@/lib/area-colors'
+import { useT } from '@/lib/i18n/use-t'
 
 /**
  * React Flow custom node for a subject area. Sizing comes from the node's
@@ -20,14 +21,22 @@ import { AREA_COLORS, resolveAreaColor } from '@/lib/area-colors'
  * Resize is ALWAYS available to an editor, members or not. It used to be
  * disabled for an area with members, because auto-fit derived those bounds from
  * the members and the two sizing mechanisms would have fought each other.
- * Auto-fit is gone: an area's size is the user's, so the handles are always
- * live. Resizing from a top or left handle also moves the area's origin, which
+ * Auto-fit is gone: edits never resize an area (only an explicit Auto Layout
+ * run does), so the handles are always live. Resizing from a top or left handle also moves the area's origin, which
  * React Flow applies to member children automatically — members keep their
  * on-screen position because ReactFlowCanvas re-anchors them against the new
  * origin.
  */
-export function AreaNode({ id, data, width, height, selected }: NodeProps<AreaNodeType>) {
-  const { area, canEdit, onRename, onRecolor, onResize, onDelete } = data
+export function AreaNode({
+  id,
+  data,
+  width,
+  height,
+  selected,
+}: NodeProps<AreaNodeType>) {
+  const t = useT()
+  const { area, canEdit, locked, onRename, onRecolor, onResize, onDelete } =
+    data
   const color = resolveAreaColor(area.color)
 
   const [editingName, setEditingName] = useState(false)
@@ -52,7 +61,7 @@ export function AreaNode({ id, data, width, height, selected }: NodeProps<AreaNo
 
   return (
     <>
-      {canEdit && (
+      {canEdit && !locked && (
         <NodeResizer
           color={color.solid}
           isVisible={selected}
@@ -110,7 +119,7 @@ export function AreaNode({ id, data, width, height, selected }: NodeProps<AreaNo
           ) : (
             <span
               className="select-none text-sm font-semibold"
-              title={canEdit ? 'Double-click to rename' : undefined}
+              title={canEdit ? t('whiteboard.area.rename') : undefined}
               onDoubleClick={() => {
                 if (canEdit) setEditingName(true)
               }}
@@ -127,23 +136,26 @@ export function AreaNode({ id, data, width, height, selected }: NodeProps<AreaNo
                   <button
                     key={c.id}
                     type="button"
-                    title={c.label}
-                    aria-label={`Set color ${c.label}`}
+                    title={t(`whiteboard.colors.${c.id}`)}
+                    aria-label={t('whiteboard.area.setColor', {
+                      color: t(`whiteboard.colors.${c.id}`),
+                    })}
                     onClick={() => onRecolor?.(id, c.id)}
                     className="h-3 w-3 rounded-full border"
                     style={{
                       backgroundColor: c.solid,
                       borderColor:
                         c.id === area.color ? color.solid : 'transparent',
-                      outline: c.id === area.color ? `1px solid ${c.solid}` : 'none',
+                      outline:
+                        c.id === area.color ? `1px solid ${c.solid}` : 'none',
                     }}
                   />
                 ))}
               {selected && (
                 <button
                   type="button"
-                  title="Delete area"
-                  aria-label="Delete area"
+                  title={t('whiteboard.area.delete')}
+                  aria-label={t('whiteboard.area.delete')}
                   onClick={() => onDelete?.(id)}
                   className="ml-1 rounded p-0.5 hover:bg-black/10 dark:hover:bg-white/10"
                 >

@@ -28,6 +28,7 @@ import {
 import { _resetKeyPairForTests, getSigningKeyPair } from '@/lib/oauth/keys'
 import { upsertProjectMember } from '@/data/permission'
 import { listTableReferences } from '@/data/table-reference'
+import { db } from '@/db'
 import {
   makeColumn,
   makeProject,
@@ -46,7 +47,7 @@ vi.stubEnv('OAUTH_ISSUER', TEST_ISSUER)
 async function mintCollabToken(sub: string): Promise<string> {
   const { kid, privateKey } = await getSigningKeyPair()
   const now = Math.floor(Date.now() / 1000)
-  return new SignJWT({ sub })
+  return new SignJWT({ sub, token_use: 'collab' })
     .setProtectedHeader({ alg: 'RS256', kid })
     .setIssuer(TEST_ISSUER)
     .setAudience(TEST_COLLAB_URI)
@@ -194,6 +195,85 @@ describe('/api/table-references operations', () => {
     expect(await listTableReferences(local.id)).toHaveLength(1)
   })
 
+  it('stores a create under its client id and answers 409 ALREADY_EXISTS on a repeat', async () => {
+    const { owner, local, source, sourceTable, idCol } = await setup()
+    const token = await mintCollabToken(owner.id)
+    const id = crypto.randomUUID()
+    const body = {
+      op: 'create',
+      id,
+      whiteboardId: local.id,
+      sourceWhiteboardId: source.id,
+      sourceTableId: sourceTable.id,
+      sourceColumnIds: [idCol.id],
+    }
+
+    const first = await handleTableReferenceRequest(post(body, token))
+    expect(first.status).toBe(200)
+    const payload = (await first.json()) as {
+      reference: { table: { id: string } }
+    }
+    expect(payload.reference.table.id).toBe(id)
+
+    const again = await handleTableReferenceRequest(post(body, token))
+    expect(again.status).toBe(409)
+    expect(((await again.json()) as { error: string }).error).toBe(
+      'ALREADY_EXISTS',
+    )
+    expect(await listTableReferences(local.id)).toHaveLength(1)
+  })
+
+  it('refuses a client id held by a table on another whiteboard with the generic failure', async () => {
+    const { owner, local, source, sourceTable, idCol } = await setup()
+    const token = await mintCollabToken(owner.id)
+
+    const res = await handleTableReferenceRequest(
+      post(
+        {
+          op: 'create',
+          id: sourceTable.id,
+          whiteboardId: local.id,
+          sourceWhiteboardId: source.id,
+          sourceTableId: sourceTable.id,
+          sourceColumnIds: [idCol.id],
+        },
+        token,
+      ),
+    )
+
+    expect(res.status).toBe(500)
+    const text = await res.text()
+    expect(JSON.parse(text)).toEqual({
+      error: 'server_error',
+      error_description: 'The table reference operation failed.',
+      message: 'The table reference operation failed.',
+    })
+    expect(text).not.toContain(sourceTable.id)
+    expect(await listTableReferences(local.id)).toHaveLength(0)
+  })
+
+  it('rejects a non-UUID client id', async () => {
+    const { owner, local, source, sourceTable, idCol } = await setup()
+    const token = await mintCollabToken(owner.id)
+
+    const res = await handleTableReferenceRequest(
+      post(
+        {
+          op: 'create',
+          id: 'not-a-uuid',
+          whiteboardId: local.id,
+          sourceWhiteboardId: source.id,
+          sourceTableId: sourceTable.id,
+          sourceColumnIds: [idCol.id],
+        },
+        token,
+      ),
+    )
+
+    expect(res.status).toBe(400)
+    expect(await listTableReferences(local.id)).toHaveLength(0)
+  })
+
   it('lists a reference resolved against its source', async () => {
     const { owner, local, source, sourceTable, idCol } = await setup()
     const token = await mintCollabToken(owner.id)
@@ -291,6 +371,51 @@ describe('/api/table-references operations', () => {
 
     expect(res.status).toBe(200)
     expect(await listTableReferences(local.id)).toHaveLength(0)
+  })
+
+  it('records a create, a re-target and a delete as events marked as the AI agent', async () => {
+    const { owner, local, source, sourceTable, idCol } = await setup()
+    const nameCol = makeColumn({
+      tableId: sourceTable.id,
+      name: 'name',
+      order: 1,
+    })
+    const token = await mintCollabToken(owner.id)
+    const call = async (body: unknown) =>
+      (await (await handleTableReferenceRequest(post(body, token))).json()) as {
+        reference: { table: { id: string } }
+      }
+
+    const created = await call({
+      op: 'create',
+      whiteboardId: local.id,
+      sourceWhiteboardId: source.id,
+      sourceTableId: sourceTable.id,
+      sourceColumnIds: [idCol.id],
+    })
+    await call({
+      op: 'update',
+      tableId: created.reference.table.id,
+      sourceColumnIds: [nameCol.id],
+    })
+    await call({ op: 'delete', tableId: created.reference.table.id })
+
+    const rows = db
+      .prepare(
+        'SELECT "action","whiteboardId","actorUserId","viaAgent" FROM "SchemaChangeEvent" WHERE "entityType" = \'reference\' ORDER BY "createdAt","rowid"',
+      )
+      .all() as Array<{
+      action: string
+      whiteboardId: string
+      actorUserId: string
+      viaAgent: number
+    }>
+    expect(rows.map((r) => r.action)).toEqual(['create', 'update', 'delete'])
+    for (const row of rows) {
+      expect(row.whiteboardId).toBe(local.id)
+      expect(row.actorUserId).toBe(owner.id)
+      expect(row.viaAgent).toBe(1)
+    }
   })
 })
 

@@ -146,7 +146,7 @@ describe('isAllowedOriginName', () => {
     expect(
       isAllowedOriginName('http://192.168.1.2:3000', {
         NODE_ENV: 'development',
-      } as NodeJS.ProcessEnv),
+      }),
     ).toBe(true)
   })
 })
@@ -156,7 +156,7 @@ describe('configuredOrigins', () => {
     const origins = configuredOrigins({
       CLIENT_URL: 'nonsense,https://a.example',
       APP_BASE_URL: 'https://pub.example/app',
-    } as NodeJS.ProcessEnv)
+    })
     expect([...origins].sort()).toEqual([
       'https://a.example',
       'https://pub.example',
@@ -205,9 +205,9 @@ describe('assertConsistentOrigins', () => {
     expect(() =>
       assertConsistentOrigins({
         CLIENT_URL: 'https://a.example:1,https://a.example:2,http://b.example',
-      } as NodeJS.ProcessEnv),
+      }),
     ).not.toThrow()
-    expect(() => assertConsistentOrigins({} as NodeJS.ProcessEnv)).not.toThrow()
+    expect(() => assertConsistentOrigins({})).not.toThrow()
   })
 
   it('refuses a hostname listed as both http and https, naming the entries', () => {
@@ -225,7 +225,7 @@ describe('assertConsistentOrigins', () => {
       assertConsistentOrigins({
         CLIENT_URL: 'http://h.example:3000',
         APP_BASE_URL: 'https://h.example',
-      } as NodeJS.ProcessEnv),
+      }),
     ).toThrow(
       /CLIENT_URL has http:\/\/h\.example:3000; APP_BASE_URL has https:\/\/h\.example/,
     )
@@ -235,7 +235,7 @@ describe('assertConsistentOrigins', () => {
     expect(
       configuredHostScheme('host.example', {
         CLIENT_URL: 'http://host.example,https://host.example',
-      } as NodeJS.ProcessEnv),
+      }),
     ).toBe('https')
   })
 })
@@ -264,13 +264,13 @@ describe('assertDeploymentOrigins', () => {
 
   it('does not require a listed origin outside production, but still refuses a mixed hostname', () => {
     expect(() =>
-      assertDeploymentOrigins({ NODE_ENV: 'development' } as NodeJS.ProcessEnv),
+      assertDeploymentOrigins({ NODE_ENV: 'development' }),
     ).not.toThrow()
     expect(() =>
       assertDeploymentOrigins({
         NODE_ENV: 'development',
         CLIENT_URL: 'http://h.example,https://h.example',
-      } as NodeJS.ProcessEnv),
+      }),
     ).toThrow(/both http and https/)
   })
 })
@@ -323,7 +323,7 @@ describe('assertDeploymentOrigins: plain http on a DNS name', () => {
       assertDeploymentOrigins({
         NODE_ENV: 'development',
         APP_BASE_URL: 'http://board.example.test',
-      } as NodeJS.ProcessEnv),
+      }),
     ).not.toThrow()
   })
 
@@ -469,17 +469,17 @@ describe('assertDeploymentOrigins: an address that carries a username or passwor
     expect(
       unsafeAddressVariables({
         CLIENT_URL: 'https://a.example, http://u:p@10.0.0.2:3000',
-      } as NodeJS.ProcessEnv),
+      }),
     ).toEqual(['CLIENT_URL'])
     expect(
       unsafeAddressVariables({
         OAUTH_ISSUER: 'https://u:a,b@a.example',
-      } as NodeJS.ProcessEnv),
+      }),
     ).toEqual(['OAUTH_ISSUER'])
     expect(
       unsafeAddressVariables({
         OAUTH_ISSUER: 'https://token@a.example',
-      } as NodeJS.ProcessEnv),
+      }),
     ).toEqual(['OAUTH_ISSUER'])
   })
 
@@ -502,7 +502,7 @@ describe('assertDeploymentOrigins: an address that carries a username or passwor
       'COLLAB_RESOURCE_URI',
     ]) {
       const env = { APP_BASE_URL: 'https://a.example', [name]: value }
-      const boot = () => assertDeploymentOrigins(env as NodeJS.ProcessEnv)
+      const boot = () => assertDeploymentOrigins(env)
       expect(boot).toThrow(name)
       expect(boot).not.toThrow('Zm9v')
       expect(boot).not.toThrow('YmFy')
@@ -513,13 +513,13 @@ describe('assertDeploymentOrigins: an address that carries a username or passwor
     expect(
       unsafeAddressVariables({
         OAUTH_ISSUER: 'https://a.example/p,q',
-      } as NodeJS.ProcessEnv),
+      }),
     ).toEqual([])
     expect(
       unsafeAddressVariables({
         OAUTH_ISSUER: 'https://a.example/p,https://u:p@h',
         CLIENT_URL: 'https://a.example/p,https://u:p@h',
-      } as NodeJS.ProcessEnv),
+      }),
     ).toEqual(['CLIENT_URL', 'OAUTH_ISSUER'])
   })
 
@@ -530,7 +530,7 @@ describe('assertDeploymentOrigins: an address that carries a username or passwor
       'https://a.example/x\\y',
     ]) {
       expect(
-        unsafeAddressVariables({ OAUTH_ISSUER: value } as NodeJS.ProcessEnv),
+        unsafeAddressVariables({ OAUTH_ISSUER: value }),
       ).toEqual(['OAUTH_ISSUER'])
     }
   })
@@ -543,7 +543,7 @@ describe('assertDeploymentOrigins: an address that carries a username or passwor
         CLIENT_URL:
           'https://a.example, http://10.0.0.2:3000, http://[::1]:3000,',
         PUBLIC_ORIGIN: 'http://localhost:3000',
-      } as NodeJS.ProcessEnv),
+      }),
     ).toEqual([])
   })
 
@@ -582,7 +582,7 @@ describe('assertDeploymentOrigins: an address that carries a username or passwor
         ]) {
           let message = ''
           try {
-            assertDeploymentOrigins(env as NodeJS.ProcessEnv)
+            assertDeploymentOrigins(env)
           } catch (error) {
             message = (error as Error).message
           }

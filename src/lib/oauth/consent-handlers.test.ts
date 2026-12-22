@@ -33,6 +33,7 @@ function pendingFor(clientId: string, userId: string): string {
     provenance: 'dcr',
     cimdOrigin: null,
     redirectUri: REDIRECT,
+    redirectUris: [REDIRECT],
     scope: 'whiteboard',
     codeChallenge: 'challenge',
     codeChallengeMethod: 'S256',

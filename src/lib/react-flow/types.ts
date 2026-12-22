@@ -196,6 +196,12 @@ export interface TableNodeData extends Record<string, unknown> {
    * Named onTableNoteSave (not onTableCommentSave) to disambiguate from the
    * GH #110 threaded-comment callbacks (onCreateTableComment etc.) below. */
   onTableNoteSave?: (tableId: string, description: string) => void
+
+  /** Callback to rename the table from its header — fires table:update with `name`. */
+  onTableRename?: (tableId: string, name: string) => void
+
+  /** Callback to save the table's 中文名稱 — fires table:update with `displayName`. */
+  onTableDisplayNameSave?: (tableId: string, displayName: string) => void
 }
 
 /**
@@ -283,7 +289,7 @@ export interface RelationshipEdgeData extends Record<string, unknown> {
 
   /**
    * Per-edge Y offset (px) for source/target handle positions, computed by
-   * computeEdgeBundleOffsets() to fan parallel edges in same-table-pair bundles.
+   * recalculateEdgeRouting() (edge-bundles.ts) to fan parallel edges in same-table-pair bundles.
    * Applied by RelationshipEdge.tsx to getSmoothStepPath sourceY/targetY
    * and to CardinalityIndicator y position. 0 when edge is not in a bundle.
    */
@@ -291,11 +297,36 @@ export interface RelationshipEdgeData extends Record<string, unknown> {
 
   /**
    * Per-edge X offset (px) relative to the corridor center, computed by
-   * computeEdgeBundleOffsets() to fan parallel edges' vertical step segments.
+   * recalculateEdgeRouting() (edge-bundles.ts) to fan parallel edges' vertical step segments.
    * Applied by RelationshipEdge.tsx to getSmoothStepPath centerX. 0 when
    * edge is not in a bundle.
    */
   bundleCenterXOffset?: number
+
+  /**
+   * Orthogonal route, port to port, in absolute flow coordinates, computed by
+   * recalculateEdgeRouting() (edge-bundles.ts) so the line clears every table.
+   * RelationshipEdge.tsx draws it with rounded corners when its end points
+   * still match the live handles; otherwise (or when absent) it draws
+   * getSmoothStepPath. Already nudged apart from parallel lines.
+   */
+  route?: Array<{ x: number; y: number }>
+
+  /**
+   * The router output before parallel lines are nudged apart. The nudge reads
+   * every edge's base route, so it is kept to re-run the nudge without
+   * re-routing. Set and cleared together with `route`.
+   */
+  routeBase?: Array<{ x: number; y: number }>
+
+  /**
+   * Cache key of the inputs the route was computed from (endpoint rects,
+   * ports, current sides, and the obstacles in the routing window, or all
+   * obstacles when the key starts with `X|`). Equal key means the route is
+   * unchanged. Kept without `route` when routing found nothing, so a failed
+   * search is not repeated every pass.
+   */
+  routeKey?: string
 }
 
 /**
@@ -313,6 +344,8 @@ export interface AreaNodeData extends Record<string, unknown> {
   area: Area
   /** Whether the current user may edit (move/resize/rename/recolor/delete) */
   canEdit: boolean
+  /** True while the canvas is locked: no resize handles are offered. */
+  locked?: boolean
   /** Rename the area (fires optimistic update + WebSocket emit) */
   onRename?: (areaId: string, name: string) => void
   /** Recolor the area to a palette id */
@@ -375,6 +408,8 @@ export type CommentNodeType = Node<CommentNodeData, 'comment'>
 export interface ShapeNodeData extends Record<string, unknown> {
   shape: Shape
   canEdit: boolean
+  /** True while the canvas is locked: no resize, connect or quick-create. */
+  locked?: boolean
   /** Keyboard-focus ring (FR-019a) — distinct from React Flow's own `selected`. */
   isKeyboardFocused?: boolean
   /**

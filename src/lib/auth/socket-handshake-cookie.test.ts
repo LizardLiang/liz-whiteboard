@@ -19,6 +19,7 @@ async function handshake(headers: {
   cookie?: string
   host?: string
   origin?: string
+  'sec-fetch-site'?: string
 }): Promise<Error | undefined> {
   const socket = { handshake: { auth: {}, headers }, data: {} }
   let result: Error | undefined
@@ -51,6 +52,7 @@ describe('authenticateSocketHandshake cookie names', () => {
     const err = await handshake({
       cookie: 'session_token=planted; __Host-session_token=real',
       origin: 'https://board.example.com',
+      host: 'board.example.com',
     })
     expect(err).toBeUndefined()
     expect(validateSessionToken).toHaveBeenCalledWith('real')
@@ -60,6 +62,7 @@ describe('authenticateSocketHandshake cookie names', () => {
     const err = await handshake({
       cookie: 'session_token=lan',
       origin: 'http://192.168.1.20:3000',
+      host: '192.168.1.20:3000',
     })
     expect(err).toBeUndefined()
     expect(validateSessionToken).toHaveBeenCalledWith('lan')
@@ -80,6 +83,7 @@ describe('authenticateSocketHandshake cookie names', () => {
     const err = await handshake({
       cookie: 'session_token=planted; __Host-session_token=real',
       host: 'board.example.com',
+      'sec-fetch-site': 'same-origin',
     })
     expect(err).toBeUndefined()
     expect(validateSessionToken).toHaveBeenCalledWith('real')

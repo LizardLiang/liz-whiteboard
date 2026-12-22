@@ -50,6 +50,8 @@ export const DATA_TYPE_LABELS: Record<DataType, string> = {
   string: 'String',
   char: 'Char',
   varchar: 'VarChar',
+  nvarchar: 'NVarChar',
+  nchar: 'NChar',
   text: 'Text',
   // Boolean
   boolean: 'Boolean',
@@ -93,7 +95,7 @@ export const DATA_TYPE_GROUPS: Array<{
   },
   {
     heading: 'String',
-    types: ['string', 'char', 'varchar', 'text'],
+    types: ['string', 'char', 'varchar', 'nvarchar', 'nchar', 'text'],
   },
   {
     heading: 'Boolean',
@@ -118,39 +120,8 @@ export const DATA_TYPE_GROUPS: Array<{
 ]
 
 /**
- * All valid data types (from Zod enum), grouped logically
+ * All valid data types, derived from DATA_TYPE_GROUPS so the two never drift.
  */
-export const DATA_TYPES: Array<DataType> = [
-  // Numeric
-  'int',
-  'bigint',
-  'smallint',
-  'float',
-  'double',
-  'decimal',
-  'serial',
-  'money',
-  // String
-  'string',
-  'char',
-  'varchar',
-  'text',
-  // Boolean
-  'boolean',
-  'bit',
-  // Date/Time
-  'date',
-  'datetime',
-  'timestamp',
-  'time',
-  // Binary
-  'binary',
-  'blob',
-  // Structured
-  'json',
-  'xml',
-  'array',
-  'enum',
-  // Identity
-  'uuid',
-]
+export const DATA_TYPES: Array<DataType> = DATA_TYPE_GROUPS.flatMap(
+  (group) => group.types,
+)

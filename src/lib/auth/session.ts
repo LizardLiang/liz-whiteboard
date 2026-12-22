@@ -1,7 +1,7 @@
 // src/lib/auth/session.ts
 // Session token generation, validation, and management
 
-import { createHash, randomBytes } from 'node:crypto'
+import { generateOpaqueToken, hashOpaqueToken } from '@/lib/auth/opaque-token'
 import {
   createAuthSession,
   deleteAuthSession,
@@ -24,25 +24,24 @@ export interface AuthSession {
 }
 
 /**
- * Generate a secure session token.
- * Uses Node's crypto.randomBytes (no secure context required — works over HTTP).
- * Never uses crypto.randomUUID() which requires HTTPS/localhost.
- *
- * @returns 64-character hex string (32 bytes)
+ * Generate the raw cookie token, its stored hash and the expiry of a new
+ * session, without writing anything. A caller that writes the session row
+ * inside its own transaction (completeSignup) uses this.
  */
-export function generateSessionToken(): string {
-  return randomBytes(32).toString('hex')
-}
-
-/**
- * Hash a session token with SHA-256.
- * The raw token goes to the cookie; the hash is stored in the DB.
- *
- * @param token - Raw session token
- * @returns SHA-256 hex digest (64 chars)
- */
-export function hashToken(token: string): string {
-  return createHash('sha256').update(token).digest('hex')
+export function newSessionSecret(rememberMe: boolean): {
+  token: string
+  tokenHash: string
+  expiresAt: Date
+} {
+  const token = generateOpaqueToken()
+  return {
+    token,
+    tokenHash: hashOpaqueToken(token),
+    expiresAt: new Date(
+      Date.now() +
+        (rememberMe ? SESSION_EXPIRY_REMEMBER : SESSION_EXPIRY_DEFAULT),
+    ),
+  }
 }
 
 /**
@@ -56,12 +55,7 @@ export async function createUserSession(
   userId: string,
   rememberMe: boolean,
 ): Promise<{ session: AuthSession; token: string }> {
-  const token = generateSessionToken()
-  const tokenHash = hashToken(token)
-  const expiresAt = new Date(
-    Date.now() +
-      (rememberMe ? SESSION_EXPIRY_REMEMBER : SESSION_EXPIRY_DEFAULT),
-  )
+  const { token, tokenHash, expiresAt } = newSessionSecret(rememberMe)
 
   const session = await createAuthSession({ tokenHash, userId, expiresAt })
 
@@ -81,7 +75,7 @@ export async function createUserSession(
 export async function validateSessionToken(
   token: string,
 ): Promise<{ user: AuthUser; session: AuthSession } | null> {
-  const tokenHash = hashToken(token)
+  const tokenHash = hashOpaqueToken(token)
   const record = await findAuthSessionByTokenHash(tokenHash)
 
   if (!record) return null

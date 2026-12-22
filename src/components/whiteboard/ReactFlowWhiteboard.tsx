@@ -30,7 +30,7 @@ import {
 import { Minimize2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { ReactFlowCanvas } from './ReactFlowCanvas'
-import { PerfTrackerPanel } from './PerfTrackerPanel'
+import { ReactFlowPerfTrackerPanel } from './PerfTrackerPanel'
 import { ConnectionStatusIndicator } from './ConnectionStatusIndicator'
 import { DeleteReferenceDialog } from './DeleteReferenceDialog'
 import { DeleteTableDialog } from './DeleteTableDialog'
@@ -38,13 +38,17 @@ import { Toolbar } from './Toolbar'
 import { WhiteboardSearch } from './WhiteboardSearch'
 import { ExternalTablePicker } from './ExternalTablePicker'
 import { AutoLayoutConfirmDialog } from './AutoLayoutConfirmDialog'
+import { FieldWindows } from './field-window/FieldWindows'
+import { useFieldWindows } from './field-window/use-field-windows'
 import { TableFocusOverlay } from './TableFocusOverlay'
 import { WhiteboardAccessDenied } from './WhiteboardAccessDenied'
 import { WhiteboardPermissionsProvider } from './whiteboard-permissions-context'
-import { ShapeToolPalette } from './ShapeToolPalette'
+import { SelectedTablesSqlDialog } from './SelectedTablesSqlDialog'
 import { QUICK_CREATE_GHOST_ID } from './QuickCreateGhostNode'
+import type { MouseEvent as ReactMouseEvent } from 'react'
 import type { DrawGestureTool, ToolMode } from '@/lib/react-flow/tool-mode'
 import type {
+  AreaBounds,
   Cardinality,
   CreateRelationship,
   CreateTable,
@@ -65,6 +69,7 @@ import type {
   CommentNodeType,
   CommentThreadVM,
   ConnectorEdgeType,
+  ExternalTableNodeType,
   QuickCreateDirection,
   RelationshipEdgeType,
   ShapeNodeType,
@@ -82,7 +87,16 @@ import type { RelationshipErrorEvent } from '@/hooks/use-relationship-mutations'
 import type { ReconcileAfterDropParams } from '@/hooks/use-column-reorder-mutations'
 import type { Dialect } from '@/lib/ddl-generator'
 import type { ExportImageDialogOptions } from './ExportImageDialog'
+import type { SchemaExportOptions } from '@/lib/export/schema-export'
+import type { RenderFraming } from '@/lib/render/framing'
 import type { ResolvedTableReference } from '@/data/table-reference'
+import type { JoinQueryPlan, JoinQueryTable } from '@/lib/join-query-generator'
+import type {
+  ColumnLookup,
+  RelationshipUpdatePatch,
+} from '@/lib/react-flow/relationship-endpoints'
+import { buildJoinQueryPlan } from '@/lib/join-query-generator'
+import { DOCK_FIT_PADDING } from '@/lib/react-flow/fit-view-padding'
 import { useWhiteboardShapes } from '@/hooks/use-whiteboard-shapes'
 import {
   TOOL_TO_SHAPE_KIND,
@@ -106,7 +120,15 @@ import {
 } from '@/lib/react-flow/shape-geometry'
 import { usePerfTrackerEnabled } from '@/hooks/use-perf-tracker-enabled'
 import { exportDiagramImage } from '@/lib/export/export-image'
+import { buildSchemaExport, downloadSchema } from '@/lib/export/schema-export'
+import {
+  buildTableDefinitionExport,
+  countDefinitionTables,
+  downloadDefinitionExport,
+  findProjectNameOfWhiteboard,
+} from '@/lib/export/table-definition-xlsx'
 import { ForceFullDetailContext } from '@/lib/react-flow/level-of-detail'
+import { planFrame } from '@/lib/render/framing'
 import { hasMinimumRole } from '@/lib/auth/permissions'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -127,6 +149,12 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { parseColumnHandleId } from '@/lib/react-flow/edge-routing'
+import { countRetargetDeletes } from '@/lib/react-flow/reference-retarget'
+import {
+  applyRelationshipUpdate,
+  buildReconnectPatch,
+  wouldDuplicateEndpointPair,
+} from '@/lib/react-flow/relationship-endpoints'
 import { filterValidEdges } from '@/lib/react-flow/highlighting'
 import {
   convertReferencesToNodes,
@@ -162,6 +190,15 @@ import { useWhiteboardCollaboration } from '@/hooks/use-whiteboard-collaboration
 import { useColumnCollaboration } from '@/hooks/use-column-collaboration'
 import { useColumnMutations } from '@/hooks/use-column-mutations'
 import { useTableMutations } from '@/hooks/use-table-mutations'
+import {
+  getBoardTables,
+  resyncBoardAfterReconnect,
+} from '@/lib/react-flow/board-resync'
+import { useBoardSelectWithPending } from '@/lib/react-flow/optimistic-table'
+import {
+  createTableEditSync,
+  noteBoardReloadStart,
+} from '@/lib/react-flow/table-edit-sync'
 import { useRelationshipMutations } from '@/hooks/use-relationship-mutations'
 import { useTableDeletion } from '@/hooks/use-table-deletion'
 import { useTableFocus } from '@/hooks/use-table-focus'
@@ -176,9 +213,13 @@ import {
 import { useColumnReorderMutations } from '@/hooks/use-column-reorder-mutations'
 import { useColumnReorderCollaboration } from '@/hooks/use-column-reorder-collaboration'
 import { getSessionUserId } from '@/lib/session-user-id'
+import { safeGetItem, safeSetItem } from '@/lib/safe-storage'
 import { classifyQueryFailure, isUnauthorizedError } from '@/lib/auth/errors'
+import { getProject } from '@/routes/api/projects'
 import { useAuthContext } from '@/components/auth/AuthContext'
 import { useZenMode } from '@/hooks/use-zen-mode'
+import { useT } from '@/lib/i18n/use-t'
+import { tError } from '@/lib/i18n/t-error'
 
 /** Pending connection data waiting for cardinality selection */
 interface PendingConnection {
@@ -208,34 +249,25 @@ export interface CommentActions {
   panToComment: (comment: CommentWithAuthor) => void
 }
 
-/** Cardinality options for the picker dialog */
-const CARDINALITY_OPTIONS: Array<{ value: Cardinality; label: string }> = [
-  { value: 'ONE_TO_ONE', label: 'One to One (1:1)' },
-  { value: 'ONE_TO_MANY', label: 'One to Many (1:N)' },
-  { value: 'MANY_TO_ONE', label: 'Many to One (N:1)' },
-  { value: 'MANY_TO_MANY', label: 'Many to Many (N:N)' },
-  { value: 'ZERO_TO_ONE', label: 'Zero to One (0:1)' },
-  { value: 'ZERO_TO_MANY', label: 'Zero to Many (0:N)' },
-  { value: 'SELF_REFERENCING', label: 'Self Referencing' },
-  { value: 'ZERO_OR_ONE_TO_ONE', label: 'Zero or One to One (0..1:1)' },
-  { value: 'ZERO_OR_ONE_TO_MANY', label: 'Zero or One to Many (0..1:N)' },
-  { value: 'ZERO_OR_MANY_TO_ONE', label: 'Zero or Many to One (0..N:1)' },
-  { value: 'ZERO_OR_MANY_TO_MANY', label: 'Zero or Many to Many (0..N:N)' },
-  { value: 'ZERO_OR_ONE_TO_ZERO_OR_ONE', label: 'Zero or One to Zero or One' },
-  {
-    value: 'ZERO_OR_ONE_TO_ZERO_OR_MANY',
-    label: 'Zero or One to Zero or Many',
-  },
-  { value: 'MANY_TO_ZERO_OR_ONE', label: 'Many to Zero or One (N:0..1)' },
-  { value: 'MANY_TO_ZERO_OR_MANY', label: 'Many to Zero or Many (N:0..N)' },
-  {
-    value: 'ZERO_OR_MANY_TO_ZERO_OR_ONE',
-    label: 'Zero or Many to Zero or One',
-  },
-  {
-    value: 'ZERO_OR_MANY_TO_ZERO_OR_MANY',
-    label: 'Zero or Many to Zero or Many',
-  },
+/** Cardinality options for the picker dialog (labels come from the dictionary) */
+const CARDINALITY_OPTIONS: Array<Cardinality> = [
+  'ONE_TO_ONE',
+  'ONE_TO_MANY',
+  'MANY_TO_ONE',
+  'MANY_TO_MANY',
+  'ZERO_TO_ONE',
+  'ZERO_TO_MANY',
+  'SELF_REFERENCING',
+  'ZERO_OR_ONE_TO_ONE',
+  'ZERO_OR_ONE_TO_MANY',
+  'ZERO_OR_MANY_TO_ONE',
+  'ZERO_OR_MANY_TO_MANY',
+  'ZERO_OR_ONE_TO_ZERO_OR_ONE',
+  'ZERO_OR_ONE_TO_ZERO_OR_MANY',
+  'MANY_TO_ZERO_OR_ONE',
+  'MANY_TO_ZERO_OR_MANY',
+  'ZERO_OR_MANY_TO_ZERO_OR_ONE',
+  'ZERO_OR_MANY_TO_ZERO_OR_MANY',
 ]
 
 /**
@@ -327,6 +359,13 @@ export interface ReactFlowWhiteboardProps {
    */
   isPublic?: boolean
   /**
+   * Headless render path (MCP board images). Only meaningful with `isPublic`.
+   * Frames the viewport once from the table bounds, reports the result through
+   * `renderFraming.onFramed`, forces full detail at any zoom, and drops the
+   * "Read-only" badge so the screenshot shows only the board.
+   */
+  renderFraming?: RenderFraming
+  /**
    * Pre-fetched diagram data for the `isPublic` render path — supplied by
    * the public /share/$token route from its unauthenticated server fn
    * response, instead of the authed getWhiteboardWithDiagram/
@@ -413,6 +452,14 @@ function buildShapeCreateProps(
 }
 
 /**
+ * Whether areas, shapes and connectors ignore drag and select input.
+ * A viewer-only board is always locked; editors lock it from the dock.
+ */
+function isCanvasLocked(canEdit: boolean, lockedByUser: boolean): boolean {
+  return !canEdit || lockedByUser
+}
+
+/**
  * Inner component that has access to React Flow context
  */
 function ReactFlowWhiteboardInner({
@@ -427,6 +474,7 @@ function ReactFlowWhiteboardInner({
   focusTableId,
   viewerRole = null,
   isPublic = false,
+  renderFraming,
   collaborationEnabled = true,
   onCreateTable,
   onCreateRelationship,
@@ -451,6 +499,8 @@ function ReactFlowWhiteboardInner({
   focusTableId?: string
   viewerRole?: EffectiveRole | null
   isPublic?: boolean
+  /** Headless render framing; see ReactFlowWhiteboardProps. */
+  renderFraming?: RenderFraming
   /** R1 (GH #109): when false, no Socket.IO connection is opened. */
   collaborationEnabled?: boolean
   onCreateTable?: (data: CreateTable) => void | Promise<unknown>
@@ -469,6 +519,7 @@ function ReactFlowWhiteboardInner({
   /** §6a: pre-fetched shapes/connectors for the public share-link path. */
   publicShapesData?: { shapes: Array<Shape>; connectors: Array<Connector> }
 }) {
+  const t = useT()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
 
@@ -558,13 +609,59 @@ function ReactFlowWhiteboardInner({
     RelationshipEdgeType
   >()
 
-  // Stable map of tableId → tableName derived from the query data.
+  // Stable map of tableId → tableName derived from the live nodes (so an
+  // inline rename, local or from a peer, reaches relationship labels).
   // Recomputes only when tables are added, removed, or renamed — not on
-  // every position/highlight change — so TableNode memo isn't broken.
-  const tableNameById = useMemo(
-    () =>
-      new Map(initialNodes.map((n) => [n.data.table.id, n.data.table.name])),
-    [initialNodes],
+  // every position/highlight change — so TableNode memo isn't broken: the
+  // previous Map instance is reused while its entries are unchanged.
+  const tableNameByIdRef = useRef<Map<string, string>>(new Map())
+  const tableNameById = useMemo(() => {
+    const next = new Map(nodes.map((n) => [n.data.table.id, n.data.table.name]))
+    const prev = tableNameByIdRef.current
+    if (
+      prev.size === next.size &&
+      [...next].every(([id, name]) => prev.get(id) === name)
+    ) {
+      return prev
+    }
+    tableNameByIdRef.current = next
+    return next
+  }, [nodes])
+
+  // Unsaved and just-saved table names/notes (local edit or peer update) that a
+  // board reload may not carry yet. The initialNodes sync effect lays them over
+  // every rebuild; no reload is cancelled. See
+  // .claude/.Arena/flows/table-edit-sync.md.
+  const [tableEditSync] = useState(() =>
+    createTableEditSync({
+      queryClient,
+      whiteboardId,
+      // A local ack for a table deleted meanwhile must record nothing.
+      tableExists: (tableId) => nodesRef.current.some((n) => n.id === tableId),
+      onShown: (tableId, fields) =>
+        setNodes((prev) =>
+          prev.map((n) =>
+            n.id === tableId
+              ? {
+                  ...n,
+                  data: { ...n.data, table: { ...n.data.table, ...fields } },
+                }
+              : n,
+          ),
+        ),
+    }),
+  )
+  useEffect(() => tableEditSync.attach(), [tableEditSync])
+
+  // Port for useTableMutations: a local rename / note edit.
+  const tableEditPort = useMemo(
+    () => ({
+      begin: tableEditSync.beginLocal,
+      settle: tableEditSync.ackLocal,
+      drop: tableEditSync.dropTable,
+      restore: tableEditSync.restoreTable,
+    }),
+    [tableEditSync],
   )
 
   // Keep a stable ref to edges for use inside callbacks without stale closure
@@ -611,6 +708,132 @@ function ReactFlowWhiteboardInner({
   const [relationsPreviewTableId, setRelationsPreviewTableId] = useState<
     string | null
   >(null)
+  // Field window: its own table list, separate from the canvas selection.
+  // A plain click replaces it (or adds while pinned), a Ctrl/Cmd-click toggles
+  // a table, Esc and a pane click dismiss it unless pinned.
+  const fieldWindows = useFieldWindows()
+  const fieldWindowActions = fieldWindows.actions
+  const handleTableNodeClick = useCallback(
+    (nodeId: string, event: ReactMouseEvent) => {
+      // Shift-click is the box/SQL multi-select path and does nothing here;
+      // the second click of a double-click starts an inline edit; clicks on
+      // form controls are edit interactions.
+      if (event.shiftKey) return
+      if (event.detail > 1) return
+      if (
+        event.target instanceof Element &&
+        event.target.closest(
+          'input, textarea, select, button, [contenteditable]',
+        )
+      ) {
+        return
+      }
+      const node = nodesRef.current.find((n) => n.id === nodeId)
+      if (node?.type !== 'table') return
+      // Selecting a different table closes the relations panel; the same
+      // table keeps it (a row inside the panel is handled by the canvas
+      // layer's capture-phase click and never reaches here).
+      setRelationsPreviewTableId((current) =>
+        current === nodeId ? current : null,
+      )
+      if (event.ctrlKey || event.metaKey) fieldWindowActions.toggle(nodeId)
+      else fieldWindowActions.plainClick(nodeId)
+    },
+    [fieldWindowActions],
+  )
+  const fieldWindowItems = useMemo(
+    () =>
+      fieldWindows.state.tableIds.flatMap((id) => {
+        const node = nodes.find((n) => n.id === id)
+        return node ? [{ id, table: node.data.table }] : []
+      }),
+    [fieldWindows.state.tableIds, nodes],
+  )
+  // The board-entry tour starts from the first table and spotlights one.
+  const tourTables = useMemo(
+    () => nodes.map((n) => ({ id: n.id, name: n.data.table.name })),
+    [nodes],
+  )
+  // A deleted table (here or by a collaborator) leaves the window list.
+  const tableNodeIdKey = useMemo(
+    () => nodes.map((n) => n.id).join('|'),
+    [nodes],
+  )
+  useEffect(() => {
+    fieldWindowActions.prune(new Set(tableNodeIdKey.split('|')))
+  }, [tableNodeIdKey, fieldWindowActions])
+  const [selectedSqlTableIds, setSelectedSqlTableIds] = useState<Array<string>>(
+    [],
+  )
+  const [sqlPlan, setSqlPlan] = useState<JoinQueryPlan | null>(null)
+
+  const handleSqlTableSelectionChange = useCallback(
+    (selectedNodes: Array<TableNodeType | ExternalTableNodeType>) => {
+      const next = selectedNodes
+        .map((node) => node.id)
+        .sort((a, b) => a.localeCompare(b))
+      setSelectedSqlTableIds((current) =>
+        current.length === next.length &&
+        current.every((id, index) => id === next[index])
+          ? current
+          : next,
+      )
+    },
+    [],
+  )
+
+  const openSelectedTablesSql = useCallback(() => {
+    const selected = new Set(selectedSqlTableIds)
+    const currentNodes = getNodes().filter((node) =>
+      selected.has(node.id),
+    ) as unknown as Array<TableNodeType | ExternalTableNodeType>
+    const tables: Array<JoinQueryTable> = currentNodes.map((node) => {
+      if (node.type === 'externalTable') {
+        return {
+          id: node.data.tableId,
+          name: node.data.sourceTableName,
+          position: node.position,
+          external: true,
+          incompleteReason:
+            node.data.missing ||
+            !node.data.sourceTableName ||
+            node.data.columns.length === 0 ||
+            node.data.columns.some((column) => column.missing)
+              ? t('whiteboard.board.incompleteSource')
+              : undefined,
+          columns: node.data.columns.map((column, order) => ({
+            id: column.id,
+            name: column.name,
+            order,
+          })),
+        }
+      }
+      return {
+        id: node.data.table.id,
+        name: node.data.table.name,
+        position: node.position,
+        columns: node.data.table.columns.map((column) => ({
+          id: column.id,
+          name: column.name,
+          order: column.order,
+        })),
+      }
+    })
+    const relationships = getEdges()
+      .map((edge) => edge.data?.relationship)
+      .filter(
+        (relationship): relationship is NonNullable<typeof relationship> =>
+          Boolean(relationship),
+      )
+      .map((relationship) => ({
+        id: relationship.id,
+        sourceTableId: relationship.sourceTableId,
+        targetTableId: relationship.targetTableId,
+        sourceColumnId: relationship.sourceColumnId,
+        targetColumnId: relationship.targetColumnId,
+      }))
+    setSqlPlan(buildJoinQueryPlan(tables, relationships))
+  }, [getEdges, getNodes, selectedSqlTableIds, t])
 
   // Cmd/Ctrl+K search palette state, plus the focus request threaded down to
   // ReactFlowCanvas. The token increments on every navigation so the same
@@ -632,22 +855,36 @@ function ReactFlowWhiteboardInner({
     setFocusRequestToken((token) => token + 1)
   }, [])
 
-  // LizMeter #83 — arriving from a cross-file reference's jump-to-source:
-  // `?focusTable=<id>` on the route puts that id here, and we replay it
-  // through the same focus pipeline the search palette uses. Deferred until
-  // the node actually exists, because the board's tables land asynchronously
-  // and centring on an id React Flow has never seen is a no-op. Fired once
-  // per id: `appliedFocusRef` keeps a later re-render (or a node update) from
-  // yanking the viewport back after the user has panned away. An id that is
-  // not on this board is simply never applied, so a stale link just opens it.
+  // LizMeter #83 tactical fix (2026-09-10) — `?focusTable=<id>` on the route
+  // puts that id here and is now threaded straight into ReactFlowCanvas as
+  // `initialFocusTableId` (below), which owns triggering the jump itself:
+  // its own mount-latched ref + `nodesInitialized` gate replaces what this
+  // effect used to do by polling `nodes` and replaying through the search
+  // palette's `handleNavigateToTable` pipeline. Reusing that ad hoc,
+  // token-driven pipeline for the initial arrival was the bug (see tactical
+  // plan Root Cause) — it fires the moment the id appears in `nodes`, before
+  // React Flow measures it, so its `fitView` was a no-op that the built-in
+  // whole-board `fitView` then silently overrode.
+  //
+  // This effect's only remaining job is Decision 2: once ReactFlowCanvas
+  // reports the focus has landed (success or fallback,
+  // `onInitialFocusApplied` below), strip `?focusTable=` from the URL so a
+  // reload opens the board where the user left it and Back returns to the
+  // referencing board instead of re-triggering a jump. `appliedFocusRef`
+  // is the idempotence guard — the strip must run exactly once per id, even
+  // if `onInitialFocusApplied` were ever invoked more than once.
   const appliedFocusRef = useRef<string | null>(null)
-  useEffect(() => {
+  const handleInitialFocusApplied = useCallback(() => {
     if (!focusTableId) return
     if (appliedFocusRef.current === focusTableId) return
-    if (!nodes.some((node) => node.id === focusTableId)) return
     appliedFocusRef.current = focusTableId
-    handleNavigateToTable(focusTableId)
-  }, [focusTableId, nodes, handleNavigateToTable])
+    void navigate({
+      to: '/whiteboard/$whiteboardId',
+      params: { whiteboardId },
+      search: {},
+      replace: true,
+    })
+  }, [focusTableId, navigate, whiteboardId])
 
   // ── Cross-file table references (LizMeter #83) ──────────────────────────
   //
@@ -663,7 +900,6 @@ function ReactFlowWhiteboardInner({
       sourceTableId: string
       sourceColumnIds: Array<string>
     }
-    pendingDeleteCount: number
   } | null>(null)
 
   // The picker's file/table/column catalogue. Fetched only while the picker is
@@ -700,11 +936,13 @@ function ReactFlowWhiteboardInner({
     onSuccess: () => {
       invalidateBoard()
       emitCollabEvent('reference:changed', { whiteboardId })
-      toast.success('Reference added')
+      toast.success(t('whiteboard.board.referenceAdded'))
     },
     onError: (error: unknown) => {
       toast.error(
-        error instanceof Error ? error.message : 'Could not add the reference',
+        error instanceof Error
+          ? tError(t, error)
+          : t('whiteboard.board.referenceAddFailed'),
       )
     },
   })
@@ -721,7 +959,7 @@ function ReactFlowWhiteboardInner({
       // Server functions widen their return with AuthErrorResponse; a session
       // that expired mid-edit lands here rather than in onError.
       if (isUnauthorizedError(result)) {
-        toast.error('Your session expired. Sign in again to keep editing.')
+        toast.error(t('whiteboard.board.sessionExpired'))
         return
       }
       emitCollabEvent('reference:changed', { whiteboardId })
@@ -730,17 +968,20 @@ function ReactFlowWhiteboardInner({
       // have drawn a line in between.
       toast.success(
         result.deletedRelationships > 0
-          ? `Reference changed — ${result.deletedRelationships} relationship${
-              result.deletedRelationships === 1 ? '' : 's'
-            } removed`
-          : 'Reference changed',
+          ? t(
+              result.deletedRelationships === 1
+                ? 'whiteboard.board.referenceChangedRemovedOne'
+                : 'whiteboard.board.referenceChangedRemovedOther',
+              { count: result.deletedRelationships },
+            )
+          : t('whiteboard.board.referenceChanged'),
       )
     },
     onError: (error: unknown) => {
       toast.error(
         error instanceof Error
-          ? error.message
-          : 'Could not change the reference',
+          ? tError(t, error)
+          : t('whiteboard.board.referenceChangeFailed'),
       )
     },
   })
@@ -751,17 +992,17 @@ function ReactFlowWhiteboardInner({
     onSuccess: (result) => {
       invalidateBoard()
       if (isUnauthorizedError(result)) {
-        toast.error('Your session expired. Sign in again to keep editing.')
+        toast.error(t('whiteboard.board.sessionExpired'))
         return
       }
       emitCollabEvent('reference:changed', { whiteboardId })
-      toast.success('Reference removed')
+      toast.success(t('whiteboard.board.referenceRemoved'))
     },
     onError: (error: unknown) => {
       toast.error(
         error instanceof Error
-          ? error.message
-          : 'Could not remove the reference',
+          ? tError(t, error)
+          : t('whiteboard.board.referenceRemoveFailed'),
       )
     },
   })
@@ -785,21 +1026,12 @@ function ReactFlowWhiteboardInner({
     [navigate],
   )
 
-  // Re-open the picker on an existing reference. The delete count is computed
-  // from the edges currently on the canvas, so the warning is about THIS
-  // board's state rather than a guess.
+  // Re-open the picker on an existing reference. The picker recomputes the
+  // delete count from the edges on the canvas as the selection changes.
   const handleRetargetReference = useCallback(
     (tableId: string) => {
       const reference = tableReferences.find((r) => r.table.id === tableId)
       if (!reference) return
-      const stubIds = new Set(reference.columns.map((c) => c.id))
-      const affected = edges.filter(
-        (edge) =>
-          (edge.source === tableId || edge.target === tableId) &&
-          [edge.sourceHandle, edge.targetHandle].some((handle) =>
-            handle ? [...stubIds].some((id) => handle.includes(id)) : false,
-          ),
-      ).length
       setPendingReference({
         mode: 'retarget',
         tableId,
@@ -810,10 +1042,9 @@ function ReactFlowWhiteboardInner({
             .map((c) => c.sourceColumnId)
             .filter((id): id is string => id !== null),
         },
-        pendingDeleteCount: affected,
       })
     },
-    [tableReferences, edges],
+    [tableReferences],
   )
 
   // Reference nodes for the canvas. `isPublic` withholds the jump callback:
@@ -919,17 +1150,24 @@ function ReactFlowWhiteboardInner({
     useState<Cardinality>('ONE_TO_MANY')
   const [pendingLabel, setPendingLabel] = useState('')
 
+  // Locked = no canvas element can be moved, resized, created, connected or
+  // deleted, and nothing can be selected. Panning, zooming, search, comments
+  // and menus stay live. React state is the single source: it feeds the canvas
+  // props, the per-node `draggable` / `selectable` / `deletable` flags (which
+  // React Flow ranks above the store-level flags) and every mutating handler.
+  const [canvasLocked, setCanvasLocked] = useState(false)
+
   // Display mode state with localStorage persistence
   const [showMode, setShowMode] = useState<ShowMode>(() => {
     // Restore from localStorage on mount
-    const saved = localStorage.getItem('whiteboard-display-mode')
+    const saved = safeGetItem('whiteboard-display-mode')
     // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- localStorage.getItem genuinely returns null at runtime when the key is unset, regardless of the `as ShowMode` cast.
     return (saved as ShowMode) || 'ALL_FIELDS'
   })
 
   // Persist showMode to localStorage when it changes
   useEffect(() => {
-    localStorage.setItem('whiteboard-display-mode', showMode)
+    safeSetItem('whiteboard-display-mode', showMode)
 
     // Update all nodes with new showMode
     setNodes((prevNodes) =>
@@ -947,33 +1185,16 @@ function ReactFlowWhiteboardInner({
   // Called when initialNodes changes (first load + reconnect refetch).
   // seedConfirmedOrderFromServer is idempotent — only sets baseline if not already present.
   //
-  // MEDIUM-01: On reconnect refetch (justReconnectedRef.current === true), also call
-  // onSyncReconcile so AC-08e/f toasts fire when the server order diverges from the
-  // last optimistic order (e.g. reorder was lost during disconnect). Per Cassandra LOW-03,
-  // refresh lastConfirmedOrderByTable unconditionally on reconnect so the stale pre-disconnect
-  // baseline does not cause false-positive toasts on the NEXT reconnect.
+  // A reconnect reconciles column order once its reload ends (see
+  // handleReconnect), not here: this effect only seeds the baseline.
   useEffect(() => {
-    const isReconnect = justReconnectedRef.current
-    if (isReconnect) {
-      justReconnectedRef.current = false
-    }
-
     initialNodes.forEach((node) => {
-      const tableId = node.data.table.id
-      const serverOrder = node.data.table.columns.map((c) => c.id)
-
-      if (isReconnect) {
-        // Refresh confirmed-order baseline so it reflects post-disconnect server state,
-        // then check if our optimistic order diverged (AC-08e/f).
-        // seedConfirmedOrderFromServer is idempotent (no-op if already seeded on first load),
-        // so we call onSyncReconcile directly and let the ack handler manage lastConfirmed.
-        stableOnSyncReconcile(tableId, serverOrder)
-      } else {
-        // Initial load: seed the baseline (idempotent)
-        stableSeedConfirmedOrderFromServer(tableId, serverOrder)
-      }
+      stableSeedConfirmedOrderFromServer(
+        node.data.table.id,
+        node.data.table.columns.map((c) => c.id),
+      )
     })
-  }, [initialNodes, stableOnSyncReconcile, stableSeedConfirmedOrderFromServer])
+  }, [initialNodes, stableSeedConfirmedOrderFromServer])
 
   // Update local state when initial data changes (and attach callbacks)
   // Preserve existing callbacks from prev nodes so that a TanStack Query refetch
@@ -991,12 +1212,15 @@ function ReactFlowWhiteboardInner({
             ...node,
             data: {
               ...node.data,
+              table: tableEditSync.apply(node.data.table),
               onColumnCreate: handleColumnCreateRef.current,
               onColumnUpdate: handleColumnUpdateRef.current,
               onColumnDelete: handleColumnDeleteRef.current,
               onColumnDuplicate: handleColumnDuplicateRef.current,
               onRequestTableDelete: handleRequestTableDeleteRef.current,
               onTableNoteSave: handleTableNoteSaveRef.current,
+              onTableRename: handleTableRenameRef.current,
+              onTableDisplayNameSave: handleTableDisplayNameSaveRef.current,
               onFocusTable: (tableId: string) =>
                 handleFocusTableRef.current(tableId),
               onJumpToTable: (tableId: string) =>
@@ -1007,7 +1231,7 @@ function ReactFlowWhiteboardInner({
                 handleTogglePreviewTableRef.current(tableId),
               edges: edgesRef.current,
               relationsEdges: validEdgesForPanelRef.current,
-              tableNameById,
+              tableNameById: tableNameByIdRef.current,
               // Declaration-order note: isConnectedRef is READ here but not
               // WRITTEN until the `isConnectedRef.current = isConnected`
               // effect further down this file (search for that assignment).
@@ -1043,7 +1267,7 @@ function ReactFlowWhiteboardInner({
           data: {
             ...node.data,
             table: {
-              ...node.data.table,
+              ...tableEditSync.apply(node.data.table),
               columns: [...baseColumns, ...optimisticColumns],
             },
             onColumnCreate: prev.data.onColumnCreate,
@@ -1052,6 +1276,8 @@ function ReactFlowWhiteboardInner({
             onColumnDuplicate: prev.data.onColumnDuplicate,
             onRequestTableDelete: prev.data.onRequestTableDelete,
             onTableNoteSave: prev.data.onTableNoteSave,
+            onTableRename: prev.data.onTableRename,
+            onTableDisplayNameSave: prev.data.onTableDisplayNameSave,
             onFocusTable: prev.data.onFocusTable,
             onJumpToTable: prev.data.onJumpToTable,
             onExportDdl: prev.data.onExportDdl,
@@ -1063,12 +1289,27 @@ function ReactFlowWhiteboardInner({
             // new-node branch above (L598-599).
             edges: edgesRef.current,
             relationsEdges: validEdgesForPanelRef.current,
-            tableNameById,
+            tableNameById: tableNameByIdRef.current,
           },
         }
       })
     })
-  }, [initialNodes, tableNameById])
+  }, [initialNodes, tableEditSync])
+
+  // A rename (local or from a peer) changes the live name map, not
+  // initialNodes: push the new map into every node so relationship labels and
+  // the relations panel show the new name.
+  useEffect(() => {
+    setNodes((prev) =>
+      prev.some((n) => n.data.tableNameById !== tableNameById)
+        ? prev.map((n) =>
+            n.data.tableNameById === tableNameById
+              ? n
+              : { ...n, data: { ...n.data, tableNameById } },
+          )
+        : prev,
+    )
+  }, [tableNameById])
 
   // Update local edge state when initial data changes — preserve onDelete and onLabelUpdate callbacks
   // so that a TanStack Query refetch does not wipe the injected callbacks.
@@ -1139,8 +1380,9 @@ function ReactFlowWhiteboardInner({
       setDeletingTableId((prev) => (prev === tableId ? null : prev))
       // W4 (M10): clean up all per-table reorder state to prevent unbounded ref growth
       columnReorderMutations.forgetTable(tableId)
+      tableEditSync.dropTable(tableId)
     },
-    [columnReorderMutations],
+    [columnReorderMutations, tableEditSync],
   )
 
   // Callback for when a remote user creates a table (GH #125). Patches the
@@ -1173,6 +1415,12 @@ function ReactFlowWhiteboardInner({
   const patchPositionsRef = useRef<
     (positions: Array<{ id: string; x: number; y: number }>) => void
   >(() => {})
+  // Merges a peer's Auto Layout area bounds into `areas`. `applyAreaBounds`
+  // comes from useWhiteboardAreas, declared after the collaboration hook call,
+  // so it is populated by an effect further down.
+  const applyAreaBoundsRef = useRef<(bounds: Array<AreaBounds>) => void>(
+    () => {},
+  )
 
   // Concurrent-drag rollback guards (GH #111 review). Each drag-stop that
   // persists asynchronously bumps its sequence; a stale in-flight persist
@@ -1192,18 +1440,42 @@ function ReactFlowWhiteboardInner({
     setEdges((prev) => prev.filter((e) => e.id !== relationshipId))
   }, [])
 
-  // Callback for when a remote user updates a relationship label
+  // Column lookup over the board's current table and reference nodes. Reads
+  // refs so it stays stable across renders.
+  const findColumnOnBoard = useCallback<ColumnLookup>((tableId, columnId) => {
+    const tableNode = nodesRef.current.find((n) => n.id === tableId)
+    if (tableNode) {
+      return tableNode.data.table.columns.find((c) => c.id === columnId)
+    }
+    const reference = externalTableNodesRef.current.find(
+      (n) => n.id === tableId,
+    )
+    const refColumn = reference?.data.columns.find((c) => c.id === columnId)
+    if (!refColumn) return undefined
+    return {
+      id: refColumn.id,
+      tableId,
+      name: refColumn.name,
+      dataType: refColumn.dataType,
+      isPrimaryKey: refColumn.isPrimaryKey,
+      isForeignKey: refColumn.isForeignKey,
+    } as unknown as ReturnType<ColumnLookup>
+  }, [])
+
+  // Callback for when a remote user (or the MCP agent) updates a relationship:
+  // a label change, an endpoint move, or both. A field absent from the payload
+  // is left alone — an endpoint-only update must not clear the label.
   const onRelationshipUpdated = useCallback(
-    (relationshipId: string, label: string) => {
+    (relationshipId: string, patch: RelationshipUpdatePatch) => {
       setEdges((prev) =>
         prev.map((e) =>
           e.id === relationshipId
-            ? { ...e, data: { ...e.data!, label: label || undefined } }
+            ? applyRelationshipUpdate(e, patch, findColumnOnBoard)
             : e,
         ),
       )
     },
-    [],
+    [findColumnOnBoard],
   )
 
   // Callback for when a remote user updates a table's comment/note
@@ -1211,23 +1483,31 @@ function ReactFlowWhiteboardInner({
   // (updatedBy === userId); this applies the inbound description to the
   // matching table node's data so the popover reflects it when reopened.
   const onTableUpdated = useCallback(
-    (data: { tableId: string; description?: string }) => {
-      if (data.description === undefined) return
-      setNodes((prev) =>
-        prev.map((n) =>
-          n.id === data.tableId
-            ? {
-                ...n,
-                data: {
-                  ...n.data,
-                  table: { ...n.data.table, description: data.description! },
-                },
-              }
-            : n,
-        ),
+    (data: {
+      tableId: string
+      name?: string
+      description?: string
+      displayName?: string
+    }) => {
+      if (
+        data.name === undefined &&
+        data.description === undefined &&
+        data.displayName === undefined
       )
+        return
+      // The overlay keeps the peer's value over an older refetch and over a
+      // local edit that is still pending, and mirrors it into the query cache.
+      tableEditSync.applyPeer(data.tableId, {
+        ...(data.name !== undefined && { name: data.name }),
+        ...(data.description !== undefined && {
+          description: data.description,
+        }),
+        ...(data.displayName !== undefined && {
+          displayName: data.displayName,
+        }),
+      })
     },
-    [],
+    [tableEditSync],
   )
 
   // Ref for onRelationshipError — breaks circular dependency between useWhiteboardCollaboration and useRelationshipMutations
@@ -1283,13 +1563,21 @@ function ReactFlowWhiteboardInner({
           positionX: number
           positionY: number
         }>,
+        areaBounds?: Array<AreaBounds>,
       ) => {
         const normalised = positions.map((p) => ({
           id: p.tableId,
           x: p.positionX,
           y: p.positionY,
         }))
+        // This list holds ABSOLUTE positions; ReactFlowCanvas converts members
+        // to area-relative against the `areas` of the same render. Applying the
+        // area bounds in this same callback means that conversion sees the new
+        // origin, so members never paint against the old one.
         setNodes((nds) => applyBulkPositions(nds, normalised))
+        if (areaBounds && areaBounds.length > 0) {
+          applyAreaBoundsRef.current(areaBounds)
+        }
         // Patch the query cache too — without this a peer's received bulk move
         // (Auto Layout OR a multi-select drag, GH #111) reverts on the next
         // initialNodes re-sync, mirroring the area:moved receiver's fix.
@@ -1418,15 +1706,36 @@ function ReactFlowWhiteboardInner({
 
   // On WebSocket reconnect, re-fetch whiteboard data to replace any stale
   // optimistic state that was never confirmed before the disconnect.
-  // MEDIUM-01: flag set to true on reconnect so the initialNodes effect knows
-  // to call onSyncReconcile after the TanStack Query refetch settles.
-  const justReconnectedRef = useRef(false)
+  // MEDIUM-01: when the whiteboard reload ends, call onSyncReconcile once per
+  // table so AC-08e/f toasts fire when the server order diverges from the last
+  // optimistic order (e.g. a reorder was lost during the disconnect). Per
+  // Cassandra LOW-03 this also refreshes lastConfirmedOrderByTable so the stale
+  // pre-disconnect baseline does not cause false-positive toasts on the NEXT
+  // reconnect. A newer reconnect or an unmount makes an older one a no-op.
+  const reconnectGenRef = useRef(0)
+  useEffect(
+    () => () => {
+      reconnectGenRef.current++
+    },
+    [],
+  )
 
   const handleReconnect = useCallback(() => {
-    justReconnectedRef.current = true
-    queryClient.invalidateQueries({ queryKey: ['whiteboard', whiteboardId] })
-    queryClient.invalidateQueries({ queryKey: ['relationships', whiteboardId] })
-  }, [queryClient, whiteboardId])
+    const gen = ++reconnectGenRef.current
+    // An acknowledgement may have been lost during the disconnect: drop the
+    // unsaved local table edits so the reload shows the server's values.
+    tableEditSync.releasePending()
+    void queryClient.invalidateQueries({
+      queryKey: ['relationships', whiteboardId],
+    })
+    void queryClient.invalidateQueries({ queryKey: ['areas', whiteboardId] })
+    void resyncBoardAfterReconnect({
+      queryClient,
+      whiteboardId,
+      isCurrent: () => reconnectGenRef.current === gen,
+      reconcile: stableOnSyncReconcile,
+    })
+  }, [queryClient, whiteboardId, tableEditSync, stableOnSyncReconcile])
 
   // Ref for onReconnect — keeps the callback stable without re-registering socket listeners
   const onReconnectRef = useRef(handleReconnect)
@@ -1578,6 +1887,7 @@ function ReactFlowWhiteboardInner({
     emitTableDelete,
     isConnected,
     emitTableUpdate,
+    tableEditPort,
   )
 
   // Wire onTableError ref now that tableMutations is available
@@ -1608,6 +1918,7 @@ function ReactFlowWhiteboardInner({
     emitRelationshipDelete,
     connectionState === 'connected',
     emitRelationshipUpdate,
+    findColumnOnBoard,
   )
 
   // Wire onRelationshipError ref now that relationshipMutations is available
@@ -1655,13 +1966,18 @@ function ReactFlowWhiteboardInner({
   )
 
   // Stable ref for the deleteRelationship callback — prevents stale closures in edge data
-  const handleRelationshipDeleteRef = useRef(
-    relationshipMutations.deleteRelationship,
+  const { deleteRelationship, reconnectRelationship } = relationshipMutations
+  const deleteRelationshipUnlocked = useCallback<typeof deleteRelationship>(
+    (...args) => {
+      if (canvasLocked) return
+      return deleteRelationship(...args)
+    },
+    [canvasLocked, deleteRelationship],
   )
+  const handleRelationshipDeleteRef = useRef(deleteRelationshipUnlocked)
   useEffect(() => {
-    handleRelationshipDeleteRef.current =
-      relationshipMutations.deleteRelationship
-  }, [relationshipMutations.deleteRelationship])
+    handleRelationshipDeleteRef.current = deleteRelationshipUnlocked
+  }, [deleteRelationshipUnlocked])
 
   // Stable ref for the updateRelationshipLabel callback — prevents stale closures in edge data
   const handleRelationshipLabelUpdateRef = useRef(
@@ -1701,7 +2017,9 @@ function ReactFlowWhiteboardInner({
   }, [])
 
   // Keyboard shortcut for table deletion (Delete/Backspace on selected node)
-  useTableDeletion((tableId: string) => setDeletingTableId(tableId))
+  useTableDeletion((tableId: string) => {
+    if (!canvasLocked) setDeletingTableId(tableId)
+  })
 
   // Keyboard shortcut for focus overlay (f key on selected node)
   useTableFocus(
@@ -1771,9 +2089,13 @@ function ReactFlowWhiteboardInner({
   )
 
   // Callback to request table deletion (opens dialog)
-  const handleRequestTableDelete = useCallback((tableId: string) => {
-    setDeletingTableId(tableId)
-  }, [])
+  const handleRequestTableDelete = useCallback(
+    (tableId: string) => {
+      if (canvasLocked) return
+      setDeletingTableId(tableId)
+    },
+    [canvasLocked],
+  )
 
   // Callback to save a table's comment/note (table-comment). Routes through
   // tableMutations.updateTable (table-comment W1 fix) so a rejected save
@@ -1784,6 +2106,24 @@ function ReactFlowWhiteboardInner({
   const handleTableNoteSave = useCallback(
     (tableId: string, description: string) => {
       tableMutations.updateTable(tableId, { description })
+    },
+    [tableMutations],
+  )
+
+  // Callback to rename a table inline from its header. Same optimistic +
+  // rollback path as the note save; a duplicate name is rejected server-side
+  // and rolled back by onTableUpdateError.
+  const handleTableRename = useCallback(
+    (tableId: string, name: string) => {
+      tableMutations.updateTable(tableId, { name })
+    },
+    [tableMutations],
+  )
+
+  // Callback to save a table's 中文名稱 — same optimistic + rollback path.
+  const handleTableDisplayNameSave = useCallback(
+    (tableId: string, displayName: string) => {
+      tableMutations.updateTable(tableId, { displayName })
     },
     [tableMutations],
   )
@@ -1801,6 +2141,24 @@ function ReactFlowWhiteboardInner({
       current === tableId ? null : tableId,
     )
   }, [])
+
+  // Escape closes an open relations panel. Skips an Escape a nested layer
+  // already consumed (`defaultPrevented`, same guard as the edit overlay's
+  // handler) and an Escape typed inside a form field or editable element.
+  useEffect(() => {
+    if (relationsPreviewTableId === null) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      const target = e.target as HTMLElement | null
+      const tag = target?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) {
+        return
+      }
+      setRelationsPreviewTableId(null)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [relationsPreviewTableId])
 
   // Force-close an open relations panel when the Focus Overlay opens —
   // defensive cleanliness; the panel would otherwise just sit harmlessly
@@ -1821,9 +2179,10 @@ function ReactFlowWhiteboardInner({
         tableId,
         dialect,
         buildExternalTableRefs(externalTableNodesRef.current),
+        t,
       )
     },
-    [getNodes, getEdges],
+    [getNodes, getEdges, t],
   )
 
   // Column reorder callback — wraps reconcileAfterDrop with real setNodes
@@ -1844,7 +2203,15 @@ function ReactFlowWhiteboardInner({
     mutationFn: async (data: CreateRelationship) => {
       return await createRelationshipFn({ data })
     },
-    onSuccess: () => {
+    onSuccess: (_relationship, variables) => {
+      // The server turned the source column's FK flag on. Show the badge now;
+      // the whiteboard refetch below carries the same state.
+      onColumnUpdated({
+        columnId: variables.sourceColumnId,
+        tableId: variables.sourceTableId,
+        isForeignKey: true,
+        updatedBy: 'system',
+      })
       queryClient.invalidateQueries({
         queryKey: ['relationships', whiteboardId],
       })
@@ -1896,6 +2263,8 @@ function ReactFlowWhiteboardInner({
   const handleColumnDuplicateRef = useRef(handleColumnDuplicate)
   const handleRequestTableDeleteRef = useRef(handleRequestTableDelete)
   const handleTableNoteSaveRef = useRef(handleTableNoteSave)
+  const handleTableRenameRef = useRef(handleTableRename)
+  const handleTableDisplayNameSaveRef = useRef(handleTableDisplayNameSave)
   const handleFocusTableRef = useRef(handleFocusTable)
   const handleJumpToRelatedTableRef = useRef(handleJumpToRelatedTable)
   const handleTogglePreviewTableRef = useRef(handleTogglePreviewTable)
@@ -1921,6 +2290,12 @@ function ReactFlowWhiteboardInner({
   useEffect(() => {
     handleTableNoteSaveRef.current = handleTableNoteSave
   }, [handleTableNoteSave])
+  useEffect(() => {
+    handleTableRenameRef.current = handleTableRename
+  }, [handleTableRename])
+  useEffect(() => {
+    handleTableDisplayNameSaveRef.current = handleTableDisplayNameSave
+  }, [handleTableDisplayNameSave])
   useEffect(() => {
     handleFocusTableRef.current = handleFocusTable
   }, [handleFocusTable])
@@ -1956,6 +2331,8 @@ function ReactFlowWhiteboardInner({
           onColumnDuplicate: handleColumnDuplicateRef.current,
           onRequestTableDelete: handleRequestTableDeleteRef.current,
           onTableNoteSave: handleTableNoteSaveRef.current,
+          onTableRename: handleTableRenameRef.current,
+          onTableDisplayNameSave: handleTableDisplayNameSaveRef.current,
           onFocusTable: (tableId: string) =>
             handleFocusTableRef.current(tableId),
           onJumpToTable: (tableId: string) =>
@@ -2002,6 +2379,8 @@ function ReactFlowWhiteboardInner({
           onColumnDuplicate: handleColumnDuplicateRef.current,
           onRequestTableDelete: handleRequestTableDeleteRef.current,
           onTableNoteSave: handleTableNoteSaveRef.current,
+          onTableRename: handleTableRenameRef.current,
+          onTableDisplayNameSave: handleTableDisplayNameSaveRef.current,
           onFocusTable: (tableId: string) =>
             handleFocusTableRef.current(tableId),
           onJumpToTable: (tableId: string) =>
@@ -2126,9 +2505,9 @@ function ReactFlowWhiteboardInner({
   // d3-force layout hook (wraps the pure computeD3ForceLayout engine)
   const { runLayout: runD3ForceLayout } = useD3ForceLayout()
 
-  // NOTE: the Auto Layout orchestrator is initialized further down. Areas are
-  // excluded from the layout and are NOT resized afterwards — an area's bounds
-  // belong to the user (see `handleCreateDrawnArea`).
+  // NOTE: the Auto Layout orchestrator is initialized further down. Auto
+  // Layout treats each area as one block and resizes it around its members;
+  // drag and draw paths still never auto-fit (see `handleCreateDrawnArea`).
 
   // Expose display mode controls to parent component (only once on mount)
   useEffect(() => {
@@ -2177,6 +2556,7 @@ function ReactFlowWhiteboardInner({
     deleteArea: deleteAreaMutation,
     moveArea,
     applyRemoteAreaMove,
+    applyAreaBounds,
   } = useWhiteboardAreas({
     whiteboardId,
     userId,
@@ -2214,6 +2594,7 @@ function ReactFlowWhiteboardInner({
   // the target handle (drop).
   const handleConnect = useCallback(
     (connection: Connection) => {
+      if (canvasLocked) return
       const { source, target, sourceHandle, targetHandle } = connection
       if (!source || !target) return
 
@@ -2246,7 +2627,30 @@ function ReactFlowWhiteboardInner({
       })
       setSelectedCardinality('ONE_TO_MANY')
     },
-    [reactFlowInstance, createConnectorMutation],
+    [canvasLocked, reactFlowInstance, createConnectorMutation],
+  )
+
+  // Drag a relationship end onto another column handle. Gated like
+  // handleConnect. The canvas re-routes every edge's sides from ABSOLUTE node
+  // positions whenever the edges prop changes, so the moved end picks the side
+  // facing its new partner without any routing call here. A drop on empty
+  // canvas or an invalid target never reaches this callback — React Flow snaps
+  // the end back.
+  const handleRelationshipEndReconnect = useCallback(
+    (oldEdge: RelationshipEdgeType, connection: Connection) => {
+      if (canvasLocked || !canEdit) return
+      const patch = buildReconnectPatch(oldEdge, connection)
+      if (!patch || Object.keys(patch).length === 0) return
+      // The database holds a UNIQUE (sourceColumnId, targetColumnId) pair:
+      // refuse a duplicate here so nothing is sent. The server's ack rollback
+      // stays as the backstop for pairs this client cannot see.
+      if (wouldDuplicateEndpointPair(edgesRef.current, oldEdge, patch)) {
+        toast.error(t('hooks.relationship.reconnectDuplicate'))
+        return
+      }
+      reconnectRelationship(oldEdge.id, patch)
+    },
+    [canvasLocked, canEdit, reconnectRelationship, t],
   )
 
   // ── Canvas comments (GH #110) ──────────────────────────────────────────────
@@ -2480,41 +2884,42 @@ function ReactFlowWhiteboardInner({
     [updateAreaMutation],
   )
   // Build React Flow area nodes from the areas list.
-  const areaNodes = useMemo<Array<AreaNodeType>>(
-    () =>
-      areas.map((area) => ({
-        id: area.id,
-        type: 'area',
-        position: { x: area.positionX, y: area.positionY },
-        width: area.width,
-        height: area.height,
-        draggable: canEdit,
-        selectable: canEdit,
-        // GH #106 Bug 1 fix: area deletion routes through Delete/Backspace ->
-        // onNodesDelete in ReactFlowCanvas, which requires the node to be
-        // marked deletable. Table nodes are the opposite (deletable: false)
-        // so their removal always goes through the confirmation dialog.
-        deletable: canEdit,
-        // Render behind table nodes (which default to zIndex >= 1).
-        zIndex: 0,
-        data: {
-          area,
-          canEdit,
-          onRename: handleAreaRename,
-          onRecolor: handleAreaRecolor,
-          onResize: handleAreaResize,
-          onDelete: deleteAreaMutation,
-        },
-      })),
-    [
-      areas,
-      canEdit,
-      handleAreaRename,
-      handleAreaRecolor,
-      handleAreaResize,
-      deleteAreaMutation,
-    ],
-  )
+  const areaNodes = useMemo<Array<AreaNodeType>>(() => {
+    const interactionLocked = isCanvasLocked(canEdit, canvasLocked)
+    return areas.map((area) => ({
+      id: area.id,
+      type: 'area',
+      position: { x: area.positionX, y: area.positionY },
+      width: area.width,
+      height: area.height,
+      draggable: !interactionLocked,
+      selectable: !interactionLocked,
+      // GH #106 Bug 1 fix: area deletion routes through Delete/Backspace ->
+      // onNodesDelete in ReactFlowCanvas, which requires the node to be
+      // marked deletable. Table nodes are the opposite (deletable: false)
+      // so their removal always goes through the confirmation dialog.
+      deletable: canEdit && !canvasLocked,
+      // Render behind table nodes (which default to zIndex >= 1).
+      zIndex: 0,
+      data: {
+        area,
+        canEdit,
+        locked: canvasLocked,
+        onRename: handleAreaRename,
+        onRecolor: handleAreaRecolor,
+        onResize: handleAreaResize,
+        onDelete: deleteAreaMutation,
+      },
+    }))
+  }, [
+    areas,
+    canEdit,
+    canvasLocked,
+    handleAreaRename,
+    handleAreaRecolor,
+    handleAreaResize,
+    deleteAreaMutation,
+  ])
 
   // ── Area membership (GH #106) ──────────────────────────────────────────────
   // Lightweight projection of areas for the table "Add to area" submenu.
@@ -2533,6 +2938,10 @@ function ReactFlowWhiteboardInner({
   useEffect(() => {
     areasRef.current = areas
   }, [areas])
+
+  useEffect(() => {
+    applyAreaBoundsRef.current = applyAreaBounds
+  }, [applyAreaBounds])
 
   // React Flow reports a nested member table's position RELATIVE to its area
   // (todo #55 follow-up — see node-nesting.ts). Everything in this component
@@ -2649,8 +3058,8 @@ function ReactFlowWhiteboardInner({
           console.error('Failed to persist area move:', res.message)
           toast.error(
             res.code === 'SESSION_EXPIRED'
-              ? 'Your session expired before the area move could be saved. Please sign in to retry.'
-              : 'The area move could not be saved — your changes have been reverted.',
+              ? t('whiteboard.board.areaMoveSessionExpired')
+              : t('whiteboard.board.areaMoveFailed'),
           )
           if (res.code === 'SESSION_EXPIRED') {
             triggerSessionExpired()
@@ -2680,6 +3089,7 @@ function ReactFlowWhiteboardInner({
       setNodes,
       triggerSessionExpired,
       patchWhiteboardTablePositions,
+      t,
     ],
   )
 
@@ -2732,16 +3142,16 @@ function ReactFlowWhiteboardInner({
   ])
 
   // Auto Layout onAfterLayout callback (area-autolayout-persistence-fix).
-  // Auto Layout previously only wrote the applied positions to the React
-  // Flow store (via setNodes inside the orchestrator) and never patched the
-  // React Query cache — the source of truth `whiteboardData` → `nodes` memo
-  // → `initialNodes` that ReactFlowCanvas re-syncs `setNodes` from on every
-  // re-render (ReactFlowCanvas.tsx). That stale cache is why tables visibly
-  // reverted to their pre-layout positions and areas detached from their
-  // members after a re-render. This mirrors `updatePositionMutation`'s
-  // onSuccess cache patch above, generalized to N tables. Areas are NOT
-  // resized to follow: an area's bounds are the user's to set (see the
-  // no-auto-fit note on `handleCreateDrawnArea`).
+  // The query cache is the source of truth `whiteboardData` → `nodes` memo
+  // → `initialNodes` that ReactFlowCanvas re-syncs `setNodes` from. The
+  // orchestrator mirrors the layout into the cache when it applies it
+  // (`onTablePositionsChange`), so a peer's edit during the save cannot
+  // revert the layout. This callback re-patches the same positions once the
+  // save has succeeded, as `updatePositionMutation`'s onSuccess does for one
+  // table.
+  // The resized area bounds are already persisted (same transaction) and the
+  // orchestrator broadcasts them with the positions in one table:move:bulk, so
+  // only the cache patch is left here.
   const handleAfterAutoLayout = useCallback(
     (positions: Array<{ id: string; x: number; y: number }>) => {
       patchWhiteboardTablePositions(positions)
@@ -2751,8 +3161,8 @@ function ReactFlowWhiteboardInner({
 
   // Auto Layout orchestrator — owns the full flow:
   // button click → optional dialog → layout → optimistic setNodes → persist → broadcast → fitView
-  // GH #106 Bug 2 fix: onAfterLayout re-fits every area once the (area-
-  // excluded) table layout has applied + persisted.
+  // onAfterLayout adopts the resized areas once the layout has applied +
+  // persisted.
   const {
     isRunning: isAutoLayoutRunning,
     showConfirmDialog: showAutoLayoutDialog,
@@ -2764,6 +3174,8 @@ function ReactFlowWhiteboardInner({
     runD3ForceLayout,
     emitBulkPositionUpdate,
     onAfterLayout: handleAfterAutoLayout,
+    onAreaBoundsChange: applyAreaBounds,
+    onTablePositionsChange: patchWhiteboardTablePositions,
   })
 
   const handleAddTableToArea = useCallback(
@@ -2856,10 +3268,11 @@ function ReactFlowWhiteboardInner({
   // the user visibly circled joins even if a corner pokes out, and it does not
   // immediately drop back out on the next nudge.
   //
-  // NO AUTO-FIT, anywhere: the rectangle the user drew IS the area's size, and
+  // NO AUTO-FIT on edit: the rectangle the user drew IS the area's size, and
   // nothing recomputes it afterwards — not a member moving, not a table joining
-  // or leaving, not Auto Layout. An area is resized only by the user, by
-  // dragging AreaNode's NodeResizer handles. Auto-fit used to exist and was
+  // or leaving. The one exception is an explicit Auto Layout run, which sizes
+  // each area around its members. Otherwise an area is resized only by the
+  // user, by dragging AreaNode's NodeResizer handles. Auto-fit used to exist and was
   // removed deliberately: it fought the resize handles (any member move snapped
   // the box back), and because members are now React Flow children, an auto-fit
   // that repositioned the area dragged every OTHER member along with it.
@@ -2896,7 +3309,7 @@ function ReactFlowWhiteboardInner({
         })
 
       createAreaMutation({
-        name: 'New area',
+        name: t('whiteboard.board.defaultAreaName'),
         color: DEFAULT_AREA_COLOR,
         positionX: areaRect.positionX,
         positionY: areaRect.positionY,
@@ -2905,7 +3318,7 @@ function ReactFlowWhiteboardInner({
         memberTableIds: tableIdsEnclosedByRect(candidates, areaRect),
       })
     },
-    [absolutePositionOf, reactFlowInstance, createAreaMutation],
+    [absolutePositionOf, reactFlowInstance, createAreaMutation, t],
   )
 
   // ── Shapes and Connectors (Phase 1) ────────────────────────────────────────
@@ -3029,6 +3442,10 @@ function ReactFlowWhiteboardInner({
       rect: { x: number; y: number; width: number; height: number },
       drag: { startX: number; startY: number; endX: number; endY: number },
     ) => {
+      if (canvasLocked) {
+        setActiveTool('select')
+        return
+      }
       // 'area' shares the gesture but not the target — it creates an Area row
       // (with membership), not a Shape, so it branches before TOOL_TO_SHAPE_KIND
       // (which has no 'area' entry, by design).
@@ -3076,13 +3493,13 @@ function ReactFlowWhiteboardInner({
           positionY: rect.y,
           width,
           height,
-          props: props as never,
+          props: props,
         },
         (created) => setJustCreatedShapeId(created.id),
       )
       setActiveTool('select')
     },
-    [whiteboardId, createShapeMutation, handleCreateDrawnArea],
+    [canvasLocked, whiteboardId, createShapeMutation, handleCreateDrawnArea],
   )
 
   const handleDrawDisarm = useCallback(() => {
@@ -3167,7 +3584,7 @@ function ReactFlowWhiteboardInner({
 
   const handleQuickCreate = useCallback(
     (shapeId: string, direction: QuickCreateDirection) => {
-      if (!canEdit || isPublic) return
+      if (!canEdit || isPublic || canvasLocked) return
       const target = resolveQuickCreateTarget(shapeId, direction)
       if (!target) return
       const { source, positionX, positionY } = target
@@ -3186,9 +3603,10 @@ function ReactFlowWhiteboardInner({
           // target id to point at. Committing its label empty then deletes
           // it through the existing path and cascades the connector
           // (FR-018). `buildShapeCreateProps` excludes 'text' by design.
-          props: (source.kind === 'text'
-            ? { kind: 'text' as const }
-            : buildShapeCreateProps(source.kind)) as never,
+          props:
+            source.kind === 'text'
+              ? { kind: 'text' as const }
+              : buildShapeCreateProps(source.kind),
           text: null,
         },
         (created) => {
@@ -3211,6 +3629,7 @@ function ReactFlowWhiteboardInner({
     [
       canEdit,
       isPublic,
+      canvasLocked,
       resolveQuickCreateTarget,
       createShapeMutation,
       createConnectorMutation,
@@ -3223,15 +3642,16 @@ function ReactFlowWhiteboardInner({
   // authenticated VIEWER, since both pass a viewerRole hasMinimumRole
   // resolves to false for) — the identical pattern area nodes already use.
   const shapeNodes = useMemo<Array<ShapeNodeType>>(() => {
+    const interactionLocked = isCanvasLocked(canEdit, canvasLocked)
     const built: Array<ShapeNodeType> = shapes.map((shape) => ({
       id: shape.id,
       type: 'shape',
       position: { x: shape.positionX, y: shape.positionY },
       width: shape.width,
       height: shape.height,
-      draggable: canEdit,
-      selectable: canEdit,
-      deletable: canEdit,
+      draggable: !interactionLocked,
+      selectable: !interactionLocked,
+      deletable: canEdit && !canvasLocked,
       // `selected` is deliberately NOT computed here (B2, Hermes code
       // review). This memo recomputes on every `shapes` change, so a
       // derived `selected` value is re-asserted on every recompute — the
@@ -3251,6 +3671,7 @@ function ReactFlowWhiteboardInner({
       data: {
         shape,
         canEdit,
+        locked: canvasLocked,
         editRequestToken:
           labelEditRequest?.shapeId === shape.id
             ? labelEditRequest.token
@@ -3310,6 +3731,7 @@ function ReactFlowWhiteboardInner({
   }, [
     shapes,
     canEdit,
+    canvasLocked,
     labelEditRequest,
     handleShapeResizeEnd,
     handleShapeStyleChange,
@@ -3370,29 +3792,30 @@ function ReactFlowWhiteboardInner({
   }, [justCreatedShapeId, shapes, reactFlowStoreApi, requestLabelEdit])
 
   // Build React Flow connector edges from the connectors list.
-  const connectorEdges = useMemo<Array<ConnectorEdgeType>>(
-    () =>
-      connectors.map((connector) => ({
-        id: connector.id,
-        type: 'connector',
-        source: connector.sourceShapeId,
-        target: connector.targetShapeId,
-        // A shape node has FOUR source handles (shape-src-top/right/bottom/
-        // left) and one target handle (shape-tgt). React Flow's own
-        // sourceX/Y-resolution needs a concrete handle id whenever a node
-        // has more than one handle of that type, or it silently declines to
-        // render the edge at all — even though ConnectorEdge ignores
-        // React Flow's sourceX/Y entirely and derives geometry itself via
-        // useInternalNode (FR-031a). The specific side is irrelevant; any
-        // valid handle id satisfies the resolver.
-        sourceHandle: SHAPE_HANDLE_IDS.sourceTop,
-        targetHandle: SHAPE_HANDLE_IDS.target,
-        deletable: canEdit,
-        selectable: canEdit,
-        data: { connector },
-      })),
-    [connectors, canEdit],
-  )
+  const connectorEdges = useMemo<Array<ConnectorEdgeType>>(() => {
+    const interactionLocked = isCanvasLocked(canEdit, canvasLocked)
+    return connectors.map((connector) => ({
+      id: connector.id,
+      type: 'connector',
+      source: connector.sourceShapeId,
+      target: connector.targetShapeId,
+      // A shape node has FOUR source handles (shape-src-top/right/bottom/
+      // left) and one target handle (shape-tgt). React Flow's own
+      // sourceX/Y-resolution needs a concrete handle id whenever a node
+      // has more than one handle of that type, or it silently declines to
+      // render the edge at all — even though ConnectorEdge ignores
+      // React Flow's sourceX/Y entirely and derives geometry itself via
+      // useInternalNode (FR-031a). The specific side is irrelevant; any
+      // valid handle id satisfies the resolver.
+      sourceHandle: SHAPE_HANDLE_IDS.sourceTop,
+      targetHandle: SHAPE_HANDLE_IDS.target,
+      deletable: canEdit && !canvasLocked,
+      selectable: !interactionLocked,
+      // Only relationship lines reconnect; connectors keep their shape ends.
+      reconnectable: false,
+      data: { connector },
+    }))
+  }, [connectors, canEdit, canvasLocked])
 
   // FR-019a: keyboard-focused shape (creation-order traversal), distinct
   // from React Flow's own `selected` state. Deliberately NOT part of the
@@ -3450,7 +3873,7 @@ function ReactFlowWhiteboardInner({
   // keyboard-driven select and a mouse-driven one are indistinguishable to
   // every other consumer (NodeResizer visibility, ShapeStyleControls, etc).
   useEffect(() => {
-    if (!canEdit || isPublic) return
+    if (!canEdit || isPublic || canvasLocked) return
 
     function selectedShapeNodes() {
       return reactFlowInstance
@@ -3659,6 +4082,7 @@ function ReactFlowWhiteboardInner({
   }, [
     canEdit,
     isPublic,
+    canvasLocked,
     reactFlowInstance,
     reactFlowStoreApi,
     requestLabelEdit,
@@ -3739,6 +4163,53 @@ function ReactFlowWhiteboardInner({
     })
   }, [nodes, nodesInitialized, emitPositionUpdate, reactFlowInstance])
 
+  // Headless render framing (MCP board images): once React Flow has measured
+  // every node, wait for its own mount `fitView` to settle, then set the
+  // viewport from the planned frame and report it. Runs once.
+  const framedRef = useRef(false)
+  useEffect(() => {
+    if (!renderFraming || framedRef.current) return
+    if (!nodesInitialized && reactFlowInstance.getNodes().length > 0) return
+    const wrapper = canvasWrapperRef.current
+    if (!wrapper) return
+    const timer = window.setTimeout(() => {
+      framedRef.current = true
+      const { width, height } = wrapper.getBoundingClientRect()
+      const rects = new Map<
+        string,
+        { x: number; y: number; width: number; height: number }
+      >()
+      for (const node of reactFlowInstance.getNodes()) {
+        if (node.type === 'comment') continue
+        const w = node.measured?.width ?? node.width ?? 0
+        const h = node.measured?.height ?? node.height ?? 0
+        if (w <= 0 || h <= 0) continue
+        rects.set(node.id, {
+          x: node.position.x,
+          y: node.position.y,
+          width: w,
+          height: h,
+        })
+      }
+      const plan = planFrame({
+        mode: renderFraming.mode,
+        focusIds: renderFraming.focusIds,
+        tile: renderFraming.tile,
+        rects,
+        viewport: { width, height },
+      })
+      if (!('error' in plan)) {
+        void reactFlowInstance.setViewport({
+          x: -plan.camera.x * plan.camera.zoom,
+          y: -plan.camera.y * plan.camera.zoom,
+          zoom: plan.camera.zoom,
+        })
+      }
+      renderFraming.onFramed(plan)
+    }, 150)
+    return () => window.clearTimeout(timer)
+  }, [renderFraming, nodesInitialized, reactFlowInstance])
+
   // Build zoom controls and expose to parent once on mount
   useEffect(() => {
     if (onZoomControlsReady) {
@@ -3751,7 +4222,10 @@ function ReactFlowWhiteboardInner({
             { duration: 200 },
           ),
         fitToScreen: () =>
-          reactFlowInstance.fitView({ duration: 200, padding: 0.2 }),
+          reactFlowInstance.fitView({
+            duration: 200,
+            padding: DOCK_FIT_PADDING,
+          }),
       }
       onZoomControlsReady(controls)
     }
@@ -3781,7 +4255,7 @@ function ReactFlowWhiteboardInner({
   // failure (FR-1, FR-3, FR-5), matching handleAreaDragStop's precedent.
   const handleNodeDragStop = useCallback(
     (
-      _event: React.MouseEvent,
+      _event: MouseEvent | TouchEvent,
       node: TableNodeType,
       draggedNodes?: Array<TableNodeType>,
     ) => {
@@ -3850,6 +4324,7 @@ function ReactFlowWhiteboardInner({
             const result = await updateTablePositionsBulk({
               data: {
                 whiteboardId,
+                batchKind: 'bulk-move',
                 positions: dragged.map((d) => ({
                   id: d.id,
                   positionX: d.position.x,
@@ -3868,9 +4343,7 @@ function ReactFlowWhiteboardInner({
             // the outcome + any toast).
             if (tableDragSeqRef.current !== mySeq) return
             console.error('Failed to persist multi-drag positions:', err)
-            toast.error(
-              'The move could not be saved — your changes have been reverted.',
-            )
+            toast.error(t('whiteboard.board.moveFailed'))
             if (previousPositions.length > 0) {
               setNodes((prev) => applyBulkPositions(prev, previousPositions))
               patchWhiteboardTablePositions(previousPositions)
@@ -3960,6 +4433,7 @@ function ReactFlowWhiteboardInner({
       patchWhiteboardTablePositions,
       setNodes,
       triggerSessionExpired,
+      t,
     ],
   )
 
@@ -4008,10 +4482,22 @@ function ReactFlowWhiteboardInner({
           { duration: 200 },
         ),
       fitToScreen: () =>
-        reactFlowInstance.fitView({ duration: 200, padding: 0.2 }),
+        reactFlowInstance.fitView({ duration: 200, padding: DOCK_FIT_PADDING }),
     }),
     [reactFlowInstance],
   )
+
+  // Locking clears the selection and disarms any draw tool, so nothing selected
+  // before the lock can still be resized or deleted through React Flow's own
+  // keyboard handling.
+  const toggleCanvasLock = useCallback(() => {
+    if (!canvasLocked) {
+      reactFlowStoreApi.getState().unselectNodesAndEdges()
+      keyboardSelectionOrderRef.current = []
+      setActiveTool((tool) => (isDrawGestureTool(tool) ? 'select' : tool))
+    }
+    setCanvasLocked(!canvasLocked)
+  }, [canvasLocked, reactFlowStoreApi])
 
   // Export diagram as image (Issue #104) — captures the full diagram at its
   // natural bounds via html-to-image, independent of the current pan/zoom.
@@ -4074,8 +4560,70 @@ function ReactFlowWhiteboardInner({
     [queryClient, whiteboardId, getNodes],
   )
 
+  // Tables a 檔案定義表 export covers, for the Export schema dialog's count.
+  // The canvas owns the live selection (this component's `nodes` carry no
+  // `selected` flag), so the count reads selectedSqlTableIds.
+  const definitionTables = useMemo(() => {
+    const selected = new Set(selectedSqlTableIds)
+    return countDefinitionTables(
+      nodes.map((node) => ({ ...node, selected: selected.has(node.id) })),
+    )
+  }, [nodes, selectedSqlTableIds])
+
+  // Export the schema as Excel / JSON / XML (tables, columns, relationships)
+  // or as 檔案定義表 workbooks (one per selected table, else all tables).
+  // Reads the live React Flow nodes and edges — the same source the DDL
+  // export uses — so the file matches what is on screen.
+  const handleExportSchema = useCallback(
+    async (options: SchemaExportOptions) => {
+      const cachedWhiteboard = queryClient.getQueryData([
+        'whiteboard',
+        whiteboardId,
+      ])
+      const cached =
+        cachedWhiteboard && !isUnauthorizedError(cachedWhiteboard)
+          ? (cachedWhiteboard as { name?: string; projectId?: string })
+          : undefined
+      const whiteboardName = cached?.name
+      if (options.format === 'definition') {
+        // C1 (系統名稱) is the project's name: from the navigator's cached
+        // tree when loaded, else from the board's own project, fetched now.
+        let projectName = findProjectNameOfWhiteboard(
+          queryClient.getQueryData(['projects', 'tree']),
+          whiteboardId,
+        )
+        if (projectName === undefined && cached?.projectId) {
+          const projectId = cached.projectId
+          try {
+            const project = await queryClient.fetchQuery({
+              queryKey: ['project', projectId],
+              queryFn: () => getProject({ data: projectId }),
+              staleTime: 1000 * 30,
+            })
+            if ('name' in project) projectName = project.name
+          } catch {
+            // The export still runs; C1 stays blank.
+          }
+        }
+        const file = buildTableDefinitionExport(
+          getNodes(),
+          projectName,
+          whiteboardName,
+        )
+        if (file) downloadDefinitionExport(file)
+        return
+      }
+      const schema = buildSchemaExport(getNodes(), getEdges(), whiteboardName)
+      downloadSchema(schema, {
+        headerLocale: options.headerLocale,
+        format: options.format,
+      })
+    },
+    [queryClient, whiteboardId, getNodes, getEdges],
+  )
+
   return (
-    <WhiteboardPermissionsProvider value={{ canEdit }}>
+    <WhiteboardPermissionsProvider value={{ canEdit, canvasLocked }}>
       <div
         style={{
           display: 'flex',
@@ -4084,53 +4632,6 @@ function ReactFlowWhiteboardInner({
           height: '100%',
         }}
       >
-        {/* Toolbar — owned by ReactFlowWhiteboardInner so auto-layout orchestrator can control it.
-          Hidden in zen mode, and entirely on the public read-only path (GH #109). */}
-        {!isZenMode && !isPublic && (
-          <Toolbar
-            whiteboardId={whiteboardId}
-            tables={toolbarTables as any}
-            onCreateTable={onCreateTable}
-            onCreateRelationship={onCreateRelationship}
-            onImportSql={onImportSql}
-            tableCount={nodes.length}
-            // No isPublic guard needed: this whole Toolbar is already behind
-            // `!isPublic` above.
-            //
-            // A plain click carries no drop point, so the viewport centre is
-            // computed here. It must be computed, not left undefined: an
-            // unpositioned reference row lands on the off-canvas sentinel
-            // (-99999) that table nodes escape through a measure-then-place
-            // effect reference nodes do not run — so it would render nowhere.
-            onAddReference={(dropPoint) =>
-              setPendingReference({
-                mode: 'create',
-                dropPoint: dropPoint ?? viewportCentre(),
-                pendingDeleteCount: 0,
-              })
-            }
-            onAutoLayoutClick={() => handleAutoLayoutClick(nodes.length)}
-            isAutoLayoutRunning={isAutoLayoutRunning}
-            zoomControls={toolbarZoomControls}
-            currentZoom={viewport.zoom}
-            showMode={showMode}
-            onShowModeChange={setShowMode}
-            onZenModeToggle={toggleZenMode}
-            onOpenSearch={() => setSearchOpen(true)}
-            onOpenHistory={onOpenHistory}
-            onOpenComments={onOpenComments}
-            commentUnreadCount={commentUnreadCount}
-            mcpEndpointUrl={
-              mcpEndpointUrl && !isUnauthorizedError(mcpEndpointUrl)
-                ? mcpEndpointUrl
-                : undefined
-            }
-            onExport={handleExport}
-            canExport={nodes.length > 0}
-            viewerRole={viewerRole}
-          />
-        )}
-
         {/* Cmd/Ctrl+K search palette — jump the canvas to a table or column */}
         <WhiteboardSearch
           open={searchOpen}
@@ -4150,7 +4651,23 @@ function ReactFlowWhiteboardInner({
             targets={referenceTargets}
             isLoading={isLoadingTargets}
             initial={pendingReference.initial}
-            pendingDeleteCount={pendingReference.pendingDeleteCount}
+            computeDeleteCount={
+              pendingReference.mode === 'retarget' && pendingReference.tableId
+                ? (selection) => {
+                    const reference = tableReferences.find(
+                      (r) => r.table.id === pendingReference.tableId,
+                    )
+                    if (!reference) return 0
+                    return countRetargetDeletes({
+                      tableId: reference.table.id,
+                      stubs: reference.columns,
+                      edges,
+                      currentSourceTableId: reference.table.sourceTableId,
+                      selection,
+                    })
+                  }
+                : undefined
+            }
             onConfirm={(selection) => {
               if (pendingReference.mode === 'retarget') {
                 if (pendingReference.tableId) {
@@ -4180,12 +4697,63 @@ function ReactFlowWhiteboardInner({
         />
 
         <div ref={canvasWrapperRef} style={{ position: 'relative', flex: 1 }}>
-          {isPublic ? (
+          {/* Floating dock — owned by ReactFlowWhiteboardInner so the auto-layout
+              orchestrator can control it. Hidden in zen mode, and entirely on
+              the public read-only path (GH #109). */}
+          {!isZenMode && !isPublic && (
+            <Toolbar
+              whiteboardId={whiteboardId}
+              tables={toolbarTables}
+              onCreateTable={onCreateTable}
+              onCreateRelationship={onCreateRelationship}
+              onImportSql={onImportSql}
+              tableCount={nodes.length}
+              // A plain click carries no drop point, so the viewport centre is
+              // computed here. It must be computed, not left undefined: an
+              // unpositioned reference row lands on the off-canvas sentinel
+              // (-99999) that table nodes escape through a measure-then-place
+              // effect reference nodes do not run — so it would render nowhere.
+              onAddReference={(dropPoint) =>
+                setPendingReference({
+                  mode: 'create',
+                  dropPoint: dropPoint ?? viewportCentre(),
+                })
+              }
+              onAutoLayoutClick={() => handleAutoLayoutClick(nodes.length)}
+              isAutoLayoutRunning={isAutoLayoutRunning}
+              zoomControls={toolbarZoomControls}
+              currentZoom={viewport.zoom}
+              canvasLocked={canvasLocked}
+              onToggleCanvasLock={toggleCanvasLock}
+              activeTool={activeTool}
+              onSelectTool={setActiveTool}
+              canComment={canComment}
+              showMode={showMode}
+              onShowModeChange={setShowMode}
+              onZenModeToggle={toggleZenMode}
+              onOpenSearch={() => setSearchOpen(true)}
+              onOpenHistory={onOpenHistory}
+              onOpenComments={onOpenComments}
+              commentUnreadCount={commentUnreadCount}
+              mcpEndpointUrl={
+                mcpEndpointUrl && !isUnauthorizedError(mcpEndpointUrl)
+                  ? mcpEndpointUrl
+                  : undefined
+              }
+              onExport={handleExport}
+              onExportSchema={handleExportSchema}
+              definitionTables={definitionTables}
+              canExport={nodes.length > 0}
+              viewerRole={viewerRole}
+            />
+          )}
+
+          {renderFraming ? null : isPublic ? (
             // Read-only shared-view indicator (GH #109) — replaces the
             // collaboration connection indicator, which is meaningless here
             // since no Socket.IO connection is ever opened on this path.
             <div className="absolute left-4 top-4 z-10 rounded-md border bg-background/90 px-3 py-1.5 text-sm font-medium text-muted-foreground shadow-sm backdrop-blur-sm">
-              Read-only &middot; Shared view
+              {t('whiteboard.board.sharedView')}
             </div>
           ) : (
             <ConnectionStatusIndicator connectionState={connectionState} />
@@ -4197,11 +4765,11 @@ function ReactFlowWhiteboardInner({
               variant="outline"
               size="sm"
               onClick={exitZenMode}
-              title="Exit Zen Mode (z)"
+              title={t('whiteboard.board.exitZenHint')}
               className="absolute bottom-4 right-4 z-10"
             >
               <Minimize2 className="mr-2 h-4 w-4" />
-              Exit Zen
+              {t('whiteboard.board.exitZen')}
             </Button>
           )}
           {deletingReferenceId &&
@@ -4244,14 +4812,21 @@ function ReactFlowWhiteboardInner({
               onCancel={() => setDeletingTableId(null)}
             />
           )}
-          <ShapeToolPalette
-            activeTool={activeTool}
-            onSelectTool={setActiveTool}
-            canEdit={canEdit}
-            canComment={canComment}
-            isPublic={isPublic}
-          />
-          <ForceFullDetailContext.Provider value={forceFullDetailForExport}>
+          {selectedSqlTableIds.length >= 2 && (
+            <div
+              className="absolute bottom-20 left-1/2 z-20 -translate-x-1/2 rounded-lg border bg-background/95 p-2 shadow-lg backdrop-blur-sm"
+              data-testid="selected-tables-actions"
+            >
+              <Button size="sm" onClick={openSelectedTablesSql}>
+                {t('whiteboard.board.generateSql', {
+                  count: selectedSqlTableIds.length,
+                })}
+              </Button>
+            </div>
+          )}
+          <ForceFullDetailContext.Provider
+            value={forceFullDetailForExport || renderFraming !== undefined}
+          >
             <ReactFlowCanvas
               initialNodes={nodes}
               initialEdges={edges}
@@ -4272,7 +4847,6 @@ function ReactFlowWhiteboardInner({
                       setPendingReference({
                         mode: 'create',
                         dropPoint,
-                        pendingDeleteCount: 0,
                       })
               }
               areaNodes={areaNodes}
@@ -4293,7 +4867,7 @@ function ReactFlowWhiteboardInner({
               // socket emit + rollback on error). Before this the key only
               // touched React Flow's internal copy, so the row survived and
               // the line reappeared on the next table drag.
-              onRelationshipDelete={relationshipMutations.deleteRelationship}
+              onRelationshipDelete={deleteRelationshipUnlocked}
               // Part A (2026-08-31 tactical plan, symptom 1): the veto in
               // ReactFlowCanvas's onBeforeDelete now also requires the
               // WHITEBOARD socket to be live, not just a handler being
@@ -4304,14 +4878,22 @@ function ReactFlowWhiteboardInner({
               // refused click.
               canDeleteRelationships={connectionState === 'connected'}
               onRelationshipDeleteRefused={() =>
-                toast.error(NOT_CONNECTED_TOAST_MESSAGE)
+                toast.error(tError(t, NOT_CONNECTED_TOAST_MESSAGE))
               }
               activeTool={activeTool}
               onDrawCommit={handleDrawCommit}
               onDrawDisarm={handleDrawDisarm}
               onConnect={handleConnect}
+              onReconnect={
+                canEdit && !isPublic
+                  ? handleRelationshipEndReconnect
+                  : undefined
+              }
               onNodeDragStop={handleNodeDragStop}
-              nodesDraggable={nodesDraggable}
+              onSelectionChange={handleSqlTableSelectionChange}
+              onNodeClick={handleTableNodeClick}
+              nodesDraggable={nodesDraggable && !canvasLocked}
+              interactive={!canvasLocked}
               // D-2: panOnDrag is a single derived expression composing the
               // pre-existing isColumnDragging flag with the new draw-armed
               // state — never two separate writers (tech-spec §8).
@@ -4322,12 +4904,13 @@ function ReactFlowWhiteboardInner({
               showControls={showControls}
               showBackground={true}
               fitViewOptions={{
-                padding: 0.2,
+                padding: isPublic ? 0.2 : DOCK_FIT_PADDING,
                 includeHiddenNodes: false,
               }}
               relationsPreviewTableId={relationsPreviewTableId}
               onPaneClick={(event) => {
                 setRelationsPreviewTableId(null)
+                fieldWindowActions.dismissUnpinned()
                 // A pane click deselects everything (React Flow's own
                 // resetSelectedElements) — release the "just created"
                 // forced-selection override too, or the next unrelated
@@ -4343,14 +4926,25 @@ function ReactFlowWhiteboardInner({
               }}
               focusRequestTableId={focusRequestTableId}
               focusRequestToken={focusRequestToken}
+              initialFocusTableId={focusTableId}
+              onInitialFocusApplied={handleInitialFocusApplied}
               keyboardFocusedShapeId={focusedShapeId}
             />
           </ForceFullDetailContext.Provider>
+          {sqlPlan && (
+            <SelectedTablesSqlDialog
+              plan={sqlPlan}
+              open={true}
+              onOpenChange={(open) => {
+                if (!open) setSqlPlan(null)
+              }}
+            />
+          )}
           {/* In-app performance tracker (GH #121 follow-up) — Record/Stop ->
               JSON report. Gated by `?perf=1` or Ctrl+Shift+P (usePerfTrackerEnabled),
               and intentionally ships in production so real-hardware numbers can
               be captured on the prod bundle. */}
-          {perfEnabled && <PerfTrackerPanel />}
+          {perfEnabled && <ReactFlowPerfTrackerPanel />}
 
           {/* New free-point comment dialog (GH #110) — opened after a
               placement click; body cannot be empty per createCommentSchema,
@@ -4366,7 +4960,7 @@ function ReactFlowWhiteboardInner({
           >
             <DialogContent className="sm:max-w-sm">
               <DialogHeader>
-                <DialogTitle>New comment</DialogTitle>
+                <DialogTitle>{t('whiteboard.board.newComment')}</DialogTitle>
               </DialogHeader>
               <Textarea
                 autoFocus
@@ -4374,7 +4968,7 @@ function ReactFlowWhiteboardInner({
                 onChange={(e) =>
                   setPendingCommentBody(e.target.value.slice(0, 2000))
                 }
-                placeholder="Add a comment..."
+                placeholder={t('whiteboard.board.commentPlaceholder')}
                 className="min-h-24"
               />
               <DialogFooter>
@@ -4385,7 +4979,7 @@ function ReactFlowWhiteboardInner({
                     setPendingCommentBody('')
                   }}
                 >
-                  Cancel
+                  {t('common.cancel')}
                 </Button>
                 <Button
                   disabled={pendingCommentBody.trim().length === 0}
@@ -4401,11 +4995,18 @@ function ReactFlowWhiteboardInner({
                     setPendingCommentBody('')
                   }}
                 >
-                  Comment
+                  {t('whiteboard.board.commentSubmit')}
                 </Button>
               </DialogFooter>
             </DialogContent>
           </Dialog>
+
+          <FieldWindows
+            fieldWindows={fieldWindows}
+            items={fieldWindowItems}
+            flow={reactFlowInstance}
+            tables={tourTables}
+          />
 
           {/* Focus View Overlay — read-only sub-canvas for the selected table + 1-hop neighbors */}
           <TableFocusOverlay
@@ -4427,12 +5028,16 @@ function ReactFlowWhiteboardInner({
           >
             <DialogContent className="sm:max-w-sm">
               <DialogHeader>
-                <DialogTitle>Set Relationship Cardinality</DialogTitle>
+                <DialogTitle>
+                  {t('whiteboard.board.cardinalityTitle')}
+                </DialogTitle>
               </DialogHeader>
 
               <div className="py-4 space-y-4">
                 <div className="space-y-2">
-                  <Label htmlFor="cardinality-select">Cardinality</Label>
+                  <Label htmlFor="cardinality-select">
+                    {t('whiteboard.board.cardinality')}
+                  </Label>
                   <Select
                     value={selectedCardinality}
                     onValueChange={(value) =>
@@ -4440,24 +5045,28 @@ function ReactFlowWhiteboardInner({
                     }
                   >
                     <SelectTrigger id="cardinality-select">
-                      <SelectValue placeholder="Select cardinality" />
+                      <SelectValue
+                        placeholder={t('whiteboard.board.selectCardinality')}
+                      />
                     </SelectTrigger>
                     <SelectContent>
                       {CARDINALITY_OPTIONS.map((option) => (
-                        <SelectItem key={option.value} value={option.value}>
-                          {option.label}
+                        <SelectItem key={option} value={option}>
+                          {t(`whiteboard.cardinality.${option}`)}
                         </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="relationship-label">Label (optional)</Label>
+                  <Label htmlFor="relationship-label">
+                    {t('whiteboard.board.labelOptional')}
+                  </Label>
                   <Input
                     id="relationship-label"
                     value={pendingLabel}
                     onChange={(e) => setPendingLabel(e.target.value)}
-                    placeholder="e.g. has many, belongs to"
+                    placeholder={t('whiteboard.board.labelPlaceholder')}
                     maxLength={255}
                   />
                 </div>
@@ -4465,9 +5074,11 @@ function ReactFlowWhiteboardInner({
 
               <DialogFooter>
                 <Button variant="outline" onClick={handleCardinalityCancel}>
-                  Cancel
+                  {t('common.cancel')}
                 </Button>
-                <Button onClick={handleCardinalityConfirm}>Create</Button>
+                <Button onClick={handleCardinalityConfirm}>
+                  {t('common.create')}
+                </Button>
               </DialogFooter>
             </DialogContent>
           </Dialog>
@@ -4490,6 +5101,7 @@ export function ReactFlowWhiteboard({
   focusTableId,
   viewerRole = null,
   isPublic = false,
+  renderFraming,
   data,
   onCreateTable,
   onCreateRelationship,
@@ -4502,6 +5114,16 @@ export function ReactFlowWhiteboard({
   onCommentsChange,
   onCommentActionsReady,
 }: ReactFlowWhiteboardProps) {
+  const t = useT()
+  const queryClient = useQueryClient()
+  // Stable, so the query result keeps its identity between renders.
+  // A read-only mount (the history preview) shares the live board's query
+  // client and id, so it must not touch the live board's pending rows.
+  const selectBoardWithPending = useBoardSelectWithPending(
+    queryClient,
+    whiteboardId,
+    !isPublic,
+  )
   // Fetch whiteboard data with tables — disabled on the public read-only
   // path (GH #109): that path never has an authenticated session, and
   // getWhiteboardWithDiagram/getWhiteboardRelationships are both
@@ -4516,8 +5138,12 @@ export function ReactFlowWhiteboard({
   } = useQuery({
     queryKey: ['whiteboard', whiteboardId],
     queryFn: async () => {
+      // Every start counts, restarts included (see noteBoardReloadStart).
+      noteBoardReloadStart(queryClient, whiteboardId)
       return await getWhiteboardWithDiagram({ data: whiteboardId })
     },
+    // A created table stays visible over a reload that does not carry it yet.
+    select: selectBoardWithPending,
     staleTime: 1000 * 60 * 5, // 5 minutes
     enabled: !isPublic,
   })
@@ -4545,10 +5171,7 @@ export function ReactFlowWhiteboard({
     // it arrives inside `.tables`. Filter those out here — they render through
     // the `externalTable` node type instead, and feeding one to TableNode
     // would offer editing affordances that cannot reach the file that owns it.
-    const referenceIds = new Set(
-      whiteboardData.tableReferences.map((r) => r.table.id),
-    )
-    const tables = whiteboardData.tables.filter((t) => !referenceIds.has(t.id))
+    const tables = getBoardTables(whiteboardData)
 
     if (tables.length === 0) {
       console.log('ReactFlowWhiteboard: No tables data or empty array')
@@ -4593,7 +5216,9 @@ export function ReactFlowWhiteboard({
   if (isLoadingWhiteboard || isLoadingRelationships) {
     return (
       <div className="flex items-center justify-center h-full">
-        <div className="text-muted-foreground">Loading diagram...</div>
+        <div className="text-muted-foreground">
+          {t('whiteboard.board.loading')}
+        </div>
       </div>
     )
   }
@@ -4615,7 +5240,9 @@ export function ReactFlowWhiteboard({
     }
     return (
       <div className="flex items-center justify-center h-full">
-        <div className="text-destructive">Failed to load whiteboard</div>
+        <div className="text-destructive">
+          {t('whiteboard.board.loadFailed')}
+        </div>
       </div>
     )
   }
@@ -4638,6 +5265,7 @@ export function ReactFlowWhiteboard({
         focusTableId={focusTableId}
         viewerRole={viewerRole}
         isPublic={isPublic}
+        renderFraming={isPublic ? renderFraming : undefined}
         collaborationEnabled={!isPublic}
         onCreateTable={onCreateTable}
         onCreateRelationship={onCreateRelationship}

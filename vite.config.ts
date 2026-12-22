@@ -5,13 +5,13 @@ import viteReact from '@vitejs/plugin-react'
 import viteTsConfigPaths from 'vite-tsconfig-paths'
 import tailwindcss from '@tailwindcss/vite'
 import { version } from './package.json'
-import { APP_IMG_CSP } from './src/lib/csp'
 import { readDevEnv } from './src/lib/dev-env'
 import { socketIoDevPort } from './src/lib/dev-ports'
 import {
   assertDeploymentOriginsOrExit,
   devExposureWarnings,
 } from './src/lib/net/origins'
+import { stampPeerIp } from './src/lib/net/proxy'
 import type { Plugin } from 'vite'
 
 /**
@@ -105,11 +105,41 @@ const SOCKET_IO_DEV_PORT = socketIoDevPort(
 
 const ATTACHMENT_CSP = "sandbox; default-src 'none'"
 
+/**
+ * Dev counterpart of the peer stamp in server.prod.ts: records the TCP peer
+ * address (overwriting any client value) so a request built in Nitro's worker
+ * still knows its peer.
+ */
+function peerIpPlugin(): Plugin {
+  return {
+    name: 'peer-ip-header',
+    // Nitro's dev middleware answers the request without calling next(), so a
+    // plugin that registers after it never runs. 'pre' registers this first.
+    enforce: 'pre',
+    configureServer(viteDevServer) {
+      viteDevServer.middlewares.use((req, _res, next) => {
+        stampPeerIp(req)
+        next()
+      })
+    },
+  }
+}
+
 const config = defineConfig({
+  ...(process.env.VITE_CACHE_DIR
+    ? { cacheDir: process.env.VITE_CACHE_DIR }
+    : {}),
   define: {
     __APP_VERSION__: JSON.stringify(version),
   },
   server: {
+    // E2E_FREEZE_SOURCE is set by playwright.config.ts for the per-worker dev
+    // stacks. A source edit during a run (a developer, or another agent in the
+    // same working tree) otherwise makes every worker's Vite server HMR-update
+    // or fully reload the open page mid-test.
+    // Only the watcher is off: `hmr: false` too makes the page remount once
+    // after hydration, which swallows the first click on the navigator drawer.
+    ...(process.env.E2E_FREEZE_SOURCE ? { watch: null } : {}),
     proxy: {
       '/socket.io': {
         target: `http://localhost:${SOCKET_IO_DEV_PORT}`,
@@ -128,16 +158,14 @@ const config = defineConfig({
     tanstackStart({
       router: {
         routeFileIgnorePattern:
-          '\\.(test|spec)\\.(ts|tsx)$|^(auth|collaboration|columns|folders|permissions|projects|relationships|tables|whiteboards)\\.ts$',
+          '\\.(test|spec)\\.(ts|tsx)$|^(auth|collaboration|columns|folders|permissions|projects|whiteboards)\\.ts$',
       },
     }),
     nitro({
       preset: 'node_middleware',
-      // Images may only come from this site (or data:/blob: URLs the canvas and ERD pages make),
-      // so a remote image in a note cannot reach out to a third-party host.
       routeRules: {
-        '/**': { headers: { 'Content-Security-Policy': APP_IMG_CSP } },
         // An attachment download keeps its own, stricter policy (DOWNLOAD_SECURITY_HEADERS).
+        // Every other response gets the policy server.prod.ts sets.
         '/api/issue-attachments/**': {
           headers: { 'Content-Security-Policy': ATTACHMENT_CSP },
         },
@@ -158,6 +186,7 @@ const config = defineConfig({
     }),
     viteReact(),
     socketIOPlugin(),
+    peerIpPlugin(),
   ],
 })
 

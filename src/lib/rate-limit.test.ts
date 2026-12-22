@@ -4,13 +4,18 @@
 // extraction (W2 + W5 fixes) used by src/routes/oauth/register.ts and
 // src/routes/api/collab-token.ts.
 
+import { createServer } from 'node:http'
+import { NodeRequest } from 'srvx/node'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createFixedWindowRateLimiter,
   createTokenBucketRateLimiter,
   extractClientIp,
+  overflowShardIndex,
   resetSharedEdgeWarning,
 } from './rate-limit'
+import { PEER_IP_HEADER, stampPeerIp } from './net/proxy'
+import type { IncomingMessage } from 'node:http'
 
 /** The address Caddy has on the stack network, listed in TRUSTED_PROXY_IPS. */
 const CADDY = '10.89.0.2'
@@ -118,6 +123,131 @@ describe('createFixedWindowRateLimiter', () => {
     limiter.reset()
     expect(limiter.check('2.2.2.2')).toBe(true)
   })
+
+  describe('bounded memory (audit F4)', () => {
+    afterEach(() => vi.useRealTimers())
+
+    it('never holds more than maxKeys keys', () => {
+      const limiter = createFixedWindowRateLimiter({
+        max: 5,
+        windowMs: 60_000,
+        maxKeys: 100,
+      })
+      for (let i = 0; i < 1000; i++) limiter.check(`ip-${i}`)
+      expect(limiter.size()).toBeLessThanOrEqual(100)
+    })
+
+    it('a blocked key stays blocked after 10,000+ new keys arrive', () => {
+      const limiter = createFixedWindowRateLimiter({
+        max: 2,
+        windowMs: 60_000,
+      })
+      limiter.check('victim')
+      limiter.check('victim')
+      expect(limiter.check('victim')).toBe(false)
+      for (let i = 0; i < 10_500; i++) limiter.check(`flood-${i}`)
+      expect(limiter.check('victim')).toBe(false)
+    })
+
+    it('a key at count == max is not evicted by a 10,000+ new-key flood', () => {
+      const limiter = createFixedWindowRateLimiter({
+        max: 2,
+        windowMs: 60_000,
+      })
+      limiter.check('spent')
+      limiter.check('spent') // count 2 == max: budget used up
+      for (let i = 0; i < 10_500; i++) limiter.check(`flood-${i}`)
+      expect(limiter.check('spent')).toBe(false)
+    })
+
+    it('a new legitimate key still gets its own window after under-limit keys fill the map', () => {
+      const limiter = createFixedWindowRateLimiter({
+        max: 2,
+        windowMs: 60_000,
+      })
+      for (let i = 0; i < 10_000; i++) limiter.check(`attacker-${i}`)
+      expect(limiter.size()).toBe(10_000)
+      expect(limiter.check('legit')).toBe(true)
+      expect(limiter.size()).toBe(10_000)
+      // Its own window: hits count against it, not a shared bucket.
+      expect(limiter.check('legit')).toBe(true)
+      expect(limiter.check('legit')).toBe(false)
+      expect(limiter.check('legit-2')).toBe(true)
+    })
+
+    it('evicts the least-recently-used unblocked entry, not a recently used one', () => {
+      const limiter = createFixedWindowRateLimiter({
+        max: 2,
+        windowMs: 60_000,
+        maxKeys: 3,
+      })
+      limiter.check('a')
+      limiter.check('b')
+      limiter.check('c')
+      limiter.check('a') // touch: a is now most recently used
+      limiter.check('d') // evicts b
+      expect(limiter.check('a')).toBe(false) // a kept its count (3 > 2)
+      expect(limiter.check('b')).toBe(true) // b was evicted, fresh window
+    })
+
+    it('with the map full of blocked keys, new keys land in overflow shards', () => {
+      const limiter = createFixedWindowRateLimiter({
+        max: 1,
+        windowMs: 60_000,
+        maxKeys: 4,
+      })
+      for (const k of ['b1', 'b2', 'b3', 'b4']) {
+        limiter.check(k)
+        expect(limiter.check(k)).toBe(false)
+      }
+      expect(limiter.size()).toBe(4)
+
+      const flood = 'flood-0'
+      const other = Array.from({ length: 200 }, (_, i) => `other-${i}`).find(
+        (k) => overflowShardIndex(k) !== overflowShardIndex(flood),
+      )!
+      expect(limiter.check(flood)).toBe(true)
+      expect(limiter.check(flood)).toBe(false)
+      // A key in a different shard is unaffected by the flooded shard.
+      expect(limiter.check(other)).toBe(true)
+      // Blocked entries were never evicted.
+      expect(limiter.check('b1')).toBe(false)
+      expect(limiter.size()).toBe(4)
+    })
+
+    it('deletes expired windows to make room before using shards', () => {
+      vi.useFakeTimers()
+      const limiter = createFixedWindowRateLimiter({
+        max: 1,
+        windowMs: 1000,
+        maxKeys: 2,
+      })
+      limiter.check('x')
+      limiter.check('x')
+      limiter.check('y')
+      limiter.check('y')
+      vi.advanceTimersByTime(1500)
+      expect(limiter.check('fresh')).toBe(true)
+      expect(limiter.size()).toBe(1)
+      expect(limiter.check('fresh')).toBe(false)
+    })
+
+    it('two addresses in the same IPv6 /64 share one window', () => {
+      const limiter = createFixedWindowRateLimiter({ max: 1, windowMs: 60_000 })
+      expect(limiter.check('2001:db8:1:2::1')).toBe(true)
+      expect(limiter.check('2001:db8:1:2:ffff::9')).toBe(false)
+      expect(limiter.check('2001:db8:1:3::1')).toBe(true)
+      expect(limiter.size()).toBe(2)
+    })
+
+    it('keys IPv4 and non-IP keys unchanged', () => {
+      const limiter = createFixedWindowRateLimiter({ max: 1, windowMs: 60_000 })
+      expect(limiter.check('1.2.3.4')).toBe(true)
+      expect(limiter.check('1.2.3.5')).toBe(true)
+      expect(limiter.check('unknown')).toBe(true)
+      expect(limiter.check('unknown')).toBe(false)
+    })
+  })
 })
 
 describe('createFixedWindowRateLimiter: memory is bounded', () => {
@@ -133,18 +263,6 @@ describe('createFixedWindowRateLimiter: memory is bounded', () => {
     vi.advanceTimersByTime(1500)
     limiter.check('fresh')
     expect(limiter.size()).toBe(1)
-  })
-
-  it('never holds more than maxKeys keys, dropping the oldest', () => {
-    const limiter = createFixedWindowRateLimiter({
-      max: 1,
-      windowMs: 60_000,
-      maxKeys: 100,
-    })
-    for (let i = 0; i < 10_000; i++) limiter.check('k' + i)
-    expect(limiter.size()).toBe(100)
-    expect(limiter.check('k9999')).toBe(false)
-    expect(limiter.check('k0')).toBe(true)
   })
 
   it('keeps a key that is still being hit when idle keys are dropped', () => {
@@ -446,5 +564,40 @@ describe('limiters under a clock that steps backwards (R22-1)', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('stampPeerIp', () => {
+  // Sends a real request and returns the extractClientIp() verdict on the web
+  // Request srvx builds from it, the way the dev server's Nitro layer does.
+  async function seenIp(stamp: (req: IncomingMessage) => void) {
+    let seen = ''
+    const server = createServer((req, res) => {
+      stamp(req)
+      const webReq = new NodeRequest({ req, res })
+      // Entries come from rawHeaders, as when the Request crosses to a worker.
+      seen = extractClientIp(
+        new Request(webReq.url, { headers: [...webReq.headers] }),
+      )
+      res.end()
+    })
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    const { port } = server.address() as { port: number }
+    await fetch(`http://127.0.0.1:${port}/`, {
+      headers: { [PEER_IP_HEADER]: '9.9.9.9' },
+    })
+    server.close()
+    return seen
+  }
+
+  it('a stamp on req.headers alone does not reach the web Request', async () => {
+    const ip = await seenIp((req) => {
+      req.headers[PEER_IP_HEADER] = req.socket.remoteAddress ?? ''
+    })
+    expect(ip).toBe('9.9.9.9')
+  })
+
+  it('stampPeerIp gives the web Request the real peer, replacing a forged value', async () => {
+    expect(await seenIp((req) => stampPeerIp(req))).toBe('127.0.0.1')
   })
 })

@@ -6,6 +6,13 @@
 
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 
+/** Where an attachment is uploaded. */
+export const ATTACHMENT_UPLOAD_PATH = '/api/issue-attachments'
+
+/** Largest upload body: the file plus its multipart framing. */
+export const MAX_ATTACHMENT_UPLOAD_BODY_BYTES =
+  MAX_ATTACHMENT_BYTES + 1024 * 1024
+
 /** Raster images that may render inline. Their type is verified by magic bytes. */
 export const INLINE_IMAGE_MIMES = [
   'image/png',

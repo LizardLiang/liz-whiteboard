@@ -26,6 +26,7 @@ import {
 } from '@/lib/server-functions'
 import { createColumnsFn } from '@/routes/api/columns'
 import { isUnauthorizedError } from '@/lib/auth/errors'
+import { mintClientBatchId } from '@/lib/schema-changelog/client-batch'
 
 export interface SqlImportSummary {
   tableCount: number
@@ -45,25 +46,34 @@ export class SqlImportSessionExpiredError extends Error {
   }
 }
 
-/** Same auto-layout options the toolbar's Auto Layout button uses. */
-function defaultLayoutOptions() {
-  return {
-    width: window.innerWidth,
-    height: window.innerHeight - 160,
-    linkDistance: 200,
-    chargeStrength: -1000,
-    collisionPadding: 50,
-    iterations: 300,
-    handleClusters: true,
-  }
-}
-
 export function useSqlImport(whiteboardId: string) {
   const queryClient = useQueryClient()
 
   const importDiagram = useCallback(
-    async (ast: DiagramAST): Promise<SqlImportSummary> => {
+    async (
+      ast: DiagramAST,
+      options?: {
+        /** Receives the positions and area bounds the layout pass wrote, so the caller can tell peers. */
+        onLayoutApplied?: (
+          positions: Array<{ id: string; x: number; y: number }>,
+          areas: Array<{
+            id: string
+            positionX: number
+            positionY: number
+            width: number
+            height: number
+          }>,
+        ) => void
+      },
+    ): Promise<SqlImportSummary> => {
       const { tables, relationships } = astToEntities(ast, whiteboardId)
+
+      // One id for the whole import: the change log shows its tables, columns
+      // and relationships as a single expandable entry.
+      const batch = {
+        batchId: mintClientBatchId(),
+        batchKind: 'sql-import' as const,
+      }
 
       const tableIdByName = new Map<string, string>()
       const columnIdByKey = new Map<string, string>() // `${tableName}.${columnName}`
@@ -71,7 +81,7 @@ export function useSqlImport(whiteboardId: string) {
 
       for (const entry of tables) {
         const createdTable = await createTable({
-          data: { ...entry.table, whiteboardId },
+          data: { ...entry.table, whiteboardId, ...batch },
         })
         if (isUnauthorizedError(createdTable)) {
           throw new SqlImportSessionExpiredError()
@@ -80,10 +90,13 @@ export function useSqlImport(whiteboardId: string) {
 
         if (entry.columns.length > 0) {
           const createdColumns = await createColumnsFn({
-            data: entry.columns.map((c) => ({
-              ...c,
-              tableId: createdTable.id,
-            })),
+            data: {
+              columns: entry.columns.map((c) => ({
+                ...c,
+                tableId: createdTable.id,
+              })),
+              ...batch,
+            },
           })
           if (isUnauthorizedError(createdColumns)) {
             throw new SqlImportSessionExpiredError()
@@ -129,6 +142,7 @@ export function useSqlImport(whiteboardId: string) {
             targetColumnId,
             cardinality: rel.cardinality,
             label: rel.label,
+            ...batch,
           },
         })
         if (isUnauthorizedError(createdRelationship)) {
@@ -153,9 +167,10 @@ export function useSqlImport(whiteboardId: string) {
         }),
       ])
 
-      // Trigger the existing (server-computed) auto-layout pass so imported
-      // tables don't overlap the existing diagram — reuses computeAutoLayout,
-      // the same primitive the toolbar's Auto Layout button calls.
+      // Trigger the server-computed auto-layout pass so imported tables don't
+      // overlap the existing diagram — computeAutoLayout runs the same Auto
+      // Layout engine (src/lib/auto-layout) the toolbar button uses, with a
+      // server-side size estimate instead of measured table sizes.
       // Server-side layout avoids racing this hook's own query invalidation
       // against whichever surface's client-side node state hasn't refetched
       // yet, since it recomputes positions directly from the freshly
@@ -163,15 +178,23 @@ export function useSqlImport(whiteboardId: string) {
       if (tables.length > 0) {
         try {
           const layoutResult = await computeAutoLayout({
-            data: { whiteboardId, options: defaultLayoutOptions() },
+            data: { whiteboardId },
           })
           if (!isUnauthorizedError(layoutResult)) {
+            options?.onLayoutApplied?.(
+              layoutResult.positions,
+              layoutResult.areas,
+            )
             await Promise.all([
               queryClient.invalidateQueries({
                 queryKey: ['whiteboard', whiteboardId],
               }),
               queryClient.invalidateQueries({
                 queryKey: ['whiteboard-page', whiteboardId],
+              }),
+              // The layout also resizes areas around their members.
+              queryClient.invalidateQueries({
+                queryKey: ['areas', whiteboardId],
               }),
             ])
           }

@@ -38,8 +38,9 @@
 // to avoid — and it would fail as "the click did nothing" with no hint why.
 import { execFileSync } from 'node:child_process'
 import { expect, test } from '@playwright/test'
-import { BASE_URL, E2E_VIEWER_USER, IDS } from './fixtures'
-import { signIn } from './helpers'
+import { settle, trackAcks } from './canvas-helpers'
+import { IDS } from './fixtures'
+import { openViewerPage } from './viewer-session'
 import type { Browser, Page } from '@playwright/test'
 
 const BOARD_URL = `/canvas/${IDS.canvasBoard}`
@@ -113,6 +114,7 @@ async function engine(page: Page): Promise<EngineState> {
 }
 
 async function openBoard(page: Page, url = BOARD_URL): Promise<EngineState> {
+  trackAcks(page)
   await page.goto(url)
   await page.waitForSelector('canvas')
   await page.waitForFunction(() => window.__canvasEngine !== undefined, null, {
@@ -188,11 +190,6 @@ async function focusBoard(page: Page) {
   await page.mouse.click(box.x + 40, box.y + 150)
 }
 
-/** Wait for the server ack that pushes the undo entry — see the file header. */
-async function settle(page: Page) {
-  await page.waitForTimeout(1500)
-}
-
 async function undo(page: Page) {
   await focusBoard(page)
   await page.keyboard.press('Control+z')
@@ -229,25 +226,10 @@ async function hoverElement(page: Page, id: string) {
  * session that should have had them.
  */
 async function loginAsViewer(browser: Browser): Promise<Page> {
-  const context = await browser.newContext({
-    baseURL: BASE_URL,
-    storageState: { cookies: [], origins: [] },
-  })
-  const page = await context.newPage()
-
-  await signIn(page, E2E_VIEWER_USER)
-
-  const deadline = Date.now() + 15_000
-  while (Date.now() < deadline) {
-    const cookies = await context.cookies()
-    if (cookies.some((c) => c.name === 'session_token' && c.value.length > 0)) {
-      const fresh = await context.newPage()
-      await page.close()
-      return fresh
-    }
-    await page.waitForTimeout(250)
-  }
-  throw new Error('viewer login failed: session_token cookie was never set')
+  // No form login here: global-setup.ts logs the viewer in once per stack and
+  // saves the session. A form login per test spent the login IP limiter (30
+  // per 15 min, one shared bucket per server process). See viewer-session.ts.
+  return openViewerPage(browser)
 }
 
 /**
@@ -894,14 +876,21 @@ test.describe('Ctrl+Arrow', () => {
       .poll(async () => (await engine(page)).elements.length)
       .toBe(before.elements.length + 2)
 
-    const created = nonConnectorsOf(await engine(page)).find(
+    // Settle, then read the element and the connector from ONE snapshot. The
+    // scene shows both under client ids until the server ack renames them,
+    // and the element and the connector's endpoint are renamed in separate
+    // updates: two reads either side of that name two different ids for the
+    // same new element.
+    await settle(page)
+    const after = await engine(page)
+    const created = nonConnectorsOf(after).find(
       (element) => !byId(before, element.id),
     )!
     // The same placement the click case produces: one gap to the right,
     // vertically centred on the source.
     expect(created.x).toBeGreaterThanOrEqual(source.x + source.width)
     expect(created.y).toBe(source.y)
-    expect(connectorsOf(await engine(page))[0].connector).toMatchObject({
+    expect(connectorsOf(after)[0].connector).toMatchObject({
       source: { kind: 'element', elementId: IDS.canvasRect },
       target: { kind: 'element', elementId: created.id },
     })

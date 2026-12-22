@@ -185,14 +185,14 @@ export async function storeIssueAttachment(input: {
              WHERE "issueId" IS NULL AND "boardId" = ? AND "sha256" = ? AND "createdById" = ?`,
           )
           .get(input.boardId, sha256, input.createdById)
-  ) as Row | undefined
+  )
   if (existing) {
     // A re-upload restarts the staged expiry clock, so a row the user is still
     // composing with is not swept.
     if (input.issueId === null) {
       db.prepare(
         'UPDATE "IssueAttachment" SET "createdAt" = ? WHERE "id" = ?',
-      ).run(nowMs(), existing.id as string)
+      ).run(nowMs(), existing.id)
     }
     return mapAttachment(existing)
   }

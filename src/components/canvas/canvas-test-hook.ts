@@ -26,14 +26,25 @@ import type {
   ScreenRect,
 } from '@/lib/canvas-engine/render'
 import type { CanvasTool } from './use-canvas-input'
+import type { CanvasTable } from '@/lib/canvas-engine/table'
 import {
   connectorBendRect,
   connectorEndpointRects,
   creationHandleRects,
   creationHandleTarget,
+  worldRectToScreen,
 } from '@/lib/canvas-engine/render'
+import {
+  selectionCells,
+  tableCellRects as tableCellRectsOf,
+} from '@/lib/canvas-engine/table'
 import { connectorPathOf } from '@/lib/canvas-engine/hit-test'
 import { bounds } from '@/lib/canvas-engine/scene'
+
+/** A fresh array of fresh points: the published path shares nothing with the engine. */
+function copyPath(path: ReadonlyArray<Point> | null): Array<Point> | null {
+  return path ? path.map((point) => ({ x: point.x, y: point.y })) : null
+}
 
 /** The shape a spec sees at `window.__canvasEngine`. */
 export interface CanvasEngineTestHook {
@@ -127,6 +138,15 @@ export interface CanvasEngineTestHook {
    */
   connectorPath: Array<Point> | null
   /**
+   * The WORLD-SPACE polyline the renderer draws for EVERY connector, keyed by
+   * element id; null for a connector with no drawable path.
+   *
+   * Published so a spec can measure every line on the board at once, without
+   * first clicking each one to select it. Resolved with `connectorPathOf`, the
+   * same function the renderer uses.
+   */
+  connectorPaths: Record<string, Array<Point> | null>
+  /**
    * What the connector being dragged RIGHT NOW would attach to, and the
    * normalised point on that element's border where it would land — or null
    * when releasing here would not attach to anything.
@@ -163,6 +183,40 @@ export interface CanvasEngineTestHook {
     from: number
     to: number
   }>
+  /**
+   * Every table's cell rectangles in canvas-relative screen pixels, keyed by
+   * element id, row-major.
+   *
+   * Published so a spec clicks the cell the renderer drew. Deriving a cell's
+   * screen position in the spec would mean re-deriving every row height and
+   * column width plus the camera — the same drift the other rect fields here
+   * exist to prevent.
+   */
+  tableCellRects: Record<
+    string,
+    Array<{ rowId: string; colId: string; rect: ScreenRect }>
+  >
+  /**
+   * The cells, row or column picked inside the selected table, or null. Cells
+   * are listed row-major so a spec asserts the picked range without
+   * re-deriving it from two corners.
+   */
+  tableSelection: {
+    tableId: string
+    kind: 'cells' | 'row' | 'col'
+    cells: Array<{ rowId: string; colId: string }>
+  } | null
+  /** What the pointer is over on the selected table beyond its cells, or null. */
+  tableAffordance: { tableId: string; kind: string } | null
+  /** The grabbers the pointer reveals on the selected table; `over` is the one it is on. */
+  tableGrips: {
+    tableId: string
+    rowId: string | null
+    colId: string | null
+    over: 'row' | 'col' | null
+  } | null
+  /** The table cell open for typing, or null. */
+  editingCell: { tableId: string; rowId: string; colId: string } | null
   tool: CanvasTool
   readOnly: boolean
 }
@@ -192,6 +246,13 @@ interface UseCanvasTestHookArgs {
   readOnly: boolean
 }
 
+const EMPTY_TABLE: CanvasTable = {
+  rows: [],
+  cols: [],
+  cells: {},
+  headerRow: false,
+}
+
 export function useCanvasTestHook({
   boardId,
   scene,
@@ -219,7 +280,7 @@ export function useCanvasTestHook({
         ? (scene.byId.get([...selection.ids][0]) ?? null)
         : null
     const connectorPath = selectedOnly?.connector
-      ? connectorPathOf(scene, selectedOnly)
+      ? copyPath(connectorPathOf(scene, selectedOnly))
       : null
     const connectorGrips = selectedOnly?.connector
       ? connectorEndpointRects(camera, connectorPath)
@@ -232,6 +293,24 @@ export function useCanvasTestHook({
       selectedOnly?.connector?.routing === 'curved'
         ? connectorBendRect(camera, connectorPath)
         : null
+
+    const connectorPaths: CanvasEngineTestHook['connectorPaths'] = {}
+    for (const element of scene.elements) {
+      if (element.connector) {
+        connectorPaths[element.id] = copyPath(connectorPathOf(scene, element))
+      }
+    }
+
+    const pickedTable = selection.tableSelection ?? null
+    const tableCellRects: CanvasEngineTestHook['tableCellRects'] = {}
+    for (const element of scene.elements) {
+      if (element.kind !== 'table') continue
+      tableCellRects[element.id] = tableCellRectsOf(element).map((cell) => ({
+        rowId: cell.rowId,
+        colId: cell.colId,
+        rect: worldRectToScreen(camera, cell.rect),
+      }))
+    }
 
     const published: CanvasEngineTestHook = {
       boardId,
@@ -248,17 +327,42 @@ export function useCanvasTestHook({
         : null,
       connectorEndpoints: connectorGrips,
       connectorBend,
-      // Already a fresh array of fresh points — `connectorPathOf` recomputes
-      // it from the current bounds every call and shares nothing with the
-      // scene — so unlike `elements` it needs no defensive copy to satisfy
-      // "a spec cannot corrupt the board it is measuring".
+      // Copied out, like `elements`: `connectorPathOf` shares its elbow paths
+      // with the route cache, and a spec must not be able to corrupt them.
       connectorPath,
+      connectorPaths,
       connectorAttach: selection.connectorAttach ?? null,
       // Copied out, like `elements`: the array on `selection` is the one the
       // renderer is holding, and a spec must not be able to mutate it.
       alignmentGuides: (selection.alignmentGuides ?? []).map((guide) => ({
         ...guide,
       })),
+      tableCellRects,
+      tableSelection: pickedTable
+        ? {
+            tableId: pickedTable.tableId,
+            kind: pickedTable.kind,
+            cells: selectionCells(
+              scene.byId.get(pickedTable.tableId)?.table ?? EMPTY_TABLE,
+              pickedTable,
+            ),
+          }
+        : null,
+      tableAffordance: selection.tableAffordance
+        ? {
+            tableId: selection.tableAffordance.tableId,
+            kind: selection.tableAffordance.affordance.kind,
+          }
+        : null,
+      tableGrips: selection.tableGrips
+        ? {
+            tableId: selection.tableGrips.tableId,
+            rowId: selection.tableGrips.rowId,
+            colId: selection.tableGrips.colId,
+            over: selection.tableGrips.over?.kind ?? null,
+          }
+        : null,
+      editingCell: selection.editing?.cell ?? null,
       tool,
       readOnly,
     }

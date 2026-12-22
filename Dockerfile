@@ -1,17 +1,21 @@
-FROM oven/bun:1
+# Pinned: the built react-dom 19.x bundle does not parse on Bun < 1.4.4.
+FROM oven/bun:1.4.4
 
 WORKDIR /app
 
 # ── Layer: dependencies (cached until lockfile changes) ──────────────────────
-# Note: not using --frozen-lockfile so the integration-test image builds even
-# when the working-tree lockfile is mid-development / not perfectly synced.
 COPY package.json bun.lock ./
-RUN bun install
+RUN bun install --frozen-lockfile
 
 # ── Layer: source ────────────────────────────────────────────────────────────
 COPY . .
 
 # ── Layer: Vite / Nitro build ────────────────────────────────────────────────
+# VITE_E2E_HOOKS=1 publishes window.__canvasEngine for Playwright
+# (src/components/canvas/canvas-test-hook.ts). Vite reads VITE_* at build time,
+# so it must be a build arg. Empty by default: production images omit the hook.
+ARG VITE_E2E_HOOKS=
+ENV VITE_E2E_HOOKS=$VITE_E2E_HOOKS
 RUN bun run build
 # Result: .output/ (Nitro middleware bundle + public assets)
 

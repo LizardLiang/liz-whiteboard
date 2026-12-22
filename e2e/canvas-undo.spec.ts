@@ -74,8 +74,9 @@
 //     undo — the pan is left alone, the content edit is reversed)
 import { execFileSync } from 'node:child_process'
 import { expect, test } from '@playwright/test'
-import { BASE_URL, E2E_VIEWER_USER, IDS, STORAGE_STATE } from './fixtures'
-import { signIn } from './helpers'
+import { settle, trackAcks } from './canvas-helpers'
+import { BASE_URL, IDS, STORAGE_STATE, markTourSeen } from './fixtures'
+import { openViewerPage } from './viewer-session'
 import type { Browser, Page } from '@playwright/test'
 
 const BOARD_URL = `/canvas/${IDS.canvasBoard}`
@@ -123,6 +124,7 @@ async function engine(page: Page): Promise<EngineState> {
 }
 
 async function openBoard(page: Page, url = BOARD_URL): Promise<EngineState> {
+  trackAcks(page)
   await page.goto(url)
   await page.waitForSelector('canvas')
   await page.waitForFunction(() => window.__canvasEngine !== undefined, null, {
@@ -221,32 +223,6 @@ async function focusBoard(page: Page) {
 }
 
 /**
- * Wait for a just-committed forward gesture (move/create/delete) to be
- * RECORDED, not merely rendered.
- *
- * A drag's destination, a freshly drawn element and a delete all update
- * `window.__canvasEngine`'s scene OPTIMISTICALLY, synchronously, before any
- * network round trip — exactly what canvas-board.spec.ts's own `.poll()`
- * calls after a drag observe. This suite's own undo/redo ENTRY, however, is
- * only pushed inside `recordCreate`/`recordUpdate`/`recordDelete`'s
- * `.then()` — after the server's ack resolves. Calling `undo()` between
- * those two moments finds an EMPTY stack and shows "Nothing left to undo."
- * — a toast that fades (sonner's default ~4s) long before a later
- * `getByText('Undid ...')` assertion's 10s timeout elapses, which is
- * exactly how this suite's own first run misread a pure timing race as
- * "Ctrl+Z does nothing at all". canvas-board.spec.ts's own "moves an
- * element ... survives a reload" test uses 800ms for the same underlying
- * race; this suite gives it a wider 1500ms margin because it chains MANY
- * more of these round trips per test (up to 4-5 recorded writes before a
- * single undo/redo call), so the same dev socket connection has strictly
- * more queued traffic ahead of any one of them by the time a later test in
- * this file runs.
- */
-async function settle(page: Page) {
-  await page.waitForTimeout(1500)
-}
-
-/**
  * Click empty canvas immediately before sending the shortcut, every time —
  * never rely on a preceding drag's own pointerdown-triggered
  * `containerRef.focus()` staying in effect. canvas-board.spec.ts's own
@@ -280,29 +256,10 @@ function captureSocketFrames(page: Page): Array<string> {
 
 /** Mirrors global-setup.ts's login flow — real form, cookie is ground truth. */
 async function loginAsViewer(browser: Browser): Promise<Page> {
-  // An EXPLICITLY empty storage state is load-bearing — see
-  // canvas-board.spec.ts's identical helper for the full rationale: without
-  // it, `browser.newContext()` inherits the config's ADMIN storageState and
-  // this test would silently assert "read-only" against an owner session.
-  const context = await browser.newContext({
-    baseURL: BASE_URL,
-    storageState: { cookies: [], origins: [] },
-  })
-  const page = await context.newPage()
-
-  await signIn(page, E2E_VIEWER_USER)
-
-  const deadline = Date.now() + 15_000
-  while (Date.now() < deadline) {
-    const cookies = await context.cookies()
-    if (cookies.some((c) => c.name === 'session_token' && c.value.length > 0)) {
-      const fresh = await context.newPage()
-      await page.close()
-      return fresh
-    }
-    await page.waitForTimeout(250)
-  }
-  throw new Error('viewer login failed: session_token cookie was never set')
+  // No form login here: global-setup.ts logs the viewer in once per stack and
+  // saves the session. A form login per test spent the login IP limiter (30
+  // per 15 min, one shared bucket per server process). See viewer-session.ts.
+  return openViewerPage(browser)
 }
 
 /** A context with genuinely no session — the state a real public-share visitor arrives in. */
@@ -311,6 +268,7 @@ async function anonymousPage(browser: Browser): Promise<Page> {
     baseURL: BASE_URL,
     storageState: { cookies: [], origins: [] },
   })
+  await markTourSeen(context)
   return context.newPage()
 }
 
@@ -409,10 +367,13 @@ test.describe('redo a move', () => {
   }) => {
     await openBoard(page)
 
+    // The drop keeps the rectangle's lines more than the 6 px alignment
+    // tolerance away from the seeded text's lines (x 300, 420, 540; y 520,
+    // 544, 568), so the move is the plain drag offset, +300/+350.
     await dragMouse(
       page,
       await worldToPage(page, { x: 400, y: 370 }),
-      await worldToPage(page, { x: 700, y: 620 }),
+      await worldToPage(page, { x: 700, y: 720 }),
     )
     await expect
       .poll(async () => byId(await engine(page), IDS.canvasRect)?.x ?? 0)
@@ -431,7 +392,7 @@ test.describe('redo a move', () => {
       .poll(async () => byId(await engine(page), IDS.canvasRect)?.x ?? 0)
       .toBeCloseTo(600, 0)
     const after = byId(await engine(page), IDS.canvasRect)!
-    expect(after.y).toBeCloseTo(550, 0)
+    expect(after.y).toBeCloseTo(650, 0)
   })
 })
 

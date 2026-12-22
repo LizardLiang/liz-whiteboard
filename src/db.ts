@@ -6,14 +6,18 @@
 // module works in both, so we pick the matching one at load time:
 //   - Bun  -> `bun:sqlite`  (Database)
 //   - Node -> `node:sqlite` (DatabaseSync, Node >= 22.5)
-// Both expose an identical `prepare().get()/.all()/.run()` synchronous API and
-// return identical plain-object rows. See memory: project_sqlite_runtime_split.
+// Both expose a synchronous `prepare().get()/.all()/.run()` API, but they
+// differ in what they return: bun:sqlite answers `get()` with no row with
+// `null`, node:sqlite with `undefined`. Unit tests run on node:sqlite only, so
+// `adaptDatabase` gives both drivers one return shape. See memory:
+// project_sqlite_runtime_split.
 
 import { createRequire } from 'node:module'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { SCHEMA_SQL } from './data/schema-sql'
+import { parseCanvasBoardSettings } from './data/canvas-board-settings'
 import { DEFAULT_ELEMENT_STYLE } from './lib/canvas-engine/scene'
 import { prefillIssueKey } from './lib/issue-board/issue-key'
 import type {
@@ -31,13 +35,16 @@ import type {
   IssueLabelRecord,
   IssueStateRecord,
   JsonValue,
+  PasswordResetToken,
   PersistedSnapshotPayload,
   Project,
+  ProjectEmailInvite,
   ProjectInvite,
   ProjectMember,
   Relationship,
   Session,
   Shape,
+  SignupToken,
   User,
   Whiteboard,
   WhiteboardShareLink,
@@ -46,7 +53,6 @@ import type {
 import type {
   CanvasElementKind,
   CanvasElementProps,
-  CanvasElementStyle,
   Cardinality,
   ConnectorStyle,
   ProjectRoleValue,
@@ -58,15 +64,60 @@ import type {
 const require = createRequire(import.meta.url)
 const isBun = typeof (globalThis as { Bun?: unknown }).Bun !== 'undefined'
 
-/** Minimal shared surface of bun:sqlite / node:sqlite we rely on. */
-interface SqliteStatement {
+/** What a bun:sqlite or node:sqlite statement returns, before adaptation. */
+export interface DriverStatement {
+  get: (...params: Array<unknown>) => unknown
+  all: (...params: Array<unknown>) => Array<unknown>
+  run: (...params: Array<unknown>) => {
+    changes: number | bigint
+    lastInsertRowid: number | bigint
+  }
+}
+interface DriverDatabase {
+  prepare: (sql: string) => DriverStatement
+  exec: (sql: string) => void
+}
+
+/** The statement surface the app uses: one return shape under both drivers. */
+export interface SqliteStatement {
+  /** The first row, or `undefined` when the query returns no row. */
   get: (...params: Array<unknown>) => Record<string, unknown> | undefined
   all: (...params: Array<unknown>) => Array<Record<string, unknown>>
-  run: (...params: Array<unknown>) => unknown
+  run: (...params: Array<unknown>) => RunResult
 }
-interface SqliteDatabase {
+export interface RunResult {
+  changes: number
+  lastInsertRowid: number | bigint
+}
+export interface SqliteDatabase {
   prepare: (sql: string) => SqliteStatement
   exec: (sql: string) => void
+}
+
+/** Give a driver statement the app's return shape. */
+export function adaptStatement(statement: DriverStatement): SqliteStatement {
+  return {
+    get: (...params) =>
+      (statement.get(...params) ?? undefined) as
+        Record<string, unknown> | undefined,
+    all: (...params) =>
+      statement.all(...params) as Array<Record<string, unknown>>,
+    run: (...params) => {
+      const result = statement.run(...params)
+      return {
+        changes: Number(result.changes),
+        lastInsertRowid: result.lastInsertRowid,
+      }
+    },
+  }
+}
+
+/** Give a driver connection the app's return shape. */
+export function adaptDatabase(database: DriverDatabase): SqliteDatabase {
+  return {
+    prepare: (sql) => adaptStatement(database.prepare(sql)),
+    exec: (sql) => database.exec(sql),
+  }
 }
 
 function openDatabase(): SqliteDatabase {
@@ -77,10 +128,10 @@ function openDatabase(): SqliteDatabase {
   }
   if (isBun) {
     const { Database } = require('bun:sqlite')
-    return new Database(path, { create: true }) as SqliteDatabase
+    return adaptDatabase(new Database(path, { create: true }) as DriverDatabase)
   }
   const { DatabaseSync } = require('node:sqlite')
-  return new DatabaseSync(path) as SqliteDatabase
+  return adaptDatabase(new DatabaseSync(path) as DriverDatabase)
 }
 
 function resolveDbPath(): string {
@@ -315,6 +366,39 @@ export function ensureCanvasElementRevisionColumn(
 }
 ensureCanvasElementRevisionColumn(db)
 
+// Additive column migration (canvas diagram style, 2026-11-02): `CanvasBoard`
+// gained a nullable `settings` JSON column in `schema-sql.ts`. Mirrors
+// `ensureCanvasElementRevisionColumn`: guarded on `table_info`, nullable so
+// no backfill is needed — a NULL value reads as the default settings.
+export function ensureCanvasBoardSettingsColumn(
+  database: SqliteDatabase,
+): void {
+  const columns = database
+    .prepare(`PRAGMA table_info("CanvasBoard")`)
+    .all() as Array<{ name: string }>
+  if (columns.length > 0 && !columns.some((c) => c.name === 'settings')) {
+    database.exec(`ALTER TABLE "CanvasBoard" ADD COLUMN "settings" JSONB`)
+  }
+}
+ensureCanvasBoardSettingsColumn(db)
+
+// Additive column migration (image sanitizing, 2026-12-03): `CanvasAsset`
+// gained a nullable `sanitizedAt` in `schema-sql.ts`. Mirrors
+// `ensureCanvasElementRevisionColumn`. NULL is the right value for every
+// existing row: it means "not re-encoded yet", and the boot pass in
+// src/lib/canvas-asset/sanitize-stored.ts cleans those rows.
+export function ensureCanvasAssetSanitizedAtColumn(
+  database: SqliteDatabase,
+): void {
+  const columns = database
+    .prepare(`PRAGMA table_info("CanvasAsset")`)
+    .all() as Array<{ name: string }>
+  if (columns.length > 0 && !columns.some((c) => c.name === 'sanitizedAt')) {
+    database.exec(`ALTER TABLE "CanvasAsset" ADD COLUMN "sanitizedAt" INTEGER`)
+  }
+}
+ensureCanvasAssetSanitizedAtColumn(db)
+
 // Additive column migration (cross-file table references, LizMeter #83,
 // 2026-09-09): `DiagramTable` gained `sourceWhiteboardId`/`sourceTableId` and
 // `Column` gained `sourceColumnId` in `schema-sql.ts`. `CREATE TABLE IF NOT
@@ -418,6 +502,28 @@ export function detachCrossProjectFolderRefs(database: SqliteDatabase): void {
 }
 detachCrossProjectFolderRefs(db)
 
+// Additive column migration (table-definition export, 2026-11-24):
+// `DiagramTable` gained `displayName`; `Column` gained `displayName`,
+// `length`, `defaultValue` and `codeTable`. Same pattern as above: guarded on
+// `table_info`, nullable so no backfill is needed. Runs after the DiagramTable
+// rebuild, which re-creates that table from a column list that predates these.
+export function ensureDefinitionFieldColumns(database: SqliteDatabase): void {
+  const addMissing = (table: string, names: Array<string>): void => {
+    const cols = database
+      .prepare(`PRAGMA table_info("${table}")`)
+      .all() as Array<{ name: string }>
+    if (cols.length === 0) return
+    for (const name of names) {
+      if (!cols.some((c) => c.name === name)) {
+        database.exec(`ALTER TABLE "${table}" ADD COLUMN "${name}" TEXT`)
+      }
+    }
+  }
+  addMissing('DiagramTable', ['displayName'])
+  addMissing('Column', ['displayName', 'length', 'defaultValue', 'codeTable'])
+}
+ensureDefinitionFieldColumns(db)
+
 // Backfill ownerless projects to a pre-designated account (by email), if it
 // already exists. Runs once per process at DB-init time, before any HTTP
 // request (and therefore before any registration, including
@@ -488,9 +594,15 @@ export function update(
   )
 }
 
-/** Run a function inside a transaction; commits on success, rolls back on throw. */
+/**
+ * Run a function inside a transaction; commits on success, rolls back on throw.
+ * It takes the write lock up front (`BEGIN IMMEDIATE`): the writers read a row
+ * and then write it, and a plain `BEGIN` that reads first fails at once with
+ * "database is locked" when another process commits in between, because
+ * `busy_timeout` does not apply to a read-to-write upgrade of a stale snapshot.
+ */
 export function transaction<T>(fn: () => T): T {
-  db.exec('BEGIN')
+  db.exec('BEGIN IMMEDIATE')
   try {
     const result = fn()
     db.exec('COMMIT')
@@ -552,6 +664,32 @@ export function mapSession(r: Row): Session | null {
   }
 }
 
+export function mapPasswordResetToken(r: Row): PasswordResetToken | null {
+  if (!r) return null
+  return {
+    id: r.id as string,
+    userId: r.userId as string,
+    tokenHash: r.tokenHash as string,
+    expiresAt: fromDbDate(r.expiresAt),
+    usedAt: r.usedAt == null ? null : fromDbDate(r.usedAt),
+    createdAt: fromDbDate(r.createdAt),
+  }
+}
+
+export function mapSignupToken(r: Row): SignupToken | null {
+  if (!r) return null
+  return {
+    id: r.id as string,
+    email: r.email as string,
+    username: r.username as string,
+    redirectTo: (r.redirectTo as string | null) ?? null,
+    tokenHash: r.tokenHash as string,
+    expiresAt: fromDbDate(r.expiresAt),
+    usedAt: r.usedAt == null ? null : fromDbDate(r.usedAt),
+    createdAt: fromDbDate(r.createdAt),
+  }
+}
+
 export function mapProjectMember(r: Row): ProjectMember | null {
   if (!r) return null
   return {
@@ -587,6 +725,22 @@ export function mapProjectInvite(r: Row): ProjectInvite | null {
     maxUses: r.maxUses == null ? null : Number(r.maxUses),
     usedCount: Number(r.usedCount),
     expiresAt: fromDbDate(r.expiresAt),
+    revokedAt: r.revokedAt == null ? null : fromDbDate(r.revokedAt),
+    createdAt: fromDbDate(r.createdAt),
+  }
+}
+
+export function mapProjectEmailInvite(r: Row): ProjectEmailInvite | null {
+  if (!r) return null
+  return {
+    id: r.id as string,
+    projectId: r.projectId as string,
+    email: r.email as string,
+    role: r.role as ProjectRoleValue,
+    tokenHash: r.tokenHash as string,
+    invitedByUserId: r.invitedByUserId as string,
+    expiresAt: fromDbDate(r.expiresAt),
+    acceptedAt: r.acceptedAt == null ? null : fromDbDate(r.acceptedAt),
     revokedAt: r.revokedAt == null ? null : fromDbDate(r.revokedAt),
     createdAt: fromDbDate(r.createdAt),
   }
@@ -651,6 +805,7 @@ export function mapDiagramTable(r: Row): DiagramTable | null {
     whiteboardId: r.whiteboardId as string,
     name: r.name as string,
     description: (r.description as string | null) ?? null,
+    displayName: (r.displayName as string | null) ?? null,
     positionX: r.positionX == null ? null : Number(r.positionX),
     positionY: r.positionY == null ? null : Number(r.positionY),
     width: r.width == null ? null : Number(r.width),
@@ -674,6 +829,10 @@ export function mapColumn(r: Row): Column | null {
     isUnique: fromDbBool(r.isUnique),
     isNullable: fromDbBool(r.isNullable),
     description: (r.description as string | null) ?? null,
+    displayName: (r.displayName as string | null) ?? null,
+    length: (r.length as string | null) ?? null,
+    defaultValue: (r.defaultValue as string | null) ?? null,
+    codeTable: (r.codeTable as string | null) ?? null,
     order: Number(r.order),
     sourceColumnId: (r.sourceColumnId as string | null) ?? null,
     createdAt: fromDbDate(r.createdAt),
@@ -748,7 +907,7 @@ function defaultShapeProps(kind: ShapeKind): ShapeProps {
       arrowEnd: true,
     }
   }
-  return { kind } as ShapeProps
+  return { kind }
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -772,7 +931,7 @@ export function mapShape(r: Row): Shape | null {
     zIndex: Number(r.zIndex),
     text: (r.text as string | null) ?? null,
     style: isPlainObject(style)
-      ? ({ ...DEFAULT_SHAPE_STYLE, ...style } as ShapeStyle)
+      ? { ...DEFAULT_SHAPE_STYLE, ...style }
       : DEFAULT_SHAPE_STYLE,
     props: isPlainObject(props)
       ? (props as unknown as ShapeProps)
@@ -791,7 +950,7 @@ export function mapConnector(r: Row): Connector | null {
     sourceShapeId: r.sourceShapeId as string,
     targetShapeId: r.targetShapeId as string,
     style: isPlainObject(style)
-      ? ({ ...DEFAULT_CONNECTOR_STYLE, ...style } as ConnectorStyle)
+      ? { ...DEFAULT_CONNECTOR_STYLE, ...style }
       : DEFAULT_CONNECTOR_STYLE,
     createdAt: fromDbDate(r.createdAt),
     updatedAt: fromDbDate(r.updatedAt),
@@ -857,6 +1016,7 @@ export function mapCanvasBoard(r: Row): CanvasBoard | null {
     name: r.name as string,
     projectId: r.projectId as string,
     folderId: (r.folderId as string | null) ?? null,
+    settings: parseCanvasBoardSettings(fromDbJson(r.settings)),
     createdAt: fromDbDate(r.createdAt),
     updatedAt: fromDbDate(r.updatedAt),
   }
@@ -924,7 +1084,7 @@ export function mapCanvasElement(r: Row): CanvasElementRecord | null {
     // render, and it renders with the default rather than `undefined`
     // reaching ctx.fillStyle.
     style: isPlainObject(style)
-      ? ({ ...DEFAULT_ELEMENT_STYLE, ...style } as CanvasElementStyle)
+      ? { ...DEFAULT_ELEMENT_STYLE, ...style }
       : DEFAULT_ELEMENT_STYLE,
     props: isPlainObject(props)
       ? (props as unknown as CanvasElementProps)

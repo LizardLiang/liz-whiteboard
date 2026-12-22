@@ -15,6 +15,11 @@ import { WhiteboardItem } from './WhiteboardItem'
 import { CanvasBoardItem } from './CanvasBoardItem'
 import { IssueBoardItem } from './IssueBoardItem'
 import { CreateBoardMenu } from './CreateBoardMenu'
+import {
+  ROW_ACTION_BUTTON_CLASS,
+  ROW_ACTION_DELETE_CLASS,
+  RowActions,
+} from './RowActions'
 import { mergeBoardsByUpdatedAt } from './merge-boards'
 import type { TreeBoardRow } from '@/data/project'
 import type { Folder as FolderType, Whiteboard } from '@/data/models'
@@ -24,6 +29,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
+import { useT } from '@/lib/i18n/use-t'
 
 /**
  * Maximum nesting depth for folders
@@ -116,6 +122,7 @@ export function FolderItem({
   onCanvasBoardDrop,
   onIssueBoardDrop,
 }: FolderItemProps) {
+  const t = useT()
   const [isOpen, setIsOpen] = useState(false)
   const [isDragOver, setIsDragOver] = useState(false)
 
@@ -126,6 +133,12 @@ export function FolderItem({
     (folder.issueBoards && folder.issueBoards.length > 0)
 
   const canNestDeeper = depth < MAX_FOLDER_DEPTH
+  const hasActions = Boolean(
+    (onCreateWhiteboard && onCreateCanvasBoard) ||
+      (onCreateFolder && canNestDeeper) ||
+      onRenameFolder ||
+      onDeleteFolder,
+  )
 
   // Whiteboard rows and canvas board rows interleaved by updatedAt, most
   // recently updated first across both kinds — mirrors ProjectTree.tsx's
@@ -187,7 +200,10 @@ export function FolderItem({
         onDrop={handleDrop}
       >
         <div className="flex items-center gap-1 pr-1">
-          <div className="flex items-center gap-2 flex-1 pl-2 pr-2 py-2 rounded-md hover:bg-accent/50 transition-colors">
+          <div
+            className="flex min-w-0 items-center gap-2 flex-1 pl-2 pr-2 py-2 rounded-md hover:bg-accent/50 transition-colors"
+            title={folder.name}
+          >
             {isOpen ? (
               <FolderOpen className="h-4 w-4 text-muted-foreground flex-shrink-0" />
             ) : (
@@ -217,73 +233,75 @@ export function FolderItem({
         </div>
 
         {/* Action Buttons */}
-        <div className="absolute right-8 top-1 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity bg-sidebar rounded-md px-0.5">
-          {onCreateWhiteboard && onCreateCanvasBoard && (
-            <CreateBoardMenu
-              onCreateWhiteboard={() => onCreateWhiteboard(folder.id)}
-              onCreateCanvasBoard={() => onCreateCanvasBoard(folder.id)}
-              onCreateIssueBoard={
-                onCreateIssueBoard ? () => onCreateIssueBoard(folder.id) : undefined
-              }
-            >
+        {hasActions && (
+          <RowActions>
+            {onCreateWhiteboard && onCreateCanvasBoard && (
+              <CreateBoardMenu
+                onCreateWhiteboard={() => onCreateWhiteboard(folder.id)}
+                onCreateCanvasBoard={() => onCreateCanvasBoard(folder.id)}
+                onCreateIssueBoard={
+                  onCreateIssueBoard ? () => onCreateIssueBoard(folder.id) : undefined
+                }
+              >
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className={ROW_ACTION_BUTTON_CLASS}
+                  onClick={(e) => e.stopPropagation()}
+                  title={t('navigator.newBoard')}
+                >
+                  <Plus className="h-3 w-3" />
+                  <span className="sr-only">{t('navigator.newBoard')}</span>
+                </Button>
+              </CreateBoardMenu>
+            )}
+            {onCreateFolder && canNestDeeper && (
               <Button
                 variant="ghost"
                 size="sm"
-                className="h-6 w-6 p-0"
-                onClick={(e) => e.stopPropagation()}
-                title="New board"
+                className={ROW_ACTION_BUTTON_CLASS}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onCreateFolder(folder.id)
+                }}
+                title={t('navigator.newSubfolder')}
               >
-                <Plus className="h-3 w-3" />
-                <span className="sr-only">New board</span>
+                <Folder className="h-3 w-3" />
+                <span className="sr-only">{t('navigator.newSubfolder')}</span>
               </Button>
-            </CreateBoardMenu>
-          )}
-          {onCreateFolder && canNestDeeper && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-6 w-6 p-0"
-              onClick={(e) => {
-                e.stopPropagation()
-                onCreateFolder(folder.id)
-              }}
-              title="New Subfolder"
-            >
-              <Folder className="h-3 w-3" />
-              <span className="sr-only">New Subfolder</span>
-            </Button>
-          )}
-          {onRenameFolder && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-6 w-6 p-0"
-              onClick={(e) => {
-                e.stopPropagation()
-                onRenameFolder(folder.id, folder.name)
-              }}
-              title="Rename"
-            >
-              <Pencil className="h-3 w-3" />
-              <span className="sr-only">Rename</span>
-            </Button>
-          )}
-          {onDeleteFolder && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-6 w-6 p-0 text-destructive hover:text-destructive hover:bg-destructive/10"
-              onClick={(e) => {
-                e.stopPropagation()
-                onDeleteFolder(folder.id, folder.name)
-              }}
-              title="Delete"
-            >
-              <Trash2 className="h-3 w-3" />
-              <span className="sr-only">Delete</span>
-            </Button>
-          )}
-        </div>
+            )}
+            {onRenameFolder && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className={ROW_ACTION_BUTTON_CLASS}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onRenameFolder(folder.id, folder.name)
+                }}
+                title={t('common.rename')}
+              >
+                <Pencil className="h-3 w-3" />
+                <span className="sr-only">{t('common.rename')}</span>
+              </Button>
+            )}
+            {onDeleteFolder && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className={ROW_ACTION_DELETE_CLASS}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onDeleteFolder(folder.id, folder.name)
+                }}
+                title={t('common.delete')}
+              >
+                <Trash2 className="h-3 w-3" />
+                <span className="sr-only">{t('common.delete')}</span>
+              </Button>
+            )}
+          </RowActions>
+        )}
       </div>
 
       {/* Collapsible Content */}
@@ -357,7 +375,7 @@ export function FolderItem({
             folder.childFolders &&
             folder.childFolders.length > 0 && (
               <div className="px-3 py-2 text-xs text-muted-foreground italic">
-                Maximum nesting depth reached
+                {t('navigator.maxDepth')}
               </div>
             )}
         </div>

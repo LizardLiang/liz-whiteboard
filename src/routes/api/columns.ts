@@ -2,10 +2,11 @@
 // TanStack Start server functions for Column CRUD operations
 
 import { createServerFn } from '@tanstack/react-start'
-import { z } from 'zod'
+import { ZodError, z } from 'zod'
+import type { ChangeContext } from '@/lib/schema-changelog'
+import { clientErrorMessage } from '@/lib/client-error'
 import {
   createColumn,
-  createColumns,
   deleteColumn,
   findColumnById,
   findColumnsByTableId,
@@ -14,17 +15,36 @@ import {
   updateColumn,
   updateColumnOrder,
 } from '@/data/column'
+import { createColumnsOnOneBoard } from '@/data/column-batch'
 import { createColumnSchema, updateColumnSchema } from '@/data/schema'
 import { requireAuth } from '@/lib/auth/middleware'
 import { findEffectiveRole } from '@/data/permission'
 import { hasMinimumRole } from '@/lib/auth/permissions'
-import { getColumnProjectId, getTableProjectId } from '@/data/resolve-project'
+import {
+  getColumnProjectId,
+  getColumnWhiteboardId,
+  getTableProjectId,
+  getTableWhiteboardId,
+} from '@/data/resolve-project'
 import {
   BatchDeniedError,
   ForbiddenError,
   requireServerFnRole,
 } from '@/lib/auth/require-role'
 import { logSampledError } from '@/lib/auth/log-sample'
+import { clientBatchSchema } from '@/lib/schema-changelog/client-batch'
+import { userContext } from '@/lib/schema-changelog'
+import { ColumnOnReferenceError } from '@/lib/table-reference-rules'
+
+/** The context for a write on a column's whiteboard. The caller passed a role check on it first. */
+async function columnContext(
+  userId: string,
+  columnId: string,
+): Promise<ChangeContext> {
+  const whiteboardId = await getColumnWhiteboardId(columnId)
+  if (!whiteboardId) throw new Error('Column not found')
+  return userContext(whiteboardId, userId)
+}
 
 /**
  * Get all columns in a table
@@ -33,7 +53,7 @@ import { logSampledError } from '@/lib/auth/log-sample'
  * @requires viewer
  */
 export const getColumnsByTableId = createServerFn({ method: 'GET' })
-  .inputValidator((tableId: string) => {
+  .validator((tableId: string) => {
     const idSchema = z.string().uuid()
     return idSchema.parse(tableId)
   })
@@ -56,7 +76,7 @@ export const getColumnsByTableId = createServerFn({ method: 'GET' })
         return columns
       } catch (error) {
         throw new Error(
-          `Failed to fetch columns: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to fetch columns: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -69,7 +89,7 @@ export const getColumnsByTableId = createServerFn({ method: 'GET' })
  * @requires viewer
  */
 export const getColumn = createServerFn({ method: 'GET' })
-  .inputValidator((columnId: string) => {
+  .validator((columnId: string) => {
     const idSchema = z.string().uuid()
     return idSchema.parse(columnId)
   })
@@ -95,7 +115,7 @@ export const getColumn = createServerFn({ method: 'GET' })
         return column
       } catch (error) {
         throw new Error(
-          `Failed to fetch column: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to fetch column: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -108,7 +128,7 @@ export const getColumn = createServerFn({ method: 'GET' })
  * @requires viewer
  */
 export const getPrimaryKeyColumnsByTableId = createServerFn({ method: 'GET' })
-  .inputValidator((tableId: string) => {
+  .validator((tableId: string) => {
     const idSchema = z.string().uuid()
     return idSchema.parse(tableId)
   })
@@ -131,7 +151,7 @@ export const getPrimaryKeyColumnsByTableId = createServerFn({ method: 'GET' })
         return columns
       } catch (error) {
         throw new Error(
-          `Failed to fetch primary key columns: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to fetch primary key columns: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -144,7 +164,7 @@ export const getPrimaryKeyColumnsByTableId = createServerFn({ method: 'GET' })
  * @requires viewer
  */
 export const getForeignKeyColumnsByTableId = createServerFn({ method: 'GET' })
-  .inputValidator((tableId: string) => {
+  .validator((tableId: string) => {
     const idSchema = z.string().uuid()
     return idSchema.parse(tableId)
   })
@@ -167,7 +187,7 @@ export const getForeignKeyColumnsByTableId = createServerFn({ method: 'GET' })
         return columns
       } catch (error) {
         throw new Error(
-          `Failed to fetch foreign key columns: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to fetch foreign key columns: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -180,17 +200,23 @@ export const getForeignKeyColumnsByTableId = createServerFn({ method: 'GET' })
  * @requires editor
  */
 export const createColumnFn = createServerFn({ method: 'POST' })
-  .inputValidator((data: unknown) => createColumnSchema.parse(data))
+  .validator((data: unknown) => createColumnSchema.parse(data))
   .handler(
     requireAuth(async ({ user }, data) => {
       const projectId = await getTableProjectId(data.tableId)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
       try {
-        const column = await createColumn(data)
+        const whiteboardId = await getTableWhiteboardId(data.tableId)
+        if (!whiteboardId) throw new Error('Table not found')
+        const column = await createColumn(
+          data,
+          userContext(whiteboardId, user.id),
+        )
         return column
       } catch (error) {
+        if (error instanceof ColumnOnReferenceError) throw error
         throw new Error(
-          `Failed to create column: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to create column: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -208,12 +234,15 @@ export const createColumnFn = createServerFn({ method: 'POST' })
  * @requires editor
  */
 export const createColumnsFn = createServerFn({ method: 'POST' })
-  .inputValidator((data: unknown) => {
-    const schema = z.array(createColumnSchema)
+  .validator((data: unknown) => {
+    const schema = clientBatchSchema.extend({
+      columns: z.array(createColumnSchema).max(500),
+    })
     return schema.parse(data)
   })
   .handler(
-    requireAuth(async ({ user }, data) => {
+    requireAuth(async ({ user }, input) => {
+      const data = input.columns
       if (data.length === 0) return []
 
       // Step 1: PRE-VALIDATE — RBAC for every unique tableId before any write.
@@ -242,13 +271,16 @@ export const createColumnsFn = createServerFn({ method: 'POST' })
         }
       }
 
-      // Step 2: WRITE — only reached when every item passed RBAC.
+      // Step 2: WRITE — only reached when every item passed RBAC. The columns
+      // must all sit on one whiteboard; createColumnsOnOneBoard refuses a
+      // request that spans boards before it writes anything.
       try {
-        const columns = await createColumns(data)
-        return columns
+        return await createColumnsOnOneBoard(user.id, input)
       } catch (error) {
+        if (error instanceof ZodError) throw error
+        if (error instanceof ColumnOnReferenceError) throw error
         throw new Error(
-          `Failed to create columns: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to create columns: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -261,7 +293,7 @@ export const createColumnsFn = createServerFn({ method: 'POST' })
  * @requires editor
  */
 export const updateColumnFn = createServerFn({ method: 'POST' })
-  .inputValidator((params: unknown) => {
+  .validator((params: unknown) => {
     const schema = z.object({
       id: z.string().uuid(),
       data: updateColumnSchema,
@@ -273,11 +305,15 @@ export const updateColumnFn = createServerFn({ method: 'POST' })
       const projectId = await getColumnProjectId(params.id)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
       try {
-        const column = await updateColumn(params.id, params.data)
+        const column = await updateColumn(
+          params.id,
+          params.data,
+          await columnContext(user.id, params.id),
+        )
         return column
       } catch (error) {
         throw new Error(
-          `Failed to update column: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to update column: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -290,7 +326,7 @@ export const updateColumnFn = createServerFn({ method: 'POST' })
  * @requires editor
  */
 export const updateColumnOrderFn = createServerFn({ method: 'POST' })
-  .inputValidator((params: unknown) => {
+  .validator((params: unknown) => {
     const schema = z.object({
       id: z.string().uuid(),
       order: z.number().int().min(0),
@@ -302,11 +338,15 @@ export const updateColumnOrderFn = createServerFn({ method: 'POST' })
       const projectId = await getColumnProjectId(params.id)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
       try {
-        const column = await updateColumnOrder(params.id, params.order)
+        const column = await updateColumnOrder(
+          params.id,
+          params.order,
+          await columnContext(user.id, params.id),
+        )
         return column
       } catch (error) {
         throw new Error(
-          `Failed to update column order: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to update column order: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
@@ -320,7 +360,7 @@ export const updateColumnOrderFn = createServerFn({ method: 'POST' })
  * @requires editor
  */
 export const deleteColumnFn = createServerFn({ method: 'POST' })
-  .inputValidator((columnId: string) => {
+  .validator((columnId: string) => {
     const idSchema = z.string().uuid()
     return idSchema.parse(columnId)
   })
@@ -329,11 +369,14 @@ export const deleteColumnFn = createServerFn({ method: 'POST' })
       const projectId = await getColumnProjectId(columnId)
       await requireServerFnRole(user.id, projectId, 'EDITOR')
       try {
-        const column = await deleteColumn(columnId)
+        const column = await deleteColumn(
+          columnId,
+          await columnContext(user.id, columnId),
+        )
         return column
       } catch (error) {
         throw new Error(
-          `Failed to delete column: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to delete column: ${clientErrorMessage(error, 'Unknown error')}`,
         )
       }
     }),
