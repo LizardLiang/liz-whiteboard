@@ -4,9 +4,10 @@
 // mcp-oauth-dcr-consent: existing-grant issuance, scope intersection /
 // invalid_scope, and the consent redirect. Deliberately a SEPARATE file from
 // src/routes/authorize.test.ts (which must stay unmodified — it pins the
-// trusted-client branch's Response shapes) — mirrors that file's own pattern
-// of testing a local copy of the handler logic against REAL data-layer and
-// OAuth modules (nothing mocked except CIMD's network fetch, unused here).
+// trusted-client branch's Response shapes). Most cases follow that file's
+// pattern of testing a local copy of the handler logic against REAL data-layer
+// and OAuth modules; the redirect-address case calls the real route handler,
+// with the CIMD resolver stubbed.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Route } from './authorize'
