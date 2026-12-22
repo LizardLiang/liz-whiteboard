@@ -327,19 +327,31 @@ describe('origin-scoped CIMD grants (mcp-oauth-open-cimd)', () => {
     expect(refreshCount(userId)).toBe(0)
   })
 
-  it('revoking an origin does NOT delete refresh tokens of a lookalike origin', () => {
+  it('Disconnecting an app: deletes both document grants and their refresh tokens, preserving a lookalike origin', () => {
     const { id: userId } = makeUser()
-    upsertGrant(userId, CODEX_A, 'whiteboard', 'Codex')
+    const other = 'https://chatgpt.com.evil.example/client.json'
+    const grantA = upsertGrant(userId, CODEX_A, 'whiteboard', 'Codex', URIS)
+    const grantB = upsertGrant(userId, CODEX_B, 'whiteboard', 'Codex', URIS)
+    const otherGrant = upsertGrant(userId, other, 'whiteboard', 'Other', URIS)
     seedRefreshToken(userId, CODEX_A, 'hash-a')
-    seedRefreshToken(
-      userId,
-      'https://chatgpt.com.evil.example/client.json',
-      'hash-evil',
+    seedRefreshToken(userId, CODEX_B, 'hash-b')
+    seedRefreshToken(userId, other, 'hash-other')
+    expect(listGrants(userId)).toEqual(
+      expect.arrayContaining([grantA, grantB, otherGrant]),
     )
+    expect(refreshCount(userId)).toBe(3)
 
-    revokeGrant(userId, CODEX_A)
+    revokeGrant(userId, grantA.clientId)
 
+    expect(getGrant(userId, CODEX_A, URIS)).toBeNull()
+    expect(getGrant(userId, CODEX_B, URIS)).toBeNull()
+    expect(listGrants(userId)).toEqual([otherGrant])
     expect(refreshCount(userId)).toBe(1)
+    expect(
+      db
+        .prepare('SELECT tokenHash FROM "OauthRefreshToken" WHERE userId = ?')
+        .all(userId),
+    ).toEqual([{ tokenHash: 'hash-other' }])
   })
 
   it('revoking a non-URL client id still deletes its refresh tokens', () => {

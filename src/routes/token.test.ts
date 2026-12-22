@@ -98,7 +98,12 @@ function newClient() {
 
 async function newToken(clientId: string, userId = 'user-1') {
   const { refreshToken } = await issueTokens(
-    { userId, clientId, scope: 'whiteboard', resource: getOAuthConfig().mcpResourceUri },
+    {
+      userId,
+      clientId,
+      scope: 'whiteboard',
+      resource: getOAuthConfig().mcpResourceUri,
+    },
     getOAuthConfig(),
   )
   return refreshToken
@@ -127,6 +132,19 @@ afterEach(() => {
 })
 
 describe('POST /token: failures are never counted or turned into 429 (R22-S1, R23-S3)', () => {
+  it('Junk from a shared address: valid renewal succeeds after 650 invalid requests', async () => {
+    const clientId = newClient()
+    const token = await newToken(clientId)
+    const address = '198.51.100.7'
+    for (let i = 0; i < 650; i++) {
+      expect((await post({ request: junk(clientId, address) })).status).toBe(
+        400,
+      )
+    }
+    const res = await post({ request: refresh(token, clientId, address) })
+    expect(res.status).toBe(200)
+  })
+
   it('a valid refresh succeeds after 700 junk requests with the same address and client_id', async () => {
     const clientId = newClient()
     const token = await newToken(clientId)
@@ -368,10 +386,7 @@ describe('POST /token: a signing key that cannot be loaded spends nothing (R26-5
     dirs.push(dir)
     const file = join(dir, 'short.pem')
     const { privateKey } = generateKeyPairSync('rsa', { modulusLength: bits })
-    writeFileSync(
-      file,
-      privateKey.export({ type: 'pkcs8', format: 'pem' }),
-    )
+    writeFileSync(file, privateKey.export({ type: 'pkcs8', format: 'pem' }))
     vi.stubEnv('OAUTH_SIGNING_KEY_FILE', file)
     _resetKeyPairForTests()
   }

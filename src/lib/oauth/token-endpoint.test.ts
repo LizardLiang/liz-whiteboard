@@ -166,7 +166,7 @@ describe('/token authorization_code: PKCE verifier format (audit F7a)', () => {
 })
 
 describe('/token authorization_code: replay revokes the family (audit F7b)', () => {
-  it('a second use of a code revokes the refresh token its first use issued', async () => {
+  it('Code used twice: a second use of a code revokes the refresh token its first use issued', async () => {
     const dcr = registerClient({ redirectUris: [REDIRECT] })
     const verifier = generateCodeVerifier()
     const code = codeFor(dcr.clientId, verifier)

@@ -8,7 +8,9 @@
 // of testing a local copy of the handler logic against REAL data-layer and
 // OAuth modules (nothing mocked except CIMD's network fetch, unused here).
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Route } from './authorize'
+import * as cimd from '@/lib/oauth/cimd'
 import { _resetClientStoreForTests, registerClient } from '@/lib/oauth/clients'
 import { _resetCimdCacheForTests } from '@/lib/oauth/cimd'
 import { _resetCodesForTests, consumeAuthCode } from '@/lib/oauth/codes'
@@ -66,7 +68,11 @@ async function handleUntrustedAuthorize(params: {
   }
 
   const intersectionScopeStr = intersectionScopes.join(' ')
-  const existingGrant = getGrant(params.userId, params.clientId, client.redirectUris)
+  const existingGrant = getGrant(
+    params.userId,
+    params.clientId,
+    client.redirectUris,
+  )
 
   if (existingGrant && scopeCovers(existingGrant.scope, intersectionScopes)) {
     const { issueAuthCode } = await import('@/lib/oauth/codes')
@@ -160,6 +166,78 @@ describe('untrusted client, no covering grant -> consent redirect', () => {
 })
 
 describe('untrusted client, existing covering grant -> issues a code, skips consent', () => {
+  it('Redirect address changes: an approved CIMD client must renew consent', async () => {
+    const { id: userId } = makeUser()
+    const clientId = 'https://app.example/client.json'
+    const originalRedirect = 'https://app.example/callback'
+    const changedRedirect = 'https://app.example/new-callback'
+    const client = {
+      clientId,
+      name: 'Example App',
+      firstParty: false,
+      trusted: false,
+      redirectUris: [originalRedirect],
+    }
+    const resolver = vi
+      .spyOn(cimd, 'resolveCimdClient')
+      .mockResolvedValue(client)
+    try {
+      upsertGrant(
+        userId,
+        clientId,
+        'whiteboard',
+        client.name,
+        client.redirectUris,
+      )
+      const { token } = await createUserSession(userId, false)
+      const get = (
+        Route.options.server as unknown as {
+          handlers: { GET: (ctx: { request: Request }) => Promise<Response> }
+        }
+      ).handlers.GET
+      const authorize = (redirectUri: string) => {
+        const url = new URL('/authorize', TEST_ISSUER)
+        url.search = new URLSearchParams({
+          client_id: clientId,
+          redirect_uri: redirectUri,
+          response_type: 'code',
+          code_challenge: 'test-challenge',
+          code_challenge_method: 'S256',
+          scope: 'whiteboard',
+        }).toString()
+        return get({
+          request: new Request(url, {
+            headers: { cookie: `session_token=${token}` },
+          }),
+        })
+      }
+
+      const first = await authorize(originalRedirect)
+      expect(first.status).toBe(302)
+      const callback = new URL(first.headers.get('location')!, TEST_ISSUER)
+      expect(callback.origin + callback.pathname).toBe(originalRedirect)
+      const code = callback.searchParams.get('code')
+      expect(code).toBeTruthy()
+      expect(consumeAuthCode(code!)).toMatchObject({ userId, clientId })
+
+      resolver.mockResolvedValue({ ...client, redirectUris: [changedRedirect] })
+      const second = await authorize(changedRedirect)
+      expect(second.status).toBe(302)
+      const consent = new URL(second.headers.get('location')!, TEST_ISSUER)
+      expect(consent.pathname).toBe('/oauth/consent')
+      expect(consent.searchParams.get('code')).toBeNull()
+      const requestId = consent.searchParams.get('request_id')
+      expect(requestId).toBeTruthy()
+      expect(peekPendingConsent(requestId!)).toMatchObject({
+        userId,
+        clientId,
+        redirectUri: changedRedirect,
+      })
+    } finally {
+      resolver.mockRestore()
+    }
+  })
+
   it('issues a consumable code directly when the requested scope is already granted', async () => {
     const { id: userId } = makeUser()
     const dcrClient = registerClient({
