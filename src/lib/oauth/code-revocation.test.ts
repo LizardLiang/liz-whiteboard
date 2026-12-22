@@ -6,7 +6,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { handleTokenPost } from './token-endpoint'
 
-import { completePasswordReset } from '@/data/password-reset'
+import {
+  completePasswordReset,
+  createResetToken,
+} from '@/data/password-reset'
 import { registerClient } from '@/lib/oauth/clients'
 import {
   _resetCodesForTests,
@@ -71,13 +74,14 @@ const refreshRows = () =>
 describe('a password reset drops the codes of that user', () => {
   it('the code cannot be exchanged, and another user keeps theirs', async () => {
     const owner = makeUser()
+    await createResetToken(owner.id, `reset-${owner.id}`)
     const other = makeUser()
     const client = registerClient({ redirectUris: [REDIRECT] })
     const verifier = generateCodeVerifier()
     const code = codeFor(owner.id, client.clientId, verifier)
     const otherCode = codeFor(other.id, client.clientId)
 
-    completePasswordReset(owner.id, 'new-hash')
+    completePasswordReset(`reset-${owner.id}`, 'new-hash')
 
     const res = await exchange(client.clientId, code, verifier)
     expect(res.status).toBe(400)
@@ -87,6 +91,7 @@ describe('a password reset drops the codes of that user', () => {
 
   it('an exchange already issuing tokens leaves no login', async () => {
     const owner = makeUser()
+    await createResetToken(owner.id, `reset-${owner.id}`)
     const client = registerClient({ redirectUris: [REDIRECT] })
     const verifier = generateCodeVerifier()
     const code = codeFor(owner.id, client.clientId, verifier)
@@ -96,7 +101,7 @@ describe('a password reset drops the codes of that user', () => {
     const spy = vi
       .spyOn(tokens, 'issueTokens')
       .mockImplementationOnce((...args) => {
-        completePasswordReset(owner.id, 'new-hash')
+        completePasswordReset(`reset-${owner.id}`, 'new-hash')
         return realIssue(...args)
       })
     const res = await exchange(client.clientId, code, verifier)

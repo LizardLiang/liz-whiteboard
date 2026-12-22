@@ -10,7 +10,7 @@ import {
   trackedSockets,
 } from './socket-registry'
 import { SOCKET_RECHECK_INTERVAL_MS, startSocketRecheck } from './socket-guard'
-import { completePasswordReset } from '@/data/password-reset'
+import { completePasswordReset, createResetToken } from '@/data/password-reset'
 import { removeProjectMember, setProjectMemberRole } from '@/data/permission'
 import { deleteAuthSession } from '@/data/session'
 import { db } from '@/db'
@@ -75,11 +75,12 @@ describe('registry disconnects', () => {
     expect(s.disconnect).toHaveBeenCalled()
   })
 
-  it('completePasswordReset disconnects the user\'s sockets', () => {
+  it('completePasswordReset disconnects the user\'s sockets', async () => {
     const u = makeUser()
+    await createResetToken(u.id, 'reset-hash')
     const s = fakeSocket({ userId: u.id, sessionId: '', sessionExpiresAt: Date.now() + 1e6 })
     trackSocket(s)
-    completePasswordReset(u.id, 'newhash')
+    completePasswordReset('reset-hash', 'newhash')
     expect(s.disconnect).toHaveBeenCalled()
   })
 

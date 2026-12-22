@@ -106,7 +106,7 @@ async function resetPasswordHandler(data: {
   }
 
   const newPasswordHash = await hashPassword(data.password)
-  completePasswordReset(resetToken.userId, newPasswordHash)
+  completePasswordReset(tokenHash, newPasswordHash)
   ;(setResponseHeader as any)('Set-Cookie', buildClearCookieHeaders(new Request('http://localhost/')))
 
   return { success: true, redirect: '/login?reset=success' }

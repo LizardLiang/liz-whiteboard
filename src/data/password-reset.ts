@@ -221,6 +221,8 @@ export async function deleteResetTokensOlderThan(ms: number): Promise<void> {
 
 /**
  * Complete a password reset in one transaction:
+ *   - claims the reset link: it must still be unused and unexpired here, since
+ *     the caller hashed the password after it last looked
  *   - sets the new password hash and updatedAt
  *   - zeroes the legacy failedLoginAttempts/lockedUntil columns (nothing reads
  *     them: login no longer locks accounts)
@@ -236,22 +238,37 @@ export async function deleteResetTokensOlderThan(ms: number): Promise<void> {
  * `incrementInviteUsedCount`: an async function's throw becomes a rejected
  * promise, not a synchronous throw the transaction can roll back on.
  *
- * @param userId - User UUID
+ * @param tokenHash - SHA-256 hash of the reset link's token
  * @param newPasswordHash - New bcrypt password hash (caller hashes it)
+ * @returns the user whose password was set, or null when the link was no longer
+ *   usable (nothing is changed then)
  */
-export function completePasswordReset(userId: string, newPasswordHash: string): void {
-  transaction(() => {
+export function completePasswordReset(
+  tokenHash: string,
+  newPasswordHash: string,
+): string | null {
+  const userId = transaction(() => {
     const ts = nowMs()
+    const claimed = db
+      .prepare(
+        'UPDATE "PasswordResetToken" SET "usedAt" = ? WHERE "tokenHash" = ? AND "usedAt" IS NULL AND "expiresAt" > ? RETURNING "userId"',
+      )
+      .get(ts, tokenHash, ts) as { userId: string } | undefined
+    if (!claimed) return null
+    const id = claimed.userId
     db.prepare(
       'UPDATE "User" SET "passwordHash" = ?, "failedLoginAttempts" = 0, "lockedUntil" = NULL, "updatedAt" = ? WHERE "id" = ?',
-    ).run(newPasswordHash, ts, userId)
+    ).run(newPasswordHash, ts, id)
     db.prepare(
       'UPDATE "PasswordResetToken" SET "usedAt" = ? WHERE "userId" = ? AND "usedAt" IS NULL',
-    ).run(ts, userId)
-    db.prepare('DELETE FROM "Session" WHERE "userId" = ?').run(userId)
-    db.prepare('DELETE FROM "OauthRefreshToken" WHERE "userId" = ?').run(userId)
+    ).run(ts, id)
+    db.prepare('DELETE FROM "Session" WHERE "userId" = ?').run(id)
+    db.prepare('DELETE FROM "OauthRefreshToken" WHERE "userId" = ?').run(id)
+    return id
   })
+  if (userId === null) return null
   revokeCodesFor(userId)
   // Every session just died: cut the user's live sockets too.
   disconnectUser(userId)
+  return userId
 }

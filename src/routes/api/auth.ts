@@ -471,11 +471,16 @@ export const resetPassword = createServerFn({ method: 'POST' })
     }
 
     const newPasswordHash = await hashPassword(data.password)
-    completePasswordReset(resetToken.userId, newPasswordHash)
+    // The link is claimed with the write: a second submission, or a link that
+    // expired during the hashing, changes nothing.
+    const userId = completePasswordReset(tokenHash, newPasswordHash)
+    if (userId === null) {
+      return { success: false as const, error: AUTH_ERROR_CODES.INVALID_TOKEN }
+    }
 
     await appendSetCookies(buildClearCookieHeaders(getRequest()))
 
-    console.log(`[auth] Password reset completed: ${resetToken.userId}`)
+    console.log(`[auth] Password reset completed: ${userId}`)
 
     return { success: true as const, redirect: '/login?reset=success' }
   })

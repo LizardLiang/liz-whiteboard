@@ -259,7 +259,7 @@ describe('completePasswordReset', () => {
     makeOauthRefreshToken(user.id)
     makeOauthGrant(user.id)
 
-    completePasswordReset(user.id, 'new-hash')
+    expect(completePasswordReset('reset-hash', 'new-hash')).toBe(user.id)
 
     const updatedUser = db
       .prepare('SELECT * FROM "User" WHERE "id" = ?')
