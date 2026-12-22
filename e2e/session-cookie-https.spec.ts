@@ -119,7 +119,11 @@ function fetchText(page: Page, call: ServerFnGet): Promise<string> {
   }, call)
 }
 
-/** Replay each GET with the given Origin and return every Set-Cookie value the answers carry. */
+/**
+ * Replay each GET with the given Origin and return every Set-Cookie value the
+ * answers carry. `Sec-Fetch-Site: same-origin` takes each call past the
+ * framework's own CSRF check, so the app's Origin rule is what decides.
+ */
 async function replaySetCookies(
   context: BrowserContext,
   urls: Array<string>,
@@ -127,7 +131,14 @@ async function replaySetCookies(
 ): Promise<Array<string>> {
   const values: Array<string> = []
   for (const url of urls) {
-    const response = await context.request.get(url, { headers: { origin } })
+    const response = await context.request.get(url, {
+      headers: {
+        origin,
+        'sec-fetch-site': 'same-origin',
+        'x-tsr-serverfn': 'true',
+      },
+    })
+    expect(response.status()).toBe(200)
     const setCookie = response.headers()['set-cookie']
     if (setCookie) values.push(setCookie)
   }
@@ -445,7 +456,6 @@ test.describe('plain-http host (127.0.0.1) on the same deployment', () => {
     await page
       .getByRole('textbox', { name: 'Email' })
       .pressSequentially('e2e_refused@example.com')
-    await page.getByLabel('Password').pressSequentially('Refused12345!')
     await page.getByRole('button', { name: 'Create account' }).click()
     await expect(page.getByRole('alert').first()).toContainText(REFUSED_MESSAGE)
     expect(new URL(page.url()).pathname).toBe('/register')
@@ -484,9 +494,13 @@ test.describe('plain-http hostname with a sibling subdomain (app.parent.test)', 
       const [own] = await sessionCookies(victim, SIBLING_APP_BASE)
       expect(own.value).not.toBe(attacker)
 
-      // The GET server function that names the signed-in user.
+      // The GET server function that names the signed-in user: the root guard
+      // calls it on a client-side navigation.
+      await page.getByRole('link', { name: 'E2E Project' }).first().click()
+      await page.waitForURL((url) => url.pathname.startsWith('/project/'))
+      await page.waitForLoadState('networkidle')
       let whoAmI: ServerFnGet | null = null
-      for (const call of serverFnCalls) {
+      for (const call of [...serverFnCalls]) {
         if ((await fetchText(page, call)).includes(E2E_USER.email)) {
           whoAmI = call
           break

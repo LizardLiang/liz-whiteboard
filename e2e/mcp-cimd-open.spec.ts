@@ -245,7 +245,7 @@ test.describe('Open CIMD resolution + consent gate (mcp-oauth-open-cimd)', () =>
     expect(status).toBe(302)
     expect(location).toBeTruthy()
     expect(location).toContain('/oauth/consent')
-    expect(new URL(location!).searchParams.get('code')).toBeNull()
+    expect(new URL(location!, BASE_URL).searchParams.get('code')).toBeNull()
   })
 
   test('the connected-apps page lists ONE row for the consented document', async ({
