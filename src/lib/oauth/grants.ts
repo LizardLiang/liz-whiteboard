@@ -29,6 +29,8 @@
 
 import { createHash } from 'node:crypto'
 import { isCimdUrl } from './cimd-origins'
+import { appKeyFor } from './app-key'
+import { revokeCodesFor } from './codes'
 import { db, nowMs, transaction } from '@/db'
 
 export interface OauthGrant {
@@ -121,16 +123,8 @@ function baseClientId(keyOrId: string): string {
   return i === -1 ? keyOrId : keyOrId.slice(0, i)
 }
 
-/**
- * The app a client id belongs to: the ORIGIN for a CIMD document URL, the value
- * verbatim otherwise. Refresh-token rows, the login cap, the per-app limit and
- * revocation use it, so a client_id with a new path per login is still one app.
- * Consent rows are keyed by the exact client instead (grantKeyFor).
- */
-export function appKeyFor(clientId: string): string {
-  if (!isCimdUrl(clientId)) return clientId
-  return new URL(clientId).origin
-}
+
+export { appKeyFor }
 
 /** The app of a stored grant key, a bare client_id or a legacy origin key. */
 export function appKeyOfGrant(grantKey: string): string {
@@ -212,9 +206,10 @@ function escapeLike(value: string): string {
 }
 
 /**
- * Revoke an app for a user: every consent row under its origin and every
- * OauthRefreshToken row of the app (APP_ROWS_WHERE), so a revoked client stops
- * working at the next refresh. Idempotent: revoking a non-existent grant is a
+ * Revoke an app for a user: every consent row under its origin, every
+ * OauthRefreshToken row of the app (APP_ROWS_WHERE) and every authorization
+ * code of the app, so a revoked client stops working at the next refresh and
+ * gains no new login. Idempotent: revoking a non-existent grant is a
  * no-op success.
  */
 export function revokeGrant(userId: string, clientId: string): void {
@@ -235,6 +230,7 @@ export function revokeGrant(userId: string, clientId: string): void {
                OR clientId LIKE ? ESCAPE '\\')`,
     ).run(userId, key, originPrefix, `${escapeLike(key)}#%`)
   })
+  revokeCodesFor(userId, key)
 }
 
 /**

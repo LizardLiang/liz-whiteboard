@@ -166,7 +166,7 @@ async function handleAuthCodeGrant(body: URLSearchParams): Promise<Response> {
 
   const { getOAuthConfig } = await import('@/lib/oauth/config')
   const { resolveClient } = await import('@/lib/oauth/resolve-client')
-  const { peekAuthCode, consumeAuthCode, setAuthCodeFamily, wasCodeReplayed } =
+  const { peekAuthCode, consumeAuthCode, setAuthCodeFamily, isCodeVoided } =
     await import('@/lib/oauth/codes')
   const config = getOAuthConfig()
 
@@ -252,9 +252,9 @@ async function handleAuthCodeGrant(body: URLSearchParams): Promise<Response> {
     familyId,
   )
 
-  // A replay that landed while the tokens were being issued found no stored
-  // family to revoke: revoke it now and hand out nothing.
-  if (wasCodeReplayed(code)) {
+  // A replay or a revocation that landed while the tokens were being issued
+  // found no stored family to delete: delete it now and hand out nothing.
+  if (isCodeVoided(code)) {
     revokeRefreshFamily(familyId)
     return spentCode()
   }

@@ -14,6 +14,7 @@
 
 import type { PasswordResetToken } from '@/data/models'
 import { db, genId, insert, mapPasswordResetToken, nowMs, transaction } from '@/db'
+import { revokeCodesFor } from '@/lib/oauth/codes'
 import { RESET_TOKEN_TTL_MS } from '@/lib/auth/reset-token'
 import { disconnectUser } from '@/lib/auth/socket-registry'
 
@@ -227,6 +228,7 @@ export async function deleteResetTokensOlderThan(ms: number): Promise<void> {
  *   - deletes every Session row (signs out every browser session)
  *   - deletes every OauthRefreshToken row (revokes every MCP client;
  *     OauthGrant rows are left untouched, so a reconnect skips consent)
+ *   - then drops the user's authorization codes, so none becomes a new login
  *
  * Deliberately NOT declared `async` (unlike the rest of this data layer) so
  * it can run its statements synchronously inside `transaction()` — the same
@@ -249,6 +251,7 @@ export function completePasswordReset(userId: string, newPasswordHash: string): 
     db.prepare('DELETE FROM "Session" WHERE "userId" = ?').run(userId)
     db.prepare('DELETE FROM "OauthRefreshToken" WHERE "userId" = ?').run(userId)
   })
+  revokeCodesFor(userId)
   // Every session just died: cut the user's live sockets too.
   disconnectUser(userId)
 }

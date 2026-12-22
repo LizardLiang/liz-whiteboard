@@ -12,6 +12,7 @@
 // The cleanup is lazy (on lookup) plus a periodic sweep.
 
 import { randomBytes } from 'node:crypto'
+import { appKeyFor } from './app-key'
 import type { OAuthConfig } from './config'
 
 export interface AuthCode {
@@ -27,8 +28,11 @@ export interface AuthCode {
   used: boolean
   /** Refresh-token family the code produced; set once tokens are issued. */
   familyId?: string
-  /** Set when a replay hit the code, even before its family was persisted. */
-  replayed?: boolean
+  /**
+   * Set on a used code whose login must not survive: the code was replayed, or
+   * its user's access was revoked. The family may not be persisted yet.
+   */
+  voided?: boolean
 }
 
 // In-memory store: code → AuthCode
@@ -108,19 +112,33 @@ export function setAuthCodeFamily(code: string, familyId: string): void {
  * Record a replay of an already-used code (RFC 6749 §4.1.2) and return the
  * refresh-token family its first use produced, or null when none is recorded
  * yet. The replay is flagged even when the family is not persisted yet, so the
- * first use can see it after token issuance (wasCodeReplayed). Returns null
+ * first use can see it after token issuance (isCodeVoided). Returns null
  * for unknown, unused or expired codes.
  */
 export function recordCodeReplay(code: string): string | null {
   const entry = codeStore.get(code)
   if (!entry || !entry.used || entry.expiresAt < Date.now()) return null
-  entry.replayed = true
+  entry.voided = true
   return entry.familyId ?? null
 }
 
-/** True when a replay has hit this code since it was consumed. */
-export function wasCodeReplayed(code: string): boolean {
-  return codeStore.get(code)?.replayed === true
+/** True when the login this consumed code produced must not survive. */
+export function isCodeVoided(code: string): boolean {
+  return codeStore.get(code)?.voided === true
+}
+
+/**
+ * End the codes of a user, of one app (`appKeyFor`) or of every app: an unused
+ * code is dropped, and a used one is voided so that an exchange still issuing
+ * its tokens keeps none. Called by password reset and by revoking an app.
+ */
+export function revokeCodesFor(userId: string, appKey?: string): void {
+  for (const [code, entry] of codeStore) {
+    if (entry.userId !== userId) continue
+    if (appKey !== undefined && appKeyFor(entry.clientId) !== appKey) continue
+    if (entry.used) entry.voided = true
+    else codeStore.delete(code)
+  }
 }
 
 /** Reset the store (for testing only) */
