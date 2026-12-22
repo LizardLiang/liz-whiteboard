@@ -4,14 +4,14 @@
 // name for the Origin's scheme. Only the TanStack request context is mocked.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getRequest, getResponseHeaders } from '@tanstack/react-start/server'
+import { appendResponseHeader, getRequest } from '@tanstack/react-start/server'
 import { completeSignup, loginUser, logoutUser, registerUser } from './auth'
 import { getSignupTokenState, tryCreateSignupToken } from '@/data/signup-token'
 import { generateOpaqueToken, hashOpaqueToken } from '@/lib/auth/opaque-token'
 import { requireAuth } from '@/lib/auth/middleware'
 import { db } from '@/db'
 import { makeUser, resetDb } from '@/test/db-helpers'
-import { hashPassword } from '@/lib/auth/password'
+import * as passwords from '@/lib/auth/password'
 import { createUserSession, validateSessionToken } from '@/lib/auth/session'
 import { SETTLE_FAILED, currentUserState } from '@/lib/auth/cookies'
 import * as sessionData from '@/data/session'
@@ -37,7 +37,7 @@ vi.mock('@tanstack/react-start', () => ({
 
 vi.mock('@tanstack/react-start/server', () => ({
   getRequest: vi.fn(),
-  getResponseHeaders: vi.fn(),
+  appendResponseHeader: vi.fn(),
 }))
 
 let responseHeaders = new Headers()
@@ -87,8 +87,8 @@ beforeEach(() => {
   resetDb()
   vi.clearAllMocks()
   responseHeaders = new Headers()
-  vi.mocked(getResponseHeaders).mockImplementation(
-    () => responseHeaders as never,
+  vi.mocked(appendResponseHeader).mockImplementation((name, value) =>
+    responseHeaders.append(name, value as string),
   )
   vi.stubEnv('NODE_ENV', 'production')
   // The deployment lists the https host users open and two plain-http hosts.
@@ -103,7 +103,7 @@ describe('Origin check on the cookie-setting server functions', () => {
   it('login with Origin http://evil.test is refused with a message: no cookie, no session', async () => {
     const user = makeUser({
       email: 'a@example.com',
-      passwordHash: await hashPassword('secure123'),
+      passwordHash: await passwords.hashPassword('secure123'),
     })
     vi.mocked(getRequest).mockReturnValue(asRequest(evil))
     const wasRefused = await refused(() =>
@@ -161,7 +161,7 @@ describe('Origin check on the cookie-setting server functions', () => {
   it("login from the app's own origin works and sets a plain cookie over http", async () => {
     makeUser({
       email: 'a@example.com',
-      passwordHash: await hashPassword('secure123'),
+      passwordHash: await passwords.hashPassword('secure123'),
     })
     vi.mocked(getRequest).mockReturnValue(
       asRequest({ origin: 'http://app.example', host: 'app.example' }),
@@ -178,10 +178,10 @@ describe('Origin check on the cookie-setting server functions', () => {
     ])
   })
 
-  it('login over an https Origin sets __Host-session_token with Secure', async () => {
+  it('Https host: login over an https Origin sets __Host-session_token with Secure', async () => {
     makeUser({
       email: 'a@example.com',
-      passwordHash: await hashPassword('secure123'),
+      passwordHash: await passwords.hashPassword('secure123'),
     })
     vi.mocked(getRequest).mockReturnValue(
       asRequest({
@@ -195,6 +195,51 @@ describe('Origin check on the cookie-setting server functions', () => {
     expect(setCookies()).toEqual([
       expect.stringMatching(/^__Host-session_token=[0-9a-f]{64};.*; Secure$/),
     ])
+  })
+
+  it('Sixth attempt after five failures: CHALLENGE_REQUIRED and the password is not checked', async () => {
+    const user = makeUser({
+      email: 'six@example.com',
+      passwordHash: await passwords.hashPassword('secure123'),
+    })
+    vi.mocked(getRequest).mockReturnValue(
+      asRequest({ origin: 'http://app.example', host: 'app.example' }),
+    )
+    const attempt = (password: string) =>
+      loginUser({
+        data: { email: 'six@example.com', password, rememberMe: false },
+      })
+    const verify = vi.spyOn(passwords, 'verifyPassword')
+    for (let i = 0; i < 5; i++) await attempt('wrong-password')
+    expect(verify).toHaveBeenCalledTimes(5)
+    verify.mockClear()
+
+    const sixth = await attempt('secure123')
+
+    expect(sixth).toMatchObject({ error: 'CHALLENGE_REQUIRED' })
+    expect(verify).not.toHaveBeenCalled()
+    expect(setCookies()).toEqual([])
+    expect(countSessionsFor(user.id)).toBe(0)
+    verify.mockRestore()
+  }, 30_000)
+
+  it('Registering: no session cookie is set and the check-email page is the redirect', async () => {
+    vi.mocked(getRequest).mockReturnValue(
+      asRequest({ origin: 'http://app.example', host: 'app.example' }),
+    )
+
+    const result = await registerUser({
+      data: { username: 'newbie', email: 'new@example.com' },
+    })
+
+    expect(result).toEqual({
+      success: true,
+      redirect: '/register/check-email',
+    })
+    expect(setCookies()).toEqual([])
+    expect(db.prepare('SELECT count(*) AS c FROM "Session"').get()).toEqual({
+      c: 0,
+    })
   })
 
   it('logout over https clears both cookie names and ends the session', async () => {
@@ -274,7 +319,7 @@ describe('a plain session_token over https is never a credential', () => {
   it('login over https clears a stale plain cookie and sets only the __Host- one', async () => {
     const user = makeUser({
       email: 'a@example.com',
-      passwordHash: await hashPassword('secure123'),
+      passwordHash: await passwords.hashPassword('secure123'),
     })
     const stale = await createUserSession(user.id, false)
     vi.mocked(getRequest).mockReturnValue(
@@ -435,7 +480,7 @@ describe('a session that cannot be ended keeps its cookie', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const user = makeUser({
       email: 'a@example.com',
-      passwordHash: await hashPassword('secure123'),
+      passwordHash: await passwords.hashPassword('secure123'),
     })
     const stale = await createUserSession(user.id, false)
     vi.mocked(getRequest).mockReturnValue(
@@ -553,7 +598,7 @@ describe('a host the deployment does not list (production)', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const user = makeUser({
       email: 'a@example.com',
-      passwordHash: await hashPassword('secure123'),
+      passwordHash: await passwords.hashPassword('secure123'),
     })
     vi.mocked(getRequest).mockReturnValue(
       asRequest({ ...alias, origin: 'https://alias.example.com' }),
@@ -642,7 +687,7 @@ describe('sign-in and register while the browser sends two plain session cookies
   it('login returns the conflict message, writes no Set-Cookie and creates no session', async () => {
     const user = makeUser({
       email: 'a@example.com',
-      passwordHash: await hashPassword('secure123'),
+      passwordHash: await passwords.hashPassword('secure123'),
     })
     vi.mocked(getRequest).mockReturnValue(asRequest(lan))
     const result = await outcome(() =>
@@ -674,7 +719,7 @@ describe('sign-in and register while the browser sends two plain session cookies
   it('one plain cookie still signs in', async () => {
     makeUser({
       email: 'a@example.com',
-      passwordHash: await hashPassword('secure123'),
+      passwordHash: await passwords.hashPassword('secure123'),
     })
     vi.mocked(getRequest).mockReturnValue(
       asRequest({ ...lan, cookie: 'session_token=only-one' }),

@@ -388,9 +388,8 @@ export function untrustedCookiePlan(
 export async function appendSetCookies(
   values: Array<SetCookieValue>,
 ): Promise<void> {
-  const { getResponseHeaders } = await import('@tanstack/react-start/server')
-  const headers = getResponseHeaders() as unknown as Headers
-  for (const value of values) headers.append('Set-Cookie', value)
+  const { appendResponseHeader } = await import('@tanstack/react-start/server')
+  for (const value of values) appendResponseHeader('Set-Cookie', value)
 }
 
 /** The error `settleSessionCookies` throws, in strict mode, when a session could not be ended. */
