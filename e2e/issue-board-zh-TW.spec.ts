@@ -1,7 +1,7 @@
 // e2e/issue-board-zh-TW.spec.ts
 // The issue screens for a zh-TW browser: board, list, detail, create, manage
-// and shortcuts dialogs are Traditional Chinese, and text written by users (and
-// the stored state names) is shown as typed.
+// and shortcuts dialogs are Traditional Chinese, a new board's six states are
+// saved with Chinese names, and text written by users is shown as typed.
 //
 // Spec-delta: sign-in-and-tokens.md, "Issue screens follow the chosen
 // language", scenario "Traditional Chinese".
@@ -20,17 +20,6 @@ async function shot(page: Page, name: string): Promise<void> {
     path: join(SHOTS, `${name}.png`),
     animations: 'disabled',
   })
-  if (!name.endsWith('-390')) return
-  // Issue pages keep the navigator pinned, which covers most of a phone
-  // screen. A second picture without it shows whether the issue text fits.
-  const hidden = await page.addStyleTag({
-    content: 'aside:has(> nav) { display: none !important }',
-  })
-  await page.screenshot({
-    path: join(SHOTS, `${name}-navigator-hidden.png`),
-    animations: 'disabled',
-  })
-  await hidden.evaluate((node) => (node as Element).remove())
 }
 
 async function createIssue(page: Page, title: string): Promise<void> {
@@ -74,8 +63,7 @@ async function tour(page: Page, width: number, title: string): Promise<void> {
   await page.getByRole('button', { name: '管理', exact: true }).click()
   const manage = page.getByRole('dialog', { name: '管理看板' })
   await expect(manage.getByRole('tab', { name: '狀態' })).toBeVisible()
-  // State names are stored data: a new board's states stay as they were saved.
-  await expect(manage.getByLabel('狀態「Todo」的名稱')).toHaveValue('Todo')
+  await expect(manage.getByLabel('狀態「待辦」的名稱')).toHaveValue('待辦')
   await shot(page, `manage-states-${width}`)
   await manage.getByRole('tab', { name: '標籤' }).click()
   await expect(manage.getByText('目前沒有標籤。')).toBeVisible()
@@ -137,10 +125,19 @@ test('Traditional Chinese: issue board, detail and dialogs are translated and us
     page.getByText('目前沒有議題。請按 c 或點選「新增議題」'),
   ).toBeVisible()
 
+  await expect(page.getByTestId('issue-state-section')).toHaveText([
+    /^待規劃/,
+    /^待辦/,
+    /^處理中/,
+    /^測試中/,
+    /^已完成/,
+    /^已棄用/,
+  ])
+
   const title = 'Alpha issue 使用者文字'
   await createIssue(page, title)
   await expect(
-    page.getByTestId('issue-state-section').filter({ hasText: 'Todo' }),
+    page.getByTestId('issue-state-section').filter({ hasText: '待辦' }),
   ).toContainText(title)
   await tour(page, 1600, title)
 

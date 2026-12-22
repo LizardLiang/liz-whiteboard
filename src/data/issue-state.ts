@@ -17,6 +17,7 @@ import {
 } from './schema'
 import type { CreateIssueState, UpdateIssueState } from './schema'
 import type { IssueStateRecord } from './models'
+import type { Locale } from '@/lib/i18n/resolve-locale'
 import {
   db,
   genId,
@@ -27,28 +28,36 @@ import {
   transaction,
   update,
 } from '@/db'
+import { translate } from '@/lib/i18n/translate'
 
 const DEFAULT_STATES: ReadonlyArray<{
-  label: string
+  name: 'backlog' | 'todo' | 'processing' | 'testing' | 'done' | 'deprecated'
   color: string
   isDefault?: boolean
   isCompleted?: boolean
 }> = [
-  { label: 'Backlog', color: '#565f89' },
-  { label: 'Todo', color: '#7aa2f7', isDefault: true },
-  { label: 'Processing', color: '#e0af68' },
-  { label: 'Testing', color: '#bb9af7' },
-  { label: 'Done', color: '#9ece6a', isCompleted: true },
-  { label: 'Deprecated', color: '#f7768e' },
+  { name: 'backlog', color: '#565f89' },
+  { name: 'todo', color: '#7aa2f7', isDefault: true },
+  { name: 'processing', color: '#e0af68' },
+  { name: 'testing', color: '#bb9af7' },
+  { name: 'done', color: '#9ece6a', isCompleted: true },
+  { name: 'deprecated', color: '#f7768e' },
 ]
 
-/** Seed the six starting states of a new board. Runs inside the caller's transaction. */
-export function seedDefaultIssueStatesSync(boardId: string, ts: number): void {
+/**
+ * Seed the six starting states of a new board, named in `locale` and stored as
+ * ordinary editable labels. Runs inside the caller's transaction.
+ */
+export function seedDefaultIssueStatesSync(
+  boardId: string,
+  ts: number,
+  locale: Locale,
+): void {
   DEFAULT_STATES.forEach((s, position) => {
     insert('IssueState', {
       id: genId(),
       boardId,
-      label: s.label,
+      label: translate(locale, `issues.defaultStates.${s.name}`),
       color: s.color,
       position,
       isDefault: toDbBool(s.isDefault ?? false),

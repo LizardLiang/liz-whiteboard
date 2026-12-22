@@ -25,6 +25,14 @@ export const issuesZhTW: DeepStringRecord<typeof issuesEn> = {
     startDate: '開始日期',
     dueDate: '截止日期',
   },
+  defaultStates: {
+    backlog: '待規劃',
+    todo: '待辦',
+    processing: '處理中',
+    testing: '測試中',
+    done: '已完成',
+    deprecated: '已棄用',
+  },
   entryType: {
     folder: '資料夾',
     whiteboard: '白板',

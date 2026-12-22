@@ -23,6 +23,15 @@ export const issuesEn = {
     startDate: 'Start date',
     dueDate: 'Due date',
   },
+  // Stored as the state names of a new board, in its creator's language.
+  defaultStates: {
+    backlog: 'Backlog',
+    todo: 'Todo',
+    processing: 'Processing',
+    testing: 'Testing',
+    done: 'Done',
+    deprecated: 'Deprecated',
+  },
   entryType: {
     folder: 'Folder',
     whiteboard: 'Whiteboard',

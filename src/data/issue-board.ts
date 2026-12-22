@@ -6,8 +6,10 @@
 import { createIssueBoardSchema, updateIssueBoardSchema } from './schema'
 import { seedDefaultIssueStatesSync } from './issue-state'
 import { assertFolderInProject } from './folder-placement'
+import type { Locale } from '@/lib/i18n/resolve-locale'
 import type { CreateIssueBoard, UpdateIssueBoard } from './schema'
 import type { IssueBoard } from './models'
+import { DEFAULT_LOCALE } from '@/lib/i18n/resolve-locale'
 import { prefillIssueKey } from '@/lib/issue-board/issue-key'
 import {
   db,
@@ -64,10 +66,11 @@ export async function listIssueBoardKeys(
 /**
  * Create an issue board and its six starting states in one transaction.
  * Without a `key` it is prefilled from the name; a key another board of the
- * project holds is refused.
+ * project holds is refused. The states are named in `locale`.
  */
 export async function createIssueBoard(
   data: CreateIssueBoard,
+  locale: Locale = DEFAULT_LOCALE,
 ): Promise<IssueBoard> {
   const v = createIssueBoardSchema.parse(data)
   return transaction(() => {
@@ -90,7 +93,7 @@ export async function createIssueBoard(
       createdAt: ts,
       updatedAt: ts,
     })
-    seedDefaultIssueStatesSync(id, ts)
+    seedDefaultIssueStatesSync(id, ts, locale)
     return getBoardSync(id)!
   })
 }

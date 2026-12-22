@@ -19,6 +19,7 @@ import type {
 } from '@/data/models'
 import { requireAuth } from '@/lib/auth/middleware'
 import { requireServerFnRole } from '@/lib/auth/require-role'
+import { getRequestLocale } from '@/lib/i18n/server-locale'
 import { emitBoardChanged, emitIssueChanged } from '@/lib/issue-board/emit'
 import { findEffectiveRole } from '@/data/permission'
 import {
@@ -134,7 +135,7 @@ export const createIssueBoardFn = createServerFn({ method: 'POST' })
   .handler(
     requireAuth(async ({ user }, data) => {
       await requireServerFnRole(user.id, data.projectId, 'EDITOR')
-      return createIssueBoard(data)
+      return createIssueBoard(data, await getRequestLocale())
     }),
   )
 

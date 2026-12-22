@@ -650,3 +650,41 @@ describe('Agents manage issues over MCP: rate limits', () => {
     expect(other.status).toBe(200)
   })
 })
+
+describe('Agents manage issues over MCP: boards they create', () => {
+  it('have English state names even when the request asks for zh-TW, so "Todo" and "Done" resolve', async () => {
+    const { owner, project } = await setup()
+    const send = async (body: unknown) => {
+      const request = post(body, await mintCollabToken(owner.id))
+      request.headers.set('accept-language', 'zh-TW')
+      request.headers.set('cookie', 'locale=zh-TW')
+      const resp = await handleIssueBoardRequest(request)
+      return { status: resp.status, json: await resp.json() }
+    }
+    const created = await send({
+      op: 'board_create',
+      projectId: project.id,
+      name: 'Agent board',
+    })
+    const boardId = created.json.board.id
+    const states = await send({ op: 'state_list', boardId })
+    expect(states.json.states.map((s: { label: string }) => s.label)).toEqual([
+      'Backlog',
+      'Todo',
+      'Processing',
+      'Testing',
+      'Done',
+      'Deprecated',
+    ])
+    for (const state of ['Todo', 'Done']) {
+      const added = await send({
+        op: 'issue_add',
+        boardId,
+        title: state,
+        state,
+      })
+      expect(added.status).toBe(200)
+      expect(added.json.issue.state.label).toBe(state)
+    }
+  })
+})
