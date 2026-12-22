@@ -20,7 +20,10 @@ import { initializeSocketIO } from './collaboration'
 import type { AddressInfo } from 'node:net'
 import type { Socket } from 'socket.io-client'
 import type { Server as SocketIOServer } from 'socket.io'
-import { createIssueBoard } from '@/data/issue-board'
+import { deleteCanvasBoard } from '@/data/canvas-board'
+import { createFolder, deleteFolder } from '@/data/folder'
+import { createIssueBoard, deleteIssueBoard } from '@/data/issue-board'
+import { deleteWhiteboard } from '@/data/whiteboard'
 import { createProjectMember, deleteProjectMember } from '@/data/permission'
 import { db } from '@/db'
 import { createUserSession } from '@/lib/auth/session'
@@ -269,6 +272,67 @@ describe('S4: access revoked while connected', () => {
 
     const gone = Promise.all([once(c, 'disconnect'), once(w, 'disconnect')])
     await deleteProjectMember(m.project.id, m.user.id)
+    await gone
+  })
+})
+
+describe('S5: a deleted board closes its sockets (periodic re-check)', () => {
+  async function threeBoards() {
+    const m = await member('EDITOR')
+    const { makeCanvasBoard, makeWhiteboard } = await import(
+      '@/test/db-helpers'
+    )
+    const folder = await createFolder({ name: 'F', projectId: m.project.id })
+    const canvas = makeCanvasBoard({ projectId: m.project.id })
+    const whiteboard = makeWhiteboard({ projectId: m.project.id })
+    const sockets = {
+      whiteboard: open(`/whiteboard/${whiteboard.id}`, { cookie: m.cookie }),
+      canvas: open(`/canvas/${canvas.id}`, { cookie: m.cookie }),
+      issues: open(`/issues/${m.board.id}`, { cookie: m.cookie }),
+    }
+    await Promise.all(
+      Object.values(sockets).map((s) => once(s, 'connected')),
+    )
+    expect(await recheckTrackedSockets()).toBe(0)
+    return { m, folder, canvas, whiteboard, sockets }
+  }
+
+  it.each(['whiteboard', 'canvas', 'issues'] as const)(
+    'closes only the socket of the deleted %s board',
+    async (kind) => {
+      const { m, canvas, whiteboard, sockets } = await threeBoards()
+      const gone = once(sockets[kind], 'disconnect')
+
+      if (kind === 'whiteboard') await deleteWhiteboard(whiteboard.id)
+      else if (kind === 'canvas') await deleteCanvasBoard(canvas.id)
+      else await deleteIssueBoard(m.board.id)
+
+      expect(await recheckTrackedSockets()).toBe(1)
+      await gone
+      const open_ = Object.values(sockets).filter((s) => s.connected)
+      expect(open_).toHaveLength(2)
+    },
+  )
+
+  it('closes the sockets of boards that went with their folder', async () => {
+    const { m, folder, canvas, whiteboard, sockets } = await threeBoards()
+    for (const [table, id] of [
+      ['Whiteboard', whiteboard.id],
+      ['CanvasBoard', canvas.id],
+      ['IssueBoard', m.board.id],
+    ]) {
+      db.prepare(`UPDATE "${table}" SET "folderId" = ? WHERE "id" = ?`).run(
+        folder.id,
+        id,
+      )
+    }
+    const gone = Promise.all(
+      Object.values(sockets).map((s) => once(s, 'disconnect')),
+    )
+
+    await deleteFolder(folder.id)
+
+    expect(await recheckTrackedSockets()).toBe(3)
     await gone
   })
 })

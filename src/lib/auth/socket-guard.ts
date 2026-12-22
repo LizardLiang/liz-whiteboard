@@ -6,8 +6,8 @@
 //     child namespaces with arbitrary names;
 //   - the Origin of a handshake is checked against an allowlist;
 //   - every connected socket is tracked, so a removed member, a downgraded
-//     member, a logged-out session or an expired session loses its socket
-//     instead of keeping a live feed until the page closes.
+//     member, a logged-out session, an expired session or a deleted board loses
+//     its socket instead of keeping a live feed until the page closes.
 //
 // The registry itself is in ./socket-registry, a leaf module the data layer
 // can import.
@@ -42,10 +42,17 @@ import {
 const UUID_PATTERN =
   '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 
+/** The table holding the boards of each namespace prefix. */
+const BOARD_TABLES = {
+  whiteboard: 'Whiteboard',
+  canvas: 'CanvasBoard',
+  issues: 'IssueBoard',
+} as const
+
+type BoardKind = keyof typeof BOARD_TABLES
+
 /** Matches `/<prefix>/<uuid>` and nothing else. */
-export function boardNamespaceRegex(
-  prefix: 'whiteboard' | 'canvas' | 'issues',
-): RegExp {
+export function boardNamespaceRegex(prefix: BoardKind): RegExp {
   return new RegExp(`^/${prefix}/${UUID_PATTERN}$`, 'i')
 }
 
@@ -100,6 +107,39 @@ function liveSessionIds(sessionIds: Array<string>): Set<string> {
   return live
 }
 
+/** The board a socket's namespace names, or null for another namespace. */
+function boardOf(
+  socket: GuardedSocket,
+): { kind: BoardKind; id: string } | null {
+  const [, kind, id] = socket.nsp?.name.split('/') ?? []
+  return id && Object.hasOwn(BOARD_TABLES, kind)
+    ? { kind: kind as BoardKind, id }
+    : null
+}
+
+/** `<kind>/<id>` of the named boards that still exist, looked up in batches. */
+function existingBoards(
+  boards: Array<{ kind: BoardKind; id: string }>,
+): Set<string> {
+  const existing = new Set<string>()
+  const BATCH = 500
+  for (const [kind, table] of Object.entries(BOARD_TABLES)) {
+    const ids = [
+      ...new Set(boards.filter((b) => b.kind === kind).map((b) => b.id)),
+    ]
+    for (let i = 0; i < ids.length; i += BATCH) {
+      const chunk = ids.slice(i, i + BATCH)
+      const rows = db
+        .prepare(
+          `SELECT "id" FROM "${table}" WHERE "id" IN (${chunk.map(() => '?').join(',')})`,
+        )
+        .all(...chunk) as Array<{ id: string }>
+      for (const row of rows) existing.add(`${kind}/${row.id}`)
+    }
+  }
+  return existing
+}
+
 /** Run a lookup; on a throw try once more, then let the caller fail closed. */
 async function withOneRetry<T>(lookup: () => Promise<T> | T): Promise<T> {
   try {
@@ -117,11 +157,13 @@ const recheck = processShared('socketRecheck', () => ({ inFlight: false }))
  *     or the 120 s collab-JWT `exp`; an OAuth grant that was revoked stops
  *     minting tokens, so its sockets end at the next expiry);
  *   - its browser session row is gone or expired;
+ *   - its board no longer exists (deleted directly, or with its folder or
+ *     project);
  *   - the user no longer holds VIEWER on the socket's project;
  *   - a lookup it depends on failed twice in a row (fail closed: a revoked
  *     socket must not outlive a database fault).
- * Queries are batched: one Session query for the tick, one role lookup per
- * (user, project) pair. A tick that starts while the previous one still runs
+ * Queries are batched: one Session query for the tick, one query per board
+ * kind, one role lookup per (user, project) pair. A tick that starts while the previous one still runs
  * does nothing.
  */
 export async function recheckTrackedSockets(): Promise<number> {
@@ -163,6 +205,32 @@ export async function recheckTrackedSockets(): Promise<number> {
           cutCount += 1
         } else if (!live.has(sid)) {
           cut(socket, SESSION_EXPIRED_EVENT)
+          cutCount += 1
+        } else {
+          stillOpen.push(socket)
+        }
+      }
+      remaining = stillOpen
+    }
+
+    const boards = remaining.flatMap((s) => boardOf(s) ?? [])
+    if (boards.length > 0) {
+      let existing: Set<string> | null = null
+      try {
+        existing = await withOneRetry(() => existingBoards(boards))
+      } catch (error) {
+        console.error('[socket-guard] board recheck failed twice', error)
+      }
+      const stillOpen: Array<GuardedSocket> = []
+      for (const socket of remaining) {
+        const board = boardOf(socket)
+        if (!board) {
+          stillOpen.push(socket)
+        } else if (existing === null) {
+          cut(socket, SERVER_ERROR_EVENT)
+          cutCount += 1
+        } else if (!existing.has(`${board.kind}/${board.id}`)) {
+          cut(socket)
           cutCount += 1
         } else {
           stillOpen.push(socket)

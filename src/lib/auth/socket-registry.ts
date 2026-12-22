@@ -19,6 +19,8 @@ import {
 export interface GuardedSocket {
   connected?: boolean
   data: Record<string, unknown>
+  /** The Socket.IO namespace, `/<kind>/<board id>`. */
+  nsp?: { name: string }
   disconnect: (close?: boolean) => unknown
   emit: (event: string, ...args: Array<unknown>) => unknown
   on: (event: 'disconnect', listener: () => void) => unknown
