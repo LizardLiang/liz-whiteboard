@@ -415,16 +415,27 @@ export async function issueTokens(
  * @param refreshToken  The token string as returned to the client.
  * @param clientId      client_id from the token request (RFC 6749 §10.4 binding).
  * @param config        OAuth config.
+ * @param opts.validOnArrival  peekRefreshToken answered 'live' or 'replay' when
+ *   this request arrived. The caller's own wait since then (a client document
+ *   fetch) does not turn that token into reuse: it is answered from the grace
+ *   window.
  * @returns New AccessTokenResult, or null if the token is invalid/expired/stolen.
  */
 export async function rotateRefreshToken(
   refreshToken: string,
   clientId: string,
   config: OAuthConfig,
+  opts: { validOnArrival?: boolean } = {},
 ): Promise<AccessTokenResult | null> {
   const now = nowMs()
   sweepExpiredAtMostOncePerMinute()
-  const presented = presentedToken(refreshToken, clientId, now)
+  let presented = presentedToken(refreshToken, clientId, now)
+  if (presented.kind === 'reuse' && opts.validOnArrival) {
+    const chain = selectRow(chainKey(presented.row.familyId))
+    if (chain && chain.gen !== null && chain.clientId === clientId) {
+      presented = { kind: 'replay', row: chain, currentGen: chain.gen }
+    }
+  }
 
   if (presented.kind === 'invalid') {
     return expiredRowCleanup(refreshToken, now)

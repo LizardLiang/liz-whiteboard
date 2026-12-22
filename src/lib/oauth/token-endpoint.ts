@@ -19,9 +19,9 @@
 //   2. Look the token up (peekRefreshToken). A token that names no family of this
 //      client is invalid_grant, and no client is resolved for it: a CIMD client_id
 //      is fetched only on behalf of a caller that holds one of that client's tokens.
-//   3. Check the resource, count the request per family (a rotation also per user
-//      and client), then rotate: a new access token and a new refresh token are
-//      returned.
+//   3. Count the request per family, resolve the client, check the resource,
+//      count a rotation per user and client, then rotate: a new access token and
+//      a new refresh token are returned.
 
 import { randomUUID } from 'node:crypto'
 import type { AccessTokenResult } from '@/lib/oauth/tokens'
@@ -309,6 +309,17 @@ async function handleRefreshTokenGrant(
     return invalidGrant()
   }
 
+  // Every request with a valid token counts against its login, before the
+  // client is resolved, so one login cannot drive unbounded work. Only a
+  // rotation writes a row and counts against the user and app as well.
+  const familyKey = `family:${owner.familyId}`
+  if (!_familyLimiter.check(familyKey)) {
+    return oauthTooManyRequests(
+      'This token was refreshed too often. Try again shortly.',
+      _familyLimiter.retryAfterSeconds(familyKey),
+    )
+  }
+
   // forRefresh: true (W4 fix) — a transient CIMD-origin outage (e.g. claude.ai
   // blip) must not reject an otherwise-valid refresh token; falls back to the
   // last-known-good resolved client. Never set for /authorize or the
@@ -327,21 +338,16 @@ async function handleRefreshTokenGrant(
   }
   if (!isAllowedResource(owner.resource, config)) return invalidTarget()
 
-  // Every answer signs an access token, so each counts against its login. Only a
-  // rotation writes a row and counts against the user and app as well.
-  const familyKey = `family:${owner.familyId}`
-  if (!_familyLimiter.check(familyKey)) {
-    return oauthTooManyRequests(
-      'This token was refreshed too often. Try again shortly.',
-      _familyLimiter.retryAfterSeconds(familyKey),
-    )
-  }
   if (owner.kind === 'live') {
     const limited = userClientLimitResponse(owner.userId, clientId)
     if (limited) return limited
   }
 
-  const result = await rotateRefreshToken(refreshToken, clientId, config)
+  // The token was judged when the request arrived: the time spent resolving the
+  // client does not count against its grace window.
+  const result = await rotateRefreshToken(refreshToken, clientId, config, {
+    validOnArrival: true,
+  })
 
   if (!result) {
     return invalidGrant()

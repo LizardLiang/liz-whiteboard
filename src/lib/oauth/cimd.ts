@@ -52,6 +52,11 @@ const MAX_BODY_BYTES = 32 * 1024 // ~32KB
 const CACHE_TTL_MS = 10 * 60 * 1000 // 10 minutes
 /** Last-known-good entries expire too — see lastKnownGoodCache below. */
 const LAST_KNOWN_GOOD_TTL_MS = 30 * 24 * 60 * 60 * 1000 // 30 days
+/**
+ * How long a failed fetch is remembered. A URL whose document is failing is
+ * asked at most once in this time, however many requests name it.
+ */
+export const FAILURE_TTL_MS = 30_000
 /** Per-cache entry cap. Bounds memory against attacker-minted client_id URLs. */
 const MAX_CACHE_ENTRIES = 500
 
@@ -61,10 +66,21 @@ interface CimdDocument {
   client_name?: string
 }
 
-interface CacheEntry {
-  client: OAuthClient
+interface CacheEntry<T> {
+  value: T
   expiresAt: number
 }
+
+/**
+ * What one fetch of a document produced. `transient` marks a failure that says
+ * nothing about the document itself (network, status, unreadable body).
+ */
+type FetchOutcome =
+  | { ok: true; client: OAuthClient }
+  | { ok: false; transient: boolean }
+
+const TRANSIENT: FetchOutcome = { ok: false, transient: true }
+const REFUSED: FetchOutcome = { ok: false, transient: false }
 
 /**
  * Insertion-ordered Map used as a bounded LRU with per-entry TTL.
@@ -75,15 +91,15 @@ interface CacheEntry {
  * mirrors the sweep style already used by codes.ts / pending-consent.ts
  * without needing a timer.
  */
-class BoundedCache {
-  private readonly entries = new Map<string, CacheEntry>()
+class BoundedCache<T = OAuthClient> {
+  private readonly entries = new Map<string, CacheEntry<T>>()
 
   constructor(
     private readonly maxEntries: number,
     private readonly ttlMs: number,
   ) {}
 
-  get(key: string): OAuthClient | null {
+  get(key: string): T | null {
     const entry = this.entries.get(key)
     if (!entry) return null
     if (entry.expiresAt <= Date.now()) {
@@ -93,10 +109,10 @@ class BoundedCache {
     // Refresh recency so a hot key is not evicted ahead of a cold one.
     this.entries.delete(key)
     this.entries.set(key, entry)
-    return entry.client
+    return entry.value
   }
 
-  set(key: string, client: OAuthClient): void {
+  set(key: string, value: T): void {
     const now = Date.now()
     // Opportunistic sweep: drop anything already expired before considering
     // eviction, so a full-but-stale cache never evicts a live entry.
@@ -105,7 +121,7 @@ class BoundedCache {
     }
 
     this.entries.delete(key)
-    this.entries.set(key, { client, expiresAt: now + this.ttlMs })
+    this.entries.set(key, { value, expiresAt: now + this.ttlMs })
 
     while (this.entries.size > this.maxEntries) {
       const oldest = this.entries.keys().next()
@@ -142,6 +158,15 @@ const lastKnownGoodCache = new BoundedCache(
   MAX_CACHE_ENTRIES,
   LAST_KNOWN_GOOD_TTL_MS,
 )
+
+/** CIMD URL -> the failure its last fetch met, for FAILURE_TTL_MS. */
+const failureCache = new BoundedCache<FetchOutcome>(
+  MAX_CACHE_ENTRIES,
+  FAILURE_TTL_MS,
+)
+
+/** CIMD URL -> the fetch now running, shared by the requests that need it. */
+const inFlight = new Map<string, Promise<FetchOutcome>>()
 
 /**
  * Origins already logged this process, so a busy untrusted client doesn't
@@ -238,20 +263,39 @@ export async function resolveCimdClient(
   const cached = cimdCache.get(url)
   if (cached) return cached
 
-  const staleFallback = (): OAuthClient | null =>
-    opts.allowStaleOnFailure ? lastKnownGoodCache.get(url) : null
+  const outcome = failureCache.get(url) ?? (await fetchOnce(url))
+  if (outcome.ok) return outcome.client
+  return outcome.transient && opts.allowStaleOnFailure
+    ? lastKnownGoodCache.get(url)
+    : null
+}
 
+/** Run one fetch per URL at a time, and remember a failure. */
+function fetchOnce(url: string): Promise<FetchOutcome> {
+  const running = inFlight.get(url)
+  if (running) return running
+  const started = fetchDocument(url)
+    .then((outcome) => {
+      if (!outcome.ok) failureCache.set(url, outcome)
+      return outcome
+    })
+    .finally(() => inFlight.delete(url))
+  inFlight.set(url, started)
+  return started
+}
+
+async function fetchDocument(url: string): Promise<FetchOutcome> {
   let parsedUrl: URL
   try {
     parsedUrl = new URL(url)
   } catch {
-    return null
+    return REFUSED
   }
   // https, or a named CIMD_TEST_ORIGINS entry outside production.
-  if (!isCimdUrl(url)) return null
+  if (!isCimdUrl(url)) return REFUSED
   // CIMD client_ids must not carry a fragment: the grant store uses '#' to
   // separate the client_id from the redirect_uris hash.
-  if (url.includes('#')) return null
+  if (url.includes('#')) return REFUSED
 
   const origin = parsedUrl.origin
   const trusted = isTrustedCimdOrigin(origin)
@@ -259,7 +303,7 @@ export async function resolveCimdClient(
   // Kill switch: with open resolution disabled, only trusted origins resolve —
   // the pre-2026-08-19 behaviour. Not a transient failure, so no stale
   // fallback.
-  if (!trusted && !isOpenCimdEnabled()) return null
+  if (!trusted && !isOpenCimdEnabled()) return REFUSED
 
   // SSRF guard. Structural refusal — never eligible, so no stale fallback.
   const hostCheck = await checkPublicHost(parsedUrl.hostname, origin)
@@ -267,7 +311,7 @@ export async function resolveCimdClient(
     console.warn(
       `[oauth/cimd] Refused client_id=${url} — ${hostCheck.reason ?? 'blocked host'}`,
     )
-    return null
+    return REFUSED
   }
 
   let response: Response
@@ -279,33 +323,33 @@ export async function resolveCimdClient(
     })
   } catch {
     // Network error / timeout — the archetypal transient outage.
-    return staleFallback()
+    return TRANSIENT
   }
 
   // redirect: 'manual' surfaces 3xx responses with their real status instead
   // of following them — treat any redirect as a failed fetch.
-  if (response.status >= 300 && response.status < 400) return staleFallback()
-  if (!response.ok) return staleFallback()
+  if (response.status >= 300 && response.status < 400) return TRANSIENT
+  if (!response.ok) return TRANSIENT
 
   const text = await readCappedBody(response, MAX_BODY_BYTES)
-  if (text === null) return staleFallback()
+  if (text === null) return TRANSIENT
 
   let doc: CimdDocument
   try {
     doc = JSON.parse(text) as CimdDocument
   } catch {
-    return staleFallback()
+    return TRANSIENT
   }
 
   // Self-reference check (RFC 7591 CIMD convention): the document must vouch
   // for exactly the URL it was fetched from. A mismatch here is a spoofing
   // signal, not an outage — never fall back to stale trust.
-  if (doc.client_id !== url) return null
+  if (doc.client_id !== url) return REFUSED
 
   if (!Array.isArray(doc.redirect_uris) || doc.redirect_uris.length === 0) {
-    return null
+    return REFUSED
   }
-  if (!doc.redirect_uris.every((u) => typeof u === 'string')) return null
+  if (!doc.redirect_uris.every((u) => typeof u === 'string')) return REFUSED
 
   const client: OAuthClient = {
     clientId: url,
@@ -319,13 +363,14 @@ export async function resolveCimdClient(
 
   cimdCache.set(url, client)
   lastKnownGoodCache.set(url, client)
-  return client
+  return { ok: true, client }
 }
-
 /** Reset the CIMD resolution caches. For tests only. */
 export function _resetCimdCacheForTests(): void {
   cimdCache.clear()
   lastKnownGoodCache.clear()
+  failureCache.clear()
+  inFlight.clear()
   loggedUntrustedOrigins.clear()
 }
 
