@@ -467,6 +467,7 @@ export const en = {
   // Server error messages stay English on the wire. The display layer maps the
   // exact English text (the value here) to the key and shows the translation.
   errors: {
+    logoutFailed: 'Logout failed. You are still signed in; please try again.',
     unauthorized: 'Unauthorized',
     invalidCredentials: 'Invalid email or password',
     usernameTaken: 'Username is already taken',

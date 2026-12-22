@@ -450,6 +450,7 @@ export const zhTW: DeepStringRecord<Dictionary> = {
     title: 'ER Whiteboard - 協作式圖表編輯器',
   },
   errors: {
+    logoutFailed: '登出失敗。您仍為登入狀態，請再試一次。',
     unauthorized: '未經授權',
     invalidCredentials: '電子郵件或密碼錯誤',
     usernameTaken: '此使用者名稱已被使用',

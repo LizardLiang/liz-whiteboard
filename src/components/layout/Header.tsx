@@ -19,6 +19,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/lib/i18n/use-t'
 import { isLocale } from '@/lib/i18n/resolve-locale'
+import { tError } from '@/lib/i18n/t-error'
 
 declare const __APP_VERSION__: string
 
@@ -45,7 +46,7 @@ export function Header() {
     try {
       const result = await logoutUser()
       if (!result.success) {
-        toast.error(result.message)
+        toast.error(tError(t, result))
         return
       }
       // Clear all cached queries so stale data is not shown after logout
@@ -53,7 +54,7 @@ export function Header() {
       router.navigate({ to: '/login' })
     } catch {
       // The session was not ended on the server: stay signed in and say so.
-      toast.error('Logout failed. You are still signed in; please try again.')
+      toast.error(t('errors.logoutFailed'))
     } finally {
       setIsLoggingOut(false)
     }
