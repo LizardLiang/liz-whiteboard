@@ -1,8 +1,8 @@
 // src/components/navigator/RowActions.tsx
 // Hover/focus action buttons for a navigator row, shown as a vertical column
 // just outside the navigator panel's right edge so the row name stays fully
-// visible. One component serves the project, folder, whiteboard and canvas
-// board rows.
+// visible. One component serves the project, folder, whiteboard, canvas board
+// and issue board rows.
 //
 // The column renders through a portal: the desktop aside uses backdrop-filter
 // and the projects list scrolls (both clip or re-anchor in-row positioning).

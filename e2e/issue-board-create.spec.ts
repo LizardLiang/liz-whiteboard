@@ -11,6 +11,7 @@
 // The sidebar is part of the persistent shell, so the row appearing without a
 // reload proves the query-cache invalidation, not a fresh page load.
 import { expect, test } from '@playwright/test'
+import type { Locator } from '@playwright/test'
 
 test.use({ viewport: { width: 1600, height: 1000 } })
 
@@ -19,16 +20,21 @@ test.describe('Navigator: create, rename, move, and delete an issue board', () =
     page,
   }) => {
     const sidebar = page.locator('aside')
+    const projectRow = sidebar
+      .locator('div.group')
+      .filter({ has: page.getByText('E2E Project', { exact: true }) })
+    const clickRowAction = async (row: Locator, name: string) => {
+      const column = page.getByTestId('row-actions-column')
+      await page.mouse.move(800, 500)
+      await expect(column).toHaveCount(0)
+      await row.hover()
+      await column.getByRole('button', { name }).click()
+    }
 
     await page.goto('/')
     await page.getByRole('button', { name: /toggle e2e project tree/i }).click()
 
-    // { force: true } on hover-revealed row actions: they only become visible
-    // on a real :hover of their `.group` ancestor, which is fragile across a
-    // long multi-step test; the control's presence is what is verified.
-    await page.getByRole('button', { name: 'New board' }).first().click({
-      force: true,
-    })
+    await clickRowAction(projectRow, 'New board')
     await page.getByRole('menuitem', { name: 'New Issue board' }).click()
     await expect(
       page.getByRole('heading', { name: 'Create Issue Board' }),
@@ -65,9 +71,7 @@ test.describe('Navigator: create, rename, move, and delete an issue board', () =
 
     // ── Rename ──
     const boardRow = sidebarBoardLink.locator('xpath=..')
-    await boardRow.getByRole('button', { name: 'Rename' }).click({
-      force: true,
-    })
+    await clickRowAction(boardRow, 'Rename')
     await expect(
       page.getByRole('heading', { name: 'Rename Issue Board' }),
     ).toBeVisible()
@@ -86,9 +90,7 @@ test.describe('Navigator: create, rename, move, and delete an issue board', () =
 
     // ── Move into a folder ──
     const folderName = `E2E Issues Folder ${Date.now()}`
-    await page.getByRole('button', { name: 'New Folder' }).first().click({
-      force: true,
-    })
+    await clickRowAction(projectRow, 'New Folder')
     await expect(
       page.getByRole('heading', { name: 'Create Folder' }),
     ).toBeVisible()
@@ -138,9 +140,7 @@ test.describe('Navigator: create, rename, move, and delete an issue board', () =
 
     // ── Delete ──
     const movedBoardRow = movedBoardLink.locator('xpath=..')
-    await movedBoardRow.getByRole('button', { name: 'Delete' }).click({
-      force: true,
-    })
+    await clickRowAction(movedBoardRow, 'Delete')
 
     const deleteDialog = page.getByRole('dialog')
     await expect(
@@ -158,9 +158,7 @@ test.describe('Navigator: create, rename, move, and delete an issue board', () =
     ).toHaveCount(0)
 
     // ── Clean up the folder so the suite can run again against the same DB ──
-    await sidebarFolderRow.getByRole('button', { name: 'Delete' }).click({
-      force: true,
-    })
+    await clickRowAction(sidebarFolderRow, 'Delete')
     await expect(
       page.getByRole('heading', { name: 'Delete Folder' }),
     ).toBeVisible()

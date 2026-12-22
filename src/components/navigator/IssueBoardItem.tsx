@@ -1,11 +1,16 @@
 // src/components/navigator/IssueBoardItem.tsx
-// Issue board item for the navigation tree. A parallel mirror of CanvasBoardItem.tsx
-// (row wrapper className strings copied verbatim so the tree stays aligned).
+// Issue board item for the navigation tree, using the shared RowActions column.
 
 import { Link } from '@tanstack/react-router'
 import { ListChecks, Pencil, Trash2 } from 'lucide-react'
 import { useState } from 'react'
+import {
+  ROW_ACTION_BUTTON_CLASS,
+  ROW_ACTION_DELETE_CLASS,
+  RowActions,
+} from './RowActions'
 import { Button } from '@/components/ui/button'
+import { useT } from '@/lib/i18n/use-t'
 
 /**
  * Props for IssueBoardItem component
@@ -40,6 +45,7 @@ export function IssueBoardItem({
   draggable = true,
   onDragStart,
 }: IssueBoardItemProps) {
+  const t = useT()
   const [isDragging, setIsDragging] = useState(false)
 
   const handleDragStart = (e: React.DragEvent) => {
@@ -64,7 +70,7 @@ export function IssueBoardItem({
 
   return (
     <div
-      className={`group relative pr-8 ${isDragging ? 'opacity-50' : ''}`}
+      className={`group relative ${isDragging ? 'opacity-50' : ''}`}
       draggable={draggable}
       onDragStart={handleDragStart}
       onDragEnd={handleDragEnd}
@@ -85,40 +91,40 @@ export function IssueBoardItem({
 
       {/* Action Buttons */}
       {(onRename || onDelete) && (
-        <div className="absolute right-1 top-1 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity bg-sidebar rounded-md px-0.5">
+        <RowActions>
           {onRename && (
             <Button
               variant="ghost"
               size="sm"
-              className="h-6 w-6 p-0"
+              className={ROW_ACTION_BUTTON_CLASS}
               onClick={(e) => {
                 e.preventDefault()
                 e.stopPropagation()
                 onRename(id, name)
               }}
-              title="Rename"
+              title={t('common.rename')}
             >
               <Pencil className="h-3 w-3" />
-              <span className="sr-only">Rename</span>
+              <span className="sr-only">{t('common.rename')}</span>
             </Button>
           )}
           {onDelete && (
             <Button
               variant="ghost"
               size="sm"
-              className="h-6 w-6 p-0 text-destructive hover:text-destructive hover:bg-destructive/10"
+              className={ROW_ACTION_DELETE_CLASS}
               onClick={(e) => {
                 e.preventDefault()
                 e.stopPropagation()
                 onDelete(id, name)
               }}
-              title="Delete"
+              title={t('common.delete')}
             >
               <Trash2 className="h-3 w-3" />
-              <span className="sr-only">Delete</span>
+              <span className="sr-only">{t('common.delete')}</span>
             </Button>
           )}
-        </div>
+        </RowActions>
       )}
     </div>
   )
