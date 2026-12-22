@@ -7,7 +7,7 @@
 //   - a hostname listed only with http origins accepts one plain `session_token`;
 //   - in production any other Host (an alias, an unlisted LAN IP) accepts no
 //     session cookie at all: every read is anonymous, nothing sets a cookie, and
-//     sign-in and register are refused with a message naming the host and the
+//     login, sign-up and password reset are refused with a message naming the host and the
 //     variable to set. Production refuses to boot with nothing listed.
 //   - outside production an unlisted host (a dev server) is https when the
 //     request proves it (an https Origin, a trusted x-forwarded-proto, or a
@@ -335,7 +335,8 @@ export function hasConflictingSessionCookies(
 }
 
 /**
- * The value sign-in and register return, before they write anything, when the
+ * The value login, sign-up completion and password reset return, before they
+ * write anything, when the
  * request carries two plain session cookies: a session issued now would sit
  * beside the plant, the next request would be unauthenticated again, and each
  * attempt would leave a live session row. It writes no cookie. Null when there

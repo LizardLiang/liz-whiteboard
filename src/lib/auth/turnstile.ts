@@ -1,6 +1,7 @@
 // src/lib/auth/turnstile.ts
 // Server-side verification of a Cloudflare Turnstile response token
-// (forgot-password form). Fails closed: a missing token, a
+// (forgot-password form, and the challenge a login asks for after repeated
+// failures). Fails closed: a missing token, a
 // missing secret, a network error, or a non-success verdict all return
 // false. Dev/e2e use Cloudflare's published always-pass test keys (site
 // 1x00000000000000000000AA / secret 1x0000000000000000000000000000000AA).

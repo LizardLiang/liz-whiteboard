@@ -18,7 +18,7 @@ export const AUTH_ERROR_CODES = {
 } as const
 
 /**
- * What the sign-in and register pages show when the Origin check refuses.
+ * What the sign-in pages show when the Origin check refuses.
  * `address` is the host or origin the server does not know.
  */
 export function originRefusedMessage(address: string): string {
@@ -35,16 +35,15 @@ export type OriginRefused = {
   message: string
 }
 
-/** Shown when a sign-in, register or sign-out call fails without a specific reason. */
-export const GENERIC_AUTH_FAILURE_MESSAGE =
-  'Something went wrong. Please try again.'
-
 /** Shown on the sign-in page when the browser sends more than one session cookie. */
 export const SESSION_COOKIE_CONFLICT_MESSAGE =
   'Your browser sent more than one session cookie for this site, so you cannot be signed in. ' +
   "Clear this site's cookies, then sign in again."
 
-/** What sign-in and register return, instead of a session, while the browser sends two plain session cookies. */
+/**
+ * What login, sign-up completion and password reset return, changing nothing,
+ * while the browser sends two plain session cookies.
+ */
 export type SessionCookieConflict = {
   success: false
   error: typeof AUTH_ERROR_CODES.SESSION_COOKIE_CONFLICT

@@ -1,6 +1,7 @@
 // src/lib/auth/origin-guard.ts
-// Origin and Host check for the POSTs that set or clear the session cookie
-// (register, login, logout) and for the socket handshake.
+// Origin and Host check for the sign-in calls (register, resend of the sign-up
+// email, sign-up completion, login, logout, password reset) and for the socket
+// handshake.
 //
 // Two refusals, both answered with a message the page shows:
 //   - a Host the deployment does not list (production only, see
