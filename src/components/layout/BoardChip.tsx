@@ -9,6 +9,7 @@ import type { ReactNode } from 'react'
 import type { ConnectionState } from '@/hooks/use-collaboration'
 import { NavigatorDrawer } from '@/components/layout/NavigatorDrawer'
 import { useNavigatorPin } from '@/hooks/use-navigator-pin'
+import { useIsPhone } from '@/hooks/use-is-phone'
 import { cn } from '@/lib/utils'
 import { useT } from '@/lib/i18n/use-t'
 
@@ -102,6 +103,21 @@ export function BoardNavFallback() {
   if (isPinned) return null
   return (
     <div className="absolute left-3 top-3 z-10 rounded-md border bg-background/90 p-1 shadow-sm">
+      <NavigatorDrawer />
+    </div>
+  )
+}
+
+/**
+ * Navigator button for issue pages, which give up the docked navigator only on
+ * a phone.
+ */
+export function PhoneNavigatorButton({ className }: { className?: string }) {
+  const isPhone = useIsPhone()
+  const { isPinned } = useNavigatorPin()
+  if (!isPhone || isPinned) return null
+  return (
+    <div className={cn('shrink-0', className)}>
       <NavigatorDrawer />
     </div>
   )

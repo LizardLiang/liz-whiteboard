@@ -49,6 +49,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
+import { PhoneNavigatorButton } from '@/components/layout/BoardChip'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -197,6 +198,8 @@ export function IssueDetailView({
       if (event.defaultPrevented) return
       const k = keymap.current
       const target = event.target as HTMLElement | null
+      // Keys pressed in the navigator drawer are not for the issues behind it.
+      if (target?.closest('[data-testid=navigator-drawer]')) return
       const tag = target?.tagName
       if (
         tag === 'INPUT' ||
@@ -307,9 +310,10 @@ export function IssueDetailView({
     <IssueCodeProvider codeOf={codeOf}>
       <div className="flex h-full flex-col bg-background">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2">
+          <PhoneNavigatorButton />
           <nav
             aria-label={t('issues.detail.breadcrumb')}
-            className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground"
+            className="flex min-w-0 flex-1 items-center gap-1.5 text-sm text-muted-foreground"
           >
             <Link
               to="/issues/$boardId"
@@ -331,7 +335,7 @@ export function IssueDetailView({
               </>
             )}
             <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden />
-            <span className="font-medium text-foreground">
+            <span className="shrink-0 font-medium whitespace-nowrap text-foreground">
               {codeOf(issue.number)}
             </span>
           </nav>

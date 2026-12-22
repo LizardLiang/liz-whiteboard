@@ -14,6 +14,7 @@ import { useIssueBoardSync } from '@/hooks/use-issue-board-sync'
 import { IssueDetailView } from '@/components/issues/IssueDetailView'
 import { classifyQueryFailure, isUnauthorizedError } from '@/lib/auth/errors'
 import { useT } from '@/lib/i18n/use-t'
+import { PhoneNavigatorButton } from '@/components/layout/BoardChip'
 
 export const Route = createFileRoute('/issues/$boardId_/$issueId')({
   component: IssueDetailPage,
@@ -28,7 +29,8 @@ function CenteredMessage({
 }) {
   const t = useT()
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-3 bg-background">
+    <div className="relative flex h-full flex-col items-center justify-center gap-3 bg-background">
+      <PhoneNavigatorButton className="absolute left-3 top-3" />
       <p className="text-lg font-semibold">{title}</p>
       {detail && <p className="text-sm text-muted-foreground">{detail}</p>}
       <Link

@@ -13,6 +13,7 @@ import { Sidebar } from '../components/layout/Sidebar'
 import { ThemeProvider } from '../hooks/use-theme'
 import { useZenMode } from '../hooks/use-zen-mode'
 import { useNavigatorPin } from '../hooks/use-navigator-pin'
+import { useIsPhone } from '../hooks/use-is-phone'
 import { Toaster } from '../components/ui/sonner'
 import { AuthProvider } from '../components/auth/AuthContext'
 import { SessionExpiredModal } from '../components/auth/SessionExpiredModal'
@@ -137,10 +138,14 @@ function RootHtml({ children }: { children: React.ReactNode }) {
   const isPublicRoute = PUBLIC_PATHS.some((p) => pathname.startsWith(p))
   const { isZenMode } = useZenMode()
   const { isPinned, setPinned } = useNavigatorPin()
-  // Boards give the whole area to the canvas; the navigator is a drawer
-  // opened from the board chip unless the user pins it.
+  const isPhone = useIsPhone()
+  // Boards give the whole area to the canvas, and so do issue pages on a phone:
+  // the navigator is a drawer opened from the page unless the user pins it.
+  const isIssueRoute = pathname.startsWith('/issues/')
   const isBoardRoute =
-    pathname.startsWith('/whiteboard/') || pathname.startsWith('/canvas/')
+    pathname.startsWith('/whiteboard/') ||
+    pathname.startsWith('/canvas/') ||
+    (isIssueRoute && isPhone)
 
   return (
     <html lang={locale} suppressHydrationWarning>
@@ -162,10 +167,22 @@ function RootHtml({ children }: { children: React.ReactNode }) {
               <div className="flex h-screen flex-col">
                 <Header />
                 <div className="flex flex-1 overflow-hidden">
-                  {!isBoardRoute ? (
-                    <Sidebar />
-                  ) : isPinned ? (
-                    <Sidebar onUnpin={() => setPinned(false)} />
+                  {!isBoardRoute || isPinned ? (
+                    // The server cannot know the width, so an issue page's
+                    // navigator is hidden by CSS on a phone until it does.
+                    <div
+                      className={
+                        isIssueRoute && !isPinned
+                          ? 'contents max-md:hidden'
+                          : 'contents'
+                      }
+                    >
+                      <Sidebar
+                        onUnpin={
+                          isBoardRoute ? () => setPinned(false) : undefined
+                        }
+                      />
+                    </div>
                   ) : null}
                   <main className="flex-1 overflow-auto">{children}</main>
                 </div>

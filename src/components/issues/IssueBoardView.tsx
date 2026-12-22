@@ -50,6 +50,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
+import { PhoneNavigatorButton } from '@/components/layout/BoardChip'
 import {
   Select,
   SelectContent,
@@ -271,6 +272,8 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
       if (event.defaultPrevented) return
       const k = keymap.current
       const target = event.target as HTMLElement | null
+      // Keys pressed in the navigator drawer are not for the issues behind it.
+      if (target?.closest('[data-testid=navigator-drawer]')) return
       const tag = target?.tagName
       if (
         tag === 'INPUT' ||
@@ -465,6 +468,7 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
       <div className="flex h-full flex-col bg-background">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2">
           <div className="flex items-center gap-3">
+            <PhoneNavigatorButton />
             <h1 className="text-xl font-semibold">{board.name}</h1>
             {!canEdit && (
               <span className="rounded-full border px-2 py-0.5 text-xs font-medium text-muted-foreground">
