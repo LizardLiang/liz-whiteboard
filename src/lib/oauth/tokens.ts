@@ -45,7 +45,6 @@
 //   generation has its own full window and none is answered later than that.
 
 import {
-  createHash,
   createHmac,
   randomBytes,
   randomUUID,
@@ -53,6 +52,7 @@ import {
 } from 'node:crypto'
 import { SignJWT } from 'jose'
 import { getSigningKeyPair } from './keys'
+import { hashOpaqueToken } from '@/lib/auth/opaque-token'
 import { APP_ROWS_WHERE, appKeyFor } from './grants'
 import { getRefreshKey } from './refresh-key'
 import type { OAuthConfig } from './config'
@@ -128,10 +128,6 @@ const GEN_RE = /^(0|[1-9][0-9]{0,8})$/
 // ---------------------------------------------------------------------------
 // Private helpers
 // ---------------------------------------------------------------------------
-
-function hashToken(token: string): string {
-  return createHash('sha256').update(token).digest('hex')
-}
 
 /** The primary key of a family's chain row. A legacy key is a 64-char hex hash. */
 function chainKey(familyId: string): string {
@@ -319,7 +315,7 @@ function presentedToken(
   }
 
   // Legacy token: a random string stored by its hash.
-  const row = selectRow(hashToken(token))
+  const row = selectRow(hashOpaqueToken(token))
   if (!row || row.gen !== null) return { kind: 'invalid' }
   if (row.rotated === 1) {
     const chain = selectRow(chainKey(row.familyId))
@@ -485,7 +481,7 @@ function expiredRowCleanup(token: string, now: number): null {
     return null
   }
   if (token.includes('.')) return null
-  const row = selectRow(hashToken(token))
+  const row = selectRow(hashOpaqueToken(token))
   if (row && row.gen === null && row.rotated === 0 && row.expiresAt < now) {
     db.prepare(`DELETE FROM "OauthRefreshToken" WHERE tokenHash = ?`).run(
       row.tokenHash,
@@ -576,7 +572,7 @@ export function revokeRefreshToken(token: string, clientId: string): boolean {
     ? chainKey(parsed.familyId)
     : token.includes('.')
       ? null
-      : hashToken(token)
+      : hashOpaqueToken(token)
   if (key === null) return false
   const row = selectRow(key)
   if (!row) return false
@@ -628,7 +624,7 @@ export function _insertLegacyRefreshTokenForTests(
     VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
   `,
   ).run(
-    hashToken(raw),
+    hashOpaqueToken(raw),
     familyId,
     params.userId,
     params.clientId,

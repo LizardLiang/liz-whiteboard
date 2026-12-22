@@ -7,6 +7,7 @@ import tailwindcss from '@tailwindcss/vite'
 import { version } from './package.json'
 import { readDevEnv } from './src/lib/dev-env'
 import { socketIoDevPort } from './src/lib/dev-ports'
+import { DOWNLOAD_CSP } from './src/lib/issue-attachments/validate'
 import {
   assertDeploymentOriginsOrExit,
   devExposureWarnings,
@@ -103,8 +104,6 @@ const SOCKET_IO_DEV_PORT = socketIoDevPort(
   readDevEnv('.env.local', process.env, { tag: 'vite' }),
 )
 
-const ATTACHMENT_CSP = "sandbox; default-src 'none'"
-
 /**
  * Dev counterpart of the peer stamp in server.prod.ts: records the TCP peer
  * address (overwriting any client value) so a request built in Nitro's worker
@@ -167,7 +166,7 @@ const config = defineConfig({
         // An attachment download keeps its own, stricter policy (DOWNLOAD_SECURITY_HEADERS).
         // Every other response gets the policy server.prod.ts sets.
         '/api/issue-attachments/**': {
-          headers: { 'Content-Security-Policy': ATTACHMENT_CSP },
+          headers: { 'Content-Security-Policy': DOWNLOAD_CSP },
         },
       },
       // OAuth AS: serve /.well-known/* endpoints via Nitro before TanStack

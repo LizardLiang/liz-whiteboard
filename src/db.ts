@@ -373,12 +373,7 @@ ensureCanvasElementRevisionColumn(db)
 export function ensureCanvasBoardSettingsColumn(
   database: SqliteDatabase,
 ): void {
-  const columns = database
-    .prepare(`PRAGMA table_info("CanvasBoard")`)
-    .all() as Array<{ name: string }>
-  if (columns.length > 0 && !columns.some((c) => c.name === 'settings')) {
-    database.exec(`ALTER TABLE "CanvasBoard" ADD COLUMN "settings" JSONB`)
-  }
+  addColumnIfMissing(database, 'CanvasBoard', 'settings', 'JSONB')
 }
 ensureCanvasBoardSettingsColumn(db)
 
@@ -390,12 +385,7 @@ ensureCanvasBoardSettingsColumn(db)
 export function ensureCanvasAssetSanitizedAtColumn(
   database: SqliteDatabase,
 ): void {
-  const columns = database
-    .prepare(`PRAGMA table_info("CanvasAsset")`)
-    .all() as Array<{ name: string }>
-  if (columns.length > 0 && !columns.some((c) => c.name === 'sanitizedAt')) {
-    database.exec(`ALTER TABLE "CanvasAsset" ADD COLUMN "sanitizedAt" INTEGER`)
-  }
+  addColumnIfMissing(database, 'CanvasAsset', 'sanitizedAt', 'INTEGER')
 }
 ensureCanvasAssetSanitizedAtColumn(db)
 
@@ -509,14 +499,8 @@ detachCrossProjectFolderRefs(db)
 // rebuild, which re-creates that table from a column list that predates these.
 export function ensureDefinitionFieldColumns(database: SqliteDatabase): void {
   const addMissing = (table: string, names: Array<string>): void => {
-    const cols = database
-      .prepare(`PRAGMA table_info("${table}")`)
-      .all() as Array<{ name: string }>
-    if (cols.length === 0) return
     for (const name of names) {
-      if (!cols.some((c) => c.name === name)) {
-        database.exec(`ALTER TABLE "${table}" ADD COLUMN "${name}" TEXT`)
-      }
+      addColumnIfMissing(database, table, name, 'TEXT')
     }
   }
   addMissing('DiagramTable', ['displayName'])

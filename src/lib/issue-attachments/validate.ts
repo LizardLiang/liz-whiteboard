@@ -5,6 +5,8 @@
 // claims. Everything else is an inert `file`.
 
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+/** The policy an attachment download is served with: nothing in it may run. */
+export const DOWNLOAD_CSP = "sandbox; default-src 'none'"
 
 /** Where an attachment is uploaded. */
 export const ATTACHMENT_UPLOAD_PATH = '/api/issue-attachments'

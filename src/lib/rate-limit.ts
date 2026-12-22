@@ -129,14 +129,12 @@ export const RATE_LIMIT_OVERFLOW_SHARDS = 64
 const EVICTION_SCAN_LIMIT = 256
 
 /**
- * Collapse an IPv6 address to its /64 prefix so one host (which controls a
- * whole /64) cannot mint unlimited keys. IPv4, IPv4-mapped IPv6 and any
- * non-address key (an email, 'unknown') are returned unchanged.
+ * The key a limiter counts under: an address is shortened as `clientKey` does it
+ * (an IPv6 one to its /64, so one host cannot mint unlimited keys), and any other
+ * key (a user id, an email, 'unknown') is kept.
  */
-export function normalizeRateLimitKey(key: string): string {
-  const value = key.includes(':') ? parseAddress(key) : null
-  if (value === null || value >> 32n === 0xffffn) return key
-  return `v6/64:${(value >> 64n).toString(16)}`
+function limiterKey(key: string): string {
+  return (parseAddress(key) === null ? null : clientKey(key)) ?? key
 }
 
 /** Stable shard index (FNV-1a) for a normalized key. */
@@ -220,7 +218,7 @@ export function createFixedWindowRateLimiter(opts: {
 
   return {
     check(rawKey: string): boolean {
-      const key = normalizeRateLimitKey(rawKey)
+      const key = limiterKey(rawKey)
       const now = Date.now()
       const entry = map.get(key)
       if (!entry || windowOver(entry, now)) {
@@ -236,7 +234,7 @@ export function createFixedWindowRateLimiter(opts: {
       return entry.count <= opts.max
     },
     retryAfterSeconds(rawKey: string): number {
-      const key = normalizeRateLimitKey(rawKey)
+      const key = limiterKey(rawKey)
       const entry = map.get(key) ?? shards[overflowShardIndex(key)]
       if (!entry) return 1
       const left = entry.windowStart + opts.windowMs - Date.now()
@@ -319,7 +317,7 @@ export function createTokenBucketRateLimiter(opts: {
 
   return {
     check(rawKey: string): boolean {
-      const key = normalizeRateLimitKey(rawKey)
+      const key = limiterKey(rawKey)
       const now = Date.now()
       if (now - lastSweep >= fullAfterMs) sweep(now)
       const own = map.get(key)
@@ -339,7 +337,7 @@ export function createTokenBucketRateLimiter(opts: {
       return passed
     },
     retryAfterSeconds(rawKey: string): number {
-      const entry = entryOf(normalizeRateLimitKey(rawKey))
+      const entry = entryOf(limiterKey(rawKey))
       if (!entry) return 1
       const missing = 1 - tokensAt(entry, Date.now())
       return Math.min(

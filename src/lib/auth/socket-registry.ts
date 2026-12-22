@@ -8,11 +8,8 @@
 // Nitro-built bundle while the namespaces are set up from the raw source copy
 // of collaboration.ts, two module instantiations in one process.
 
-import type {
-  SERVER_ERROR_EVENT} from '@/lib/socket-protocol';
-import {
-  SESSION_EXPIRED_EVENT,
-} from '@/lib/socket-protocol'
+import type { SERVER_ERROR_EVENT } from '@/lib/socket-protocol'
+import { SESSION_EXPIRED_EVENT } from '@/lib/socket-protocol'
 
 // ─── Live socket registry ───────────────────────────────────────────────────
 
@@ -70,6 +67,21 @@ export function cut(socket: GuardedSocket, event?: CutEvent): void {
   socket.disconnect(true)
 }
 
+/** Cut every tracked socket whose data matches, and count them. */
+function cutWhere(
+  matches: (data: Record<string, unknown>) => boolean,
+  event?: CutEvent,
+): number {
+  let count = 0
+  for (const socket of [...registry()]) {
+    if (matches(socket.data)) {
+      cut(socket, event)
+      count += 1
+    }
+  }
+  return count
+}
+
 /**
  * Disconnect every socket of `userId` in `projectId` (member removed or role
  * changed). The socket closes without client-side reconnection; the page
@@ -79,27 +91,15 @@ export function disconnectUserFromProject(
   userId: string,
   projectId: string,
 ): number {
-  let count = 0
-  for (const socket of [...registry()]) {
-    if (socket.data.userId === userId && socket.data.projectId === projectId) {
-      cut(socket)
-      count += 1
-    }
-  }
-  return count
+  return cutWhere(
+    (data) => data.userId === userId && data.projectId === projectId,
+  )
 }
 
 /** Disconnect the sockets opened with a browser session that was revoked. */
 export function disconnectSession(sessionId: string): number {
   if (!sessionId) return 0
-  let count = 0
-  for (const socket of [...registry()]) {
-    if (socket.data.sessionId === sessionId) {
-      cut(socket, SESSION_EXPIRED_EVENT)
-      count += 1
-    }
-  }
-  return count
+  return cutWhere((data) => data.sessionId === sessionId, SESSION_EXPIRED_EVENT)
 }
 
 /** The tracked sockets, for the periodic re-check. */
@@ -112,14 +112,7 @@ export function trackedSockets(): ReadonlySet<GuardedSocket> {
  * the user's sessions just ended).
  */
 export function disconnectUser(userId: string): number {
-  let count = 0
-  for (const socket of [...registry()]) {
-    if (socket.data.userId === userId) {
-      cut(socket, SESSION_EXPIRED_EVENT)
-      count += 1
-    }
-  }
-  return count
+  return cutWhere((data) => data.userId === userId, SESSION_EXPIRED_EVENT)
 }
 
 /** Empties the registry. For tests only. */

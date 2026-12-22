@@ -27,6 +27,10 @@ import {
   SanitizerUnavailableError,
   sanitizeImage,
 } from './sanitize'
+import {
+  RequestBodyAbortedError,
+  readBodyWithLimit,
+} from '@/lib/api-route-helpers'
 import { getCanvasBoardProjectId } from '@/data/resolve-project'
 import { findEffectiveRole } from '@/data/permission'
 import {
@@ -113,38 +117,6 @@ function json(body: unknown, status: number): Response {
 
 function notFound(): Response {
   return json({ error: 'NOT_FOUND', message: 'Not found.' }, 404)
-}
-
-/**
- * Read a request body into one buffer, giving up as soon as it passes `limit`
- * bytes. Returns null when it did. The stream is cancelled so an oversized
- * upload is never held whole in memory.
- */
-async function readBodyCapped(
-  request: Request,
-  limit: number,
-): Promise<Uint8Array<ArrayBuffer> | null> {
-  if (!request.body) return new Uint8Array(0)
-  const reader = request.body.getReader()
-  const chunks: Array<Uint8Array> = []
-  let total = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    total += value.byteLength
-    if (total > limit) {
-      await reader.cancel()
-      return null
-    }
-    chunks.push(value)
-  }
-  const out = new Uint8Array(total)
-  let offset = 0
-  for (const chunk of chunks) {
-    out.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return out
 }
 
 /** POST /api/canvas-assets?boardId=<id> — multipart `file`. */
@@ -275,7 +247,16 @@ async function receiveUpload(
     )
   }
 
-  const raw = await readBodyCapped(request, MAX_UPLOAD_BODY_BYTES)
+  let raw: Uint8Array<ArrayBuffer> | null
+  try {
+    raw = await readBodyWithLimit(request, MAX_UPLOAD_BODY_BYTES)
+  } catch (error) {
+    if (!(error instanceof RequestBodyAbortedError)) throw error
+    return json(
+      { error: 'INVALID_REQUEST', message: 'Could not read the upload.' },
+      400,
+    )
+  }
   if (raw === null) return tooLarge()
 
   let form: FormData

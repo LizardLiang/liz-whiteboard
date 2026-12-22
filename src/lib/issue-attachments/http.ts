@@ -18,6 +18,7 @@
 import { z } from 'zod'
 import {
   AttachmentRejectedError,
+  DOWNLOAD_CSP,
   FILE_FALLBACK_MIME,
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENT_UPLOAD_BODY_BYTES,
@@ -81,7 +82,7 @@ export function _resetAttachmentRateLimitsForTests(): void {
 /** The headers every download carries, whatever the file. */
 export const DOWNLOAD_SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
-  'Content-Security-Policy': "sandbox; default-src 'none'",
+  'Content-Security-Policy': DOWNLOAD_CSP,
   'Cross-Origin-Resource-Policy': 'same-origin',
 } as const
 
@@ -127,7 +128,6 @@ function isBlobLike(value: unknown): value is UploadedBlobLike {
     typeof (value as UploadedBlobLike).size === 'number'
   )
 }
-
 
 const FORBIDDEN_UPLOAD = 'You do not have access to attach files here.'
 
@@ -244,7 +244,10 @@ async function receiveUpload(
   // A declared size over the limit is refused without reading anything; the counted read
   // below catches a body that is chunked or understates its length.
   const declared = Number(request.headers.get('content-length'))
-  if (Number.isFinite(declared) && declared > MAX_ATTACHMENT_UPLOAD_BODY_BYTES) {
+  if (
+    Number.isFinite(declared) &&
+    declared > MAX_ATTACHMENT_UPLOAD_BODY_BYTES
+  ) {
     return fail('payload_too_large', 'The file is larger than 25 MB.', 413)
   }
   let body: Uint8Array<ArrayBuffer> | null

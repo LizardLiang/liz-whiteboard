@@ -134,6 +134,9 @@ describe('Origin check on the cookie-setting server functions', () => {
     )
     expect(wasRefused).toBe(true)
     expect(setCookies()).toEqual([])
+    expect(
+      db.prepare('SELECT 1 FROM "User" WHERE "email" = ?').get('m@example.com'),
+    ).toBeUndefined()
   })
 
   it('Foreign origin on sign-up completion', async () => {
@@ -617,18 +620,20 @@ describe('a host the deployment does not list (production)', () => {
     })
     expect(setCookies()).toEqual([])
     expect(countSessionsFor(user.id)).toBe(0)
-    expect(
-      await refused(() =>
-        registerUser({
-          data: {
-            username: 'mallory',
-            email: 'm@example.com',
-            password: 'secure123',
-            confirmPassword: 'secure123',
-          },
-        }),
-      ),
-    ).toBe(true)
+    await expect(
+      registerUser({
+        data: {
+          username: 'mallory',
+          email: 'm@example.com',
+          password: 'secure123',
+          confirmPassword: 'secure123',
+        },
+      }),
+    ).resolves.toMatchObject({
+      error: 'ORIGIN_REFUSED',
+      message: expect.stringContaining('alias.example.com'),
+    })
+    expect(setCookies()).toEqual([])
   })
 
   it('refuses a request with no Origin as well, and a logout', async () => {

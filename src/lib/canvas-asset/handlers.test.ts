@@ -894,8 +894,34 @@ describe('an upload in progress when the role changes', () => {
 
     expect(changed).toBe(true)
     expect(res.status).toBe(404)
-    expect(
-      db.prepare('SELECT COUNT(*) AS n FROM "CanvasAsset"').get(),
-    ).toEqual({ n: 0 })
+    expect(db.prepare('SELECT COUNT(*) AS n FROM "CanvasAsset"').get()).toEqual(
+      { n: 0 },
+    )
+  })
+})
+
+describe('an upload the client abandons', () => {
+  it('is answered 400, not thrown', async () => {
+    const owner = makeUser()
+    const project = makeProject({ ownerId: owner.id })
+    const board = makeCanvasBoard({ projectId: project.id })
+    const request = new Request(
+      `http://localhost:3000/api/canvas-assets?boardId=${board.id}`,
+      {
+        method: 'POST',
+        headers: {
+          cookie: await cookieFor(owner.id),
+          'content-type': 'multipart/form-data; boundary=x',
+        },
+        duplex: 'half',
+        body: new ReadableStream({
+          pull(controller) {
+            controller.error(new Error('connection reset'))
+          },
+        }),
+      } as RequestInit & { duplex: 'half' },
+    )
+
+    expect((await handleCanvasAssetUpload(request)).status).toBe(400)
   })
 })
