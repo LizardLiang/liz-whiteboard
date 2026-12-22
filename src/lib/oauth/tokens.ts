@@ -52,10 +52,10 @@ import {
 } from 'node:crypto'
 import { SignJWT } from 'jose'
 import { getSigningKeyPair } from './keys'
-import { hashOpaqueToken } from '@/lib/auth/opaque-token'
 import { APP_ROWS_WHERE, appKeyFor } from './grants'
 import { getRefreshKey } from './refresh-key'
 import type { OAuthConfig } from './config'
+import { hashOpaqueToken } from '@/lib/auth/opaque-token'
 import { db, nowMs, transaction } from '@/db'
 
 export interface AccessTokenResult {

@@ -2,8 +2,8 @@
 // src/lib/issue-board/handlers-error.test.ts
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Server as SocketIOServer } from 'socket.io'
 import { setupIssueNamespace } from './handlers'
+import type { Server as SocketIOServer } from 'socket.io'
 
 vi.mock('@/lib/auth/require-role', async (importOriginal) => ({
   ...(await importOriginal<object>()),
