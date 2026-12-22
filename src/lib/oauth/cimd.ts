@@ -72,8 +72,9 @@ interface CacheEntry<T> {
 }
 
 /**
- * What one fetch of a document produced. `transient` marks a failure that says
- * nothing about the document itself (network, status, unreadable body).
+ * What one fetch of a document produced. `transient` marks a failed or
+ * unreadable response (connection error, timeout, status, body). A host that
+ * fails the address check, a DNS lookup failure included, is a refusal.
  */
 type FetchOutcome =
   | { ok: true; client: OAuthClient }
