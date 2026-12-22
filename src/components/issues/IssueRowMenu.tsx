@@ -16,6 +16,7 @@ import {
   ContextMenuSubContent,
   ContextMenuSubTrigger,
 } from '@/components/ui/context-menu'
+import { useT } from '@/lib/i18n/use-t'
 
 const MOD =
   typeof navigator !== 'undefined' && navigator.userAgent.includes('Mac')
@@ -38,74 +39,75 @@ export interface IssueRowMenuProps {
 export function IssueRowMenu(props: IssueRowMenuProps) {
   const { issue, states } = props
   const codeOf = useIssueCode()
+  const t = useT()
   return (
     <ContextMenuContent
       className="w-56"
       // The quick menus take focus themselves; do not hand it back to the row.
       onCloseAutoFocus={(e) => e.preventDefault()}
-      aria-label={`Actions for ${issue.title}`}
+      aria-label={t('issues.rowMenu.actionsFor', { title: issue.title })}
     >
       <ContextMenuItem onSelect={props.onOpen}>
-        Open
+        {t('issues.rowMenu.open')}
         <ContextMenuShortcut>Enter</ContextMenuShortcut>
       </ContextMenuItem>
 
       <ContextMenuSeparator />
       <ContextMenuLabel className="text-xs text-muted-foreground">
-        Copy
+        {t('issues.rowMenu.copy')}
       </ContextMenuLabel>
       <ContextMenuItem onSelect={props.onCopyId}>
-        Copy {codeOf(issue.number)}
+        {t('issues.rowMenu.copyCode', { code: codeOf(issue.number) })}
         <ContextMenuShortcut>{MOD}+C</ContextMenuShortcut>
       </ContextMenuItem>
       <ContextMenuItem onSelect={props.onCopyPrompt}>
-        Copy agent prompt
+        {t('issues.rowMenu.copyPrompt')}
         <ContextMenuShortcut>Shift+C</ContextMenuShortcut>
       </ContextMenuItem>
 
       <ContextMenuSeparator />
       <ContextMenuLabel className="text-xs text-muted-foreground">
-        Properties
+        {t('issues.rowMenu.properties')}
       </ContextMenuLabel>
       <ContextMenuItem onSelect={() => props.onQuickMenu('priority')}>
-        Priority...
+        {t('issues.rowMenu.priority')}
         <ContextMenuShortcut>P</ContextMenuShortcut>
       </ContextMenuItem>
       <ContextMenuItem onSelect={() => props.onQuickMenu('due')}>
-        Due date...
+        {t('issues.rowMenu.due')}
         <ContextMenuShortcut>D</ContextMenuShortcut>
       </ContextMenuItem>
       <ContextMenuItem onSelect={() => props.onQuickMenu('label')}>
-        Labels...
+        {t('issues.rowMenu.labels')}
         <ContextMenuShortcut>T</ContextMenuShortcut>
       </ContextMenuItem>
 
       <ContextMenuSeparator />
       <ContextMenuLabel className="text-xs text-muted-foreground">
-        Nesting
+        {t('issues.rowMenu.nesting')}
       </ContextMenuLabel>
       <ContextMenuItem onSelect={props.onAddSubIssue}>
-        Add sub-issue
+        {t('issues.rowMenu.addSubIssue')}
         <ContextMenuShortcut>{MOD}+Shift+O</ContextMenuShortcut>
       </ContextMenuItem>
       <ContextMenuItem onSelect={() => props.onQuickMenu('link')}>
-        Link a sub-issue...
+        {t('issues.rowMenu.linkSubIssue')}
         <ContextMenuShortcut>L</ContextMenuShortcut>
       </ContextMenuItem>
       <ContextMenuItem onSelect={() => props.onQuickMenu('parent')}>
-        Set parent...
+        {t('issues.rowMenu.setParent')}
         <ContextMenuShortcut>Shift+L</ContextMenuShortcut>
       </ContextMenuItem>
       {issue.parentId !== null && (
         <ContextMenuItem onSelect={props.onClearParent}>
-          Remove from parent
+          {t('issues.rowMenu.removeParent')}
         </ContextMenuItem>
       )}
 
       <ContextMenuSeparator />
       <ContextMenuSub>
         <ContextMenuSubTrigger>
-          Move to
+          {t('issues.rowMenu.moveTo')}
           <ContextMenuShortcut className="mr-4">S</ContextMenuShortcut>
         </ContextMenuSubTrigger>
         <ContextMenuSubContent>
@@ -128,7 +130,7 @@ export function IssueRowMenu(props: IssueRowMenuProps) {
 
       <ContextMenuSeparator />
       <ContextMenuItem variant="destructive" onSelect={props.onDelete}>
-        Delete
+        {t('common.delete')}
       </ContextMenuItem>
     </ContextMenuContent>
   )

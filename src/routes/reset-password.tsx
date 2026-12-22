@@ -84,7 +84,7 @@ function ResetPasswordPage() {
         response.error === AUTH_ERROR_CODES.SESSION_COOKIE_CONFLICT
       ) {
         // The link is still good: say why this browser was refused.
-        setErrors({ form: response.message })
+        setErrors({ form: tError(t, response) })
       } else {
         setErrors({ form: t('errors.linkInvalidOrExpired') })
       }

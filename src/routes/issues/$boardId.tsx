@@ -13,6 +13,7 @@ import { getIssueBoardPage } from '@/lib/issue-board/server-functions'
 import { useIssueBoardSync } from '@/hooks/use-issue-board-sync'
 import { IssueBoardView } from '@/components/issues/IssueBoardView'
 import { classifyQueryFailure, isUnauthorizedError } from '@/lib/auth/errors'
+import { useT } from '@/lib/i18n/use-t'
 
 export const Route = createFileRoute('/issues/$boardId')({
   component: IssueBoardPage,
@@ -27,6 +28,7 @@ function CenteredMessage({
   detail?: string
   withHomeLink?: boolean
 }) {
+  const t = useT()
   return (
     <div className="flex h-full flex-col items-center justify-center gap-3 bg-background">
       <p className="text-lg font-semibold">{title}</p>
@@ -36,7 +38,7 @@ function CenteredMessage({
           to="/"
           className="text-sm text-primary underline underline-offset-4"
         >
-          Back to dashboard
+          {t('common.backToDashboard')}
         </Link>
       )}
     </div>
@@ -45,6 +47,7 @@ function CenteredMessage({
 
 function IssueBoardPage() {
   const { boardId } = Route.useParams()
+  const t = useT()
 
   const { data, isLoading, isError, error } = useQuery({
     queryKey: ['issue-board', boardId],
@@ -53,23 +56,23 @@ function IssueBoardPage() {
   useIssueBoardSync(boardId)
 
   if (isLoading) {
-    return <CenteredMessage title="Loading board..." />
+    return <CenteredMessage title={t('issues.route.loadingBoard')} />
   }
 
   if (isError) {
     if (classifyQueryFailure({ error }) === 'forbidden') {
       return (
         <CenteredMessage
-          title="You do not have access to this board"
-          detail="Ask a project admin for access, then reload."
+          title={t('issues.route.boardForbidden')}
+          detail={t('issues.route.boardForbiddenDetail')}
           withHomeLink
         />
       )
     }
     return (
       <CenteredMessage
-        title="Failed to load board"
-        detail="Something went wrong loading this issue board. Please try again."
+        title={t('issues.route.boardFailed')}
+        detail={t('issues.route.boardFailedDetail')}
         withHomeLink
       />
     )
@@ -78,8 +81,8 @@ function IssueBoardPage() {
   if (isUnauthorizedError(data)) {
     return (
       <CenteredMessage
-        title="Your session expired"
-        detail="Please sign in again."
+        title={t('issues.route.sessionExpired')}
+        detail={t('issues.route.signInAgain')}
       />
     )
   }
@@ -87,8 +90,8 @@ function IssueBoardPage() {
   if (!data) {
     return (
       <CenteredMessage
-        title="Board not found"
-        detail="This issue board does not exist or you don't have access to it."
+        title={t('issues.route.boardNotFound')}
+        detail={t('issues.route.boardNotFoundDetail')}
         withHomeLink
       />
     )

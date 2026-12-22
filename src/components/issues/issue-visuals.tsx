@@ -3,19 +3,20 @@
 // sub-issue progress ring, state dot, source mark and label chip.
 
 import { Sparkles, User } from 'lucide-react'
+import { priorityText } from './issue-text'
 import type {
   IssueLabelRecord,
   IssueSource,
   IssueStateRecord,
 } from '@/data/models'
-import { issuePriorityLabel } from '@/lib/issue-board/list-model'
 import { cn } from '@/lib/utils'
+import { useT } from '@/lib/i18n/use-t'
 
 /** Three ascending bars filled up to the level; Urgent is an exclamation mark. */
 export function PriorityIcon({ priority }: { priority: number }) {
   const filled = (level: number) =>
     priority > 0 && priority <= level ? 1 : 0.28
-  const label = issuePriorityLabel(priority)
+  const label = priorityText(useT(), priority)
   return (
     <span
       className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-muted-foreground"
@@ -135,12 +136,11 @@ export function SourceIcon({
   sourceLabel: string | null
   createdByName: string | null
 }) {
-  const label =
-    source === 'ai'
-      ? `Added by ${sourceLabel ?? 'AI'}`
-      : createdByName
-        ? `Added by ${createdByName}`
-        : 'Added by a user'
+  const t = useT()
+  const author = source === 'ai' ? (sourceLabel ?? 'AI') : createdByName
+  const label = author
+    ? t('issues.visuals.addedBy', { name: author })
+    : t('issues.visuals.addedByUser')
   const Icon = source === 'ai' ? Sparkles : User
   return (
     <span
@@ -158,6 +158,7 @@ export function SourceIcon({
 
 /** Initials of the creator, for the row's avatar. */
 export function CreatorAvatar({ name }: { name: string | null }) {
+  const t = useT()
   if (!name) return null
   const initials = name
     .split(/\s+/)
@@ -168,8 +169,8 @@ export function CreatorAvatar({ name }: { name: string | null }) {
   return (
     <span
       className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-muted text-[10px] font-medium text-muted-foreground"
-      title={`Created by ${name}`}
-      aria-label={`Created by ${name}`}
+      title={t('issues.visuals.createdBy', { name })}
+      aria-label={t('issues.visuals.createdBy', { name })}
     >
       {initials}
     </span>

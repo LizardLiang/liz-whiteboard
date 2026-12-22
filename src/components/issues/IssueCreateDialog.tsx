@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { MarkdownEditor } from './editor/MarkdownEditor'
 import { LabelChip } from './issue-visuals'
+import { priorityText } from './issue-text'
 import type { UploadFile } from './editor/uploads'
 import type { IssueLabelRecord, IssueStateRecord } from '@/data/models'
 import { Button } from '@/components/ui/button'
@@ -28,6 +29,7 @@ import {
 } from '@/components/ui/select'
 import { ISSUE_PRIORITY_LABELS } from '@/lib/issue-board/list-model'
 import { cn } from '@/lib/utils'
+import { useT } from '@/lib/i18n/use-t'
 
 export interface CreateIssueValues {
   title: string
@@ -62,6 +64,7 @@ export function IssueCreateDialog({
   onCreate: (values: CreateIssueValues) => Promise<unknown>
   onClose: () => void
 }) {
+  const t = useT()
   const initialState =
     defaultStateId ??
     states.find((s) => s.isDefault)?.id ??
@@ -172,16 +175,22 @@ export function IssueCreateDialog({
         }}
       >
         <DialogHeader>
-          <DialogTitle>{parent ? 'New sub-issue' : 'New issue'}</DialogTitle>
+          <DialogTitle>
+            {parent
+              ? t('issues.create.newSubIssue')
+              : t('issues.board.newIssue')}
+          </DialogTitle>
           <DialogDescription>
             {parent
-              ? `Filed under ${parent.code} ${parent.title}. Press Ctrl+Enter to create.`
-              : 'Press Ctrl+Enter to create.'}
+              ? t('issues.create.filedUnder', {
+                  parent: `${parent.code} ${parent.title}`,
+                })
+              : t('issues.create.pressCtrlEnter')}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
           <div className="space-y-1.5">
-            <Label htmlFor="issue-title">Title</Label>
+            <Label htmlFor="issue-title">{t('issues.create.title')}</Label>
             <Input
               id="issue-title"
               autoFocus
@@ -189,11 +198,11 @@ export function IssueCreateDialog({
               maxLength={500}
               onChange={(e) => setTitle(e.target.value)}
               disabled={busy}
-              placeholder="What needs doing?"
+              placeholder={t('issues.create.titlePlaceholder')}
             />
           </div>
           <div className="space-y-1.5">
-            <Label id="issue-notes-label">Notes</Label>
+            <Label id="issue-notes-label">{t('issues.create.notes')}</Label>
             <MarkdownEditor
               value={notes}
               onChange={(next) => {
@@ -201,7 +210,7 @@ export function IssueCreateDialog({
                 setNotes(next)
               }}
               ariaLabelledBy="issue-notes-label"
-              placeholder="Add notes in markdown."
+              placeholder={t('issues.create.notesPlaceholder')}
               minHeight={120}
               maxHeight={240}
               uploadFile={trackedUpload}
@@ -210,13 +219,16 @@ export function IssueCreateDialog({
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
-              <Label>State</Label>
+              <Label>{t('issues.fields.state')}</Label>
               <Select
                 value={stateId}
                 onValueChange={setStateId}
                 disabled={busy}
               >
-                <SelectTrigger className="w-full" aria-label="State">
+                <SelectTrigger
+                  className="w-full"
+                  aria-label={t('issues.fields.state')}
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -229,19 +241,22 @@ export function IssueCreateDialog({
               </Select>
             </div>
             <div className="space-y-1.5">
-              <Label>Priority</Label>
+              <Label>{t('issues.fields.priority')}</Label>
               <Select
                 value={String(priority)}
                 onValueChange={(v) => setPriority(Number(v))}
                 disabled={busy}
               >
-                <SelectTrigger className="w-full" aria-label="Priority">
+                <SelectTrigger
+                  className="w-full"
+                  aria-label={t('issues.fields.priority')}
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   {ISSUE_PRIORITY_LABELS.map((label, value) => (
                     <SelectItem key={label} value={String(value)}>
-                      {label}
+                      {priorityText(t, value)}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -250,7 +265,7 @@ export function IssueCreateDialog({
           </div>
           {labels.length > 0 && (
             <div className="space-y-1.5">
-              <Label>Labels</Label>
+              <Label>{t('issues.fields.labels')}</Label>
               <div className="flex flex-wrap gap-1.5">
                 {labels.map((label) => {
                   const on = labelIds.includes(label.id)
@@ -275,7 +290,9 @@ export function IssueCreateDialog({
           )}
           <div className="grid grid-cols-3 gap-3">
             <div className="space-y-1.5">
-              <Label htmlFor="issue-milestone">Milestone</Label>
+              <Label htmlFor="issue-milestone">
+                {t('issues.fields.milestone')}
+              </Label>
               <Input
                 id="issue-milestone"
                 list="issue-milestone-options"
@@ -291,7 +308,9 @@ export function IssueCreateDialog({
               </datalist>
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="issue-start">Start date</Label>
+              <Label htmlFor="issue-start">
+                {t('issues.fields.startDate')}
+              </Label>
               <Input
                 id="issue-start"
                 type="date"
@@ -301,7 +320,7 @@ export function IssueCreateDialog({
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="issue-due">Due date</Label>
+              <Label htmlFor="issue-due">{t('issues.fields.dueDate')}</Label>
               <Input
                 id="issue-due"
                 type="date"
@@ -314,16 +333,16 @@ export function IssueCreateDialog({
           </div>
           {!datesInOrder && (
             <p className="text-sm text-destructive" role="alert">
-              Due date cannot be before the start date.
+              {t('issues.create.dateOrder')}
             </p>
           )}
         </div>
         <DialogFooter>
           <Button variant="outline" disabled={creating} onClick={close}>
-            Cancel
+            {t('common.cancel')}
           </Button>
           <Button disabled={!canSubmit} onClick={() => void submit()}>
-            Create issue
+            {t('issues.create.submit')}
           </Button>
         </DialogFooter>
       </DialogContent>

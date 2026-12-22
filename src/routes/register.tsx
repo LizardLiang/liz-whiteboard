@@ -114,7 +114,7 @@ function RegisterPage() {
           search: { email: submitted.email, redirect },
         })
       } else if (response.error === AUTH_ERROR_CODES.ORIGIN_REFUSED) {
-        setErrors({ form: response.message })
+        setErrors({ form: tError(t, response) })
       } else {
         // The only refusal registerUser returns is the per-IP rate limit.
         setErrors({ form: t('auth.checkEmail.rateLimited') })

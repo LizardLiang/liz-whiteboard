@@ -24,6 +24,7 @@ import type { IssueRecord } from '@/data/models'
 import type { IssueTab, IssueView } from '@/lib/issue-board/list-model'
 import { useIssueBoardActions } from '@/hooks/use-issue-board-actions'
 import { useIssueUpload } from '@/hooks/use-issue-upload'
+import { useI18n } from '@/lib/i18n/use-t'
 import { hasMinimumRole } from '@/lib/auth/permissions'
 import {
   ISSUE_TABS,
@@ -68,6 +69,7 @@ interface Anchor {
 }
 
 export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
+  const { t, locale } = useI18n()
   const { board, states, labels, issues } = data
   const boardId = board.id
   const canEdit = hasMinimumRole(data.viewerRole, 'EDITOR')
@@ -210,16 +212,17 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
 
   const copyId = useCallback(
     (issue: IssueRecord) =>
-      void writeClipboard(codeOf(issue.number), codeOf(issue.number)),
-    [codeOf],
+      void writeClipboard(t, codeOf(issue.number), codeOf(issue.number)),
+    [codeOf, t],
   )
   const copyPrompt = useCallback(
     (issue: IssueRecord) =>
       void writeClipboard(
+        t,
         agentPromptFor(issue, issues, boardId, codeOf),
-        'agent prompt',
+        t('issues.clipboard.agentPrompt'),
       ),
-    [issues, boardId, codeOf],
+    [issues, boardId, codeOf, t],
   )
 
   const askDelete = useCallback(
@@ -412,8 +415,10 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
       labels,
       actions,
       codeOf,
+      t,
+      locale,
     })
-  }, [quickMenu, issues, states, labels, actions, codeOf])
+  }, [quickMenu, issues, states, labels, actions, codeOf, t, locale])
 
   const renderMenu = useCallback(
     (issue: IssueRecord) => (
@@ -463,16 +468,16 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
             <h1 className="text-xl font-semibold">{board.name}</h1>
             {!canEdit && (
               <span className="rounded-full border px-2 py-0.5 text-xs font-medium text-muted-foreground">
-                Read-only
+                {t('common.readOnly')}
               </span>
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Tabs value={tab} onValueChange={(v) => setTab(v as IssueTab)}>
-              <TabsList aria-label="Issue filter">
-                {ISSUE_TABS.map((t) => (
-                  <TabsTrigger key={t.id} value={t.id}>
-                    {t.label}
+              <TabsList aria-label={t('issues.board.filterAria')}>
+                {ISSUE_TABS.map((item) => (
+                  <TabsTrigger key={item.id} value={item.id}>
+                    {t(`issues.tabs.${item.id}`)}
                   </TabsTrigger>
                 ))}
               </TabsList>
@@ -481,26 +486,37 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
               type="single"
               value={view}
               onValueChange={changeView}
-              aria-label="Issue view"
+              aria-label={t('issues.board.viewAria')}
             >
-              <ToggleGroupItem value="list" aria-label="List view">
+              <ToggleGroupItem
+                value="list"
+                aria-label={t('issues.board.listViewAria')}
+              >
                 <List className="h-4 w-4" />
-                List
+                {t('issues.board.list')}
               </ToggleGroupItem>
-              <ToggleGroupItem value="board" aria-label="Board view">
+              <ToggleGroupItem
+                value="board"
+                aria-label={t('issues.board.boardViewAria')}
+              >
                 <Columns3 className="h-4 w-4" />
-                Board
+                {t('issues.board.board')}
               </ToggleGroupItem>
             </ToggleGroup>
             <Select
               value={labelId ?? ANY_LABEL}
               onValueChange={(v) => setLabelId(v === ANY_LABEL ? null : v)}
             >
-              <SelectTrigger className="w-40" aria-label="Filter by label">
+              <SelectTrigger
+                className="w-40"
+                aria-label={t('issues.board.filterByLabel')}
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value={ANY_LABEL}>Any label</SelectItem>
+                <SelectItem value={ANY_LABEL}>
+                  {t('issues.board.anyLabel')}
+                </SelectItem>
                 {labels.map((l) => (
                   <SelectItem key={l.id} value={l.id}>
                     {l.name}
@@ -512,14 +528,14 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
               variant="ghost"
               size="icon"
               onClick={() => setShowingShortcuts(true)}
-              aria-label="Keyboard shortcuts"
-              title="Keyboard shortcuts (?)"
+              aria-label={t('issues.board.shortcuts')}
+              title={t('issues.board.shortcutsHint')}
             >
               <HelpCircle className="h-4 w-4" />
             </Button>
             {canEdit && (
               <Button variant="outline" onClick={() => setManaging(true)}>
-                Manage
+                {t('issues.board.manage')}
               </Button>
             )}
             {canEdit && doneCount > 0 && (
@@ -528,18 +544,23 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
                 onClick={() =>
                   askDelete(
                     [],
-                    `${doneCount} completed issue${doneCount === 1 ? '' : 's'}`,
+                    t(
+                      doneCount === 1
+                        ? 'issues.board.completedOne'
+                        : 'issues.board.completedOther',
+                      { count: doneCount },
+                    ),
                     true,
                   )
                 }
               >
-                Clear {doneCount} done
+                {t('issues.board.clearDone', { count: doneCount })}
               </Button>
             )}
             {canEdit && (
               <Button onClick={() => setCreating({})}>
                 <Plus className="h-4 w-4" />
-                New issue
+                {t('issues.board.newIssue')}
                 <kbd className="ml-1 rounded bg-primary-foreground/20 px-1 text-xs">
                   c
                 </kbd>
@@ -583,13 +604,13 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
           {issues.length === 0 && (
             <p className="mt-6 text-sm text-muted-foreground">
               {canEdit
-                ? 'No issues yet — press c or click New issue'
-                : 'No issues yet'}
+                ? t('issues.board.emptyCanEdit')
+                : t('issues.board.empty')}
             </p>
           )}
           {issues.length > 0 && noMatches && (
             <p className="mt-6 text-sm text-muted-foreground">
-              No issues match this filter.
+              {t('issues.board.noMatch')}
             </p>
           )}
         </div>
@@ -598,9 +619,11 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
           <div
             className="fixed bottom-4 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-lg border bg-popover px-3 py-2 shadow-lg"
             role="region"
-            aria-label="Selection actions"
+            aria-label={t('issues.board.selectionActions')}
           >
-            <span className="text-sm">{selected.size} selected</span>
+            <span className="text-sm">
+              {t('issues.board.selected', { count: selected.size })}
+            </span>
             <Select
               value=""
               onValueChange={(stateId) => {
@@ -610,9 +633,9 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
             >
               <SelectTrigger
                 className="w-40"
-                aria-label="Move selected to state"
+                aria-label={t('issues.board.moveSelected')}
               >
-                <SelectValue placeholder="Move to..." />
+                <SelectValue placeholder={t('issues.board.moveTo')} />
               </SelectTrigger>
               <SelectContent>
                 {[...states]
@@ -630,18 +653,23 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
               onClick={() =>
                 askDelete(
                   selectedIds,
-                  `${selectedIds.length} selected issue${selectedIds.length === 1 ? '' : 's'}`,
+                  t(
+                    selectedIds.length === 1
+                      ? 'issues.board.selectedOne'
+                      : 'issues.board.selectedOther',
+                    { count: selectedIds.length },
+                  ),
                 )
               }
             >
-              Delete
+              {t('common.delete')}
             </Button>
             <Button
               variant="ghost"
               size="sm"
               onClick={() => setSelectedRaw(new Set())}
             >
-              Clear
+              {t('issues.board.clearSelection')}
             </Button>
           </div>
         )}
@@ -702,14 +730,17 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
         >
           <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle>Delete issues?</AlertDialogTitle>
+              <AlertDialogTitle>
+                {t('issues.board.deleteTitle')}
+              </AlertDialogTitle>
               <AlertDialogDescription>
-                {confirmDelete?.description} will be deleted. Sub-issues of a
-                deleted issue become top-level issues. This cannot be undone.
+                {t('issues.board.deleteBody', {
+                  what: confirmDelete?.description ?? '',
+                })}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
-              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
               <AlertDialogAction
                 onClick={() => {
                   const pending = confirmDelete
@@ -722,7 +753,7 @@ export function IssueBoardView({ data }: { data: IssueBoardPageData }) {
                   setSelectedRaw(new Set())
                 }}
               >
-                Delete
+                {t('common.delete')}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

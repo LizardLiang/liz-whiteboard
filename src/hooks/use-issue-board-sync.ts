@@ -5,7 +5,7 @@
 // normal authorised read. A field the user is typing in keeps its draft across
 // the refetch (useAutosaveField), so a remote save never overwrites it.
 
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { io } from 'socket.io-client'
 import { toast } from 'sonner'
@@ -13,6 +13,7 @@ import type { QueryClient } from '@tanstack/react-query'
 import { issueAttachmentsKey } from '@/hooks/use-issue-upload'
 import { CONNECTED_EVENT } from '@/lib/socket-protocol'
 import { wireServerErrorRetry } from '@/lib/socket-retry'
+import { useT } from '@/lib/i18n/use-t'
 
 const LIVE_TOAST_ID = 'issue-board-live-updates'
 
@@ -35,6 +36,12 @@ export function applyIssueBoardEvent(
 
 export function useIssueBoardSync(boardId: string, enabled = true): void {
   const queryClient = useQueryClient()
+  // A ref, so a language switch does not reconnect the socket.
+  const t = useT()
+  const tRef = useRef(t)
+  useEffect(() => {
+    tRef.current = t
+  }, [t])
 
   useEffect(() => {
     if (!enabled || !boardId) return
@@ -76,7 +83,7 @@ export function useIssueBoardSync(boardId: string, enabled = true): void {
     const dismissToast = () => toast.dismiss(LIVE_TOAST_ID)
     const { retry } = wireServerErrorRetry(socket, {
       onLongOutage: () =>
-        toast.warning('Live updates are paused. Reconnecting...', {
+        toast.warning(tRef.current('issues.actions.livePaused'), {
           id: LIVE_TOAST_ID,
           duration: Infinity,
         }),

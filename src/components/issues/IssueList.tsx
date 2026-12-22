@@ -36,6 +36,7 @@ import { useToday } from '@/hooks/use-today'
 import { Checkbox } from '@/components/ui/checkbox'
 import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { cn } from '@/lib/utils'
+import { useI18n } from '@/lib/i18n/use-t'
 
 interface RowProps {
   issue: IssueRecord
@@ -53,6 +54,7 @@ interface RowProps {
 
 function IssueRow(props: RowProps) {
   const codeOf = useIssueCode()
+  const { t, locale } = useI18n()
   const {
     issue,
     today,
@@ -97,7 +99,7 @@ function IssueRow(props: RowProps) {
                   e.stopPropagation()
                   onToggleSelect(issue.id, e.shiftKey)
                 }}
-                aria-label={`Select ${issue.title}`}
+                aria-label={t('issues.list.select', { title: issue.title })}
               />
             )}
             {/* The row body doubles as the drag grip; the checkbox sits outside it. */}
@@ -110,7 +112,10 @@ function IssueRow(props: RowProps) {
                 if (wasJustDragged()) return
                 onOpen(issue)
               }}
-              aria-label={`Open ${codeOf(issue.number)} ${issue.title}`}
+              aria-label={t('issues.list.open', {
+                code: codeOf(issue.number),
+                title: issue.title,
+              })}
             >
               <PriorityIcon priority={issue.priority} />
               <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
@@ -120,7 +125,9 @@ function IssueRow(props: RowProps) {
               {issue.parentTitle !== null && (
                 <span
                   className="max-w-40 shrink-0 truncate text-xs text-muted-foreground"
-                  title={`Sub-issue of ${issue.parentTitle}`}
+                  title={t('issues.list.subIssueOf', {
+                    title: issue.parentTitle,
+                  })}
                 >
                   {issue.parentTitle} &rsaquo;
                 </span>
@@ -137,7 +144,15 @@ function IssueRow(props: RowProps) {
               {issue.childCount > 0 && (
                 <span
                   className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground"
-                  title={`${issue.completedChildCount} of ${issue.childCount} sub-issue${issue.childCount === 1 ? '' : 's'} done`}
+                  title={t(
+                    issue.childCount === 1
+                      ? 'issues.list.progressOne'
+                      : 'issues.list.progressOther',
+                    {
+                      done: issue.completedChildCount,
+                      total: issue.childCount,
+                    },
+                  )}
                 >
                   <SubProgressRing
                     done={issue.completedChildCount}
@@ -170,7 +185,7 @@ function IssueRow(props: RowProps) {
                 )}
                 data-overdue={overdue}
               >
-                {formatDay(dateIso)}
+                {formatDay(dateIso, locale)}
               </span>
             </button>
           </div>
@@ -200,6 +215,7 @@ interface GroupProps {
 }
 
 function StateGroup(props: GroupProps) {
+  const { t } = useI18n()
   const { group, collapsed, dragActive, draggingIds, selected, focusedId } =
     props
   const { state, items } = group
@@ -222,7 +238,10 @@ function StateGroup(props: GroupProps) {
           className="inline-flex h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-accent"
           onClick={() => props.onToggleCollapsed(state.id)}
           aria-expanded={!collapsed}
-          aria-label={`${collapsed ? 'Expand' : 'Collapse'} ${state.label}`}
+          aria-label={t(
+            collapsed ? 'issues.list.expand' : 'issues.list.collapse',
+            { name: state.label },
+          )}
         >
           <ChevronRight
             className={cn(
@@ -245,7 +264,7 @@ function StateGroup(props: GroupProps) {
             type="button"
             className="inline-flex h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-accent"
             onClick={() => props.onAdd(state.id)}
-            aria-label={`Add issue to ${state.label}`}
+            aria-label={t('issues.list.addTo', { name: state.label })}
           >
             <Plus className="h-4 w-4" />
           </button>

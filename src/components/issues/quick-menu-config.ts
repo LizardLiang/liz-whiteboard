@@ -3,6 +3,7 @@
 // the detail page. Every write recomputes from the stored issue and carries its
 // revision (updateIssueFrom), so two rapid picks cannot drop each other.
 
+import { priorityText } from './issue-text'
 import type {
   QuickMenuItem,
   QuickMenuKind,
@@ -14,6 +15,7 @@ import type {
   IssueRecord,
   IssueStateRecord,
 } from '@/data/models'
+import type { TFunction } from '@/lib/i18n/translate'
 import {
   ISSUE_PRIORITY_LABELS,
   formatDay,
@@ -42,13 +44,16 @@ export function buildQuickMenuConfig(args: {
   actions: IssueBoardActions
   /** Renders an issue number of this board as its code (SIP-01). */
   codeOf: (number: number) => string
+  t: TFunction
+  locale: string
 }): QuickMenuConfig {
-  const { kind, issue, issues, states, labels, actions, codeOf } = args
+  const { kind, issue, issues, states, labels, actions, codeOf, t, locale } =
+    args
 
   if (kind === 'state') {
     return {
-      heading: 'Move to state',
-      placeholder: 'Change state to...',
+      heading: t('issues.quick.moveToState'),
+      placeholder: t('issues.quick.changeStateTo'),
       items: [...states]
         .sort((a, b) => a.position - b.position)
         .map<QuickMenuItem>((s) => ({
@@ -63,11 +68,11 @@ export function buildQuickMenuConfig(args: {
 
   if (kind === 'priority') {
     return {
-      heading: 'Set priority',
-      placeholder: 'Set priority to...',
-      items: ISSUE_PRIORITY_LABELS.map<QuickMenuItem>((label, value) => ({
+      heading: t('issues.quick.setPriority'),
+      placeholder: t('issues.quick.setPriorityTo'),
+      items: ISSUE_PRIORITY_LABELS.map<QuickMenuItem>((_, value) => ({
         value: String(value),
-        label,
+        label: priorityText(t, value),
         current: value === issue.priority,
       })),
       onPick: (value: string) =>
@@ -79,27 +84,27 @@ export function buildQuickMenuConfig(args: {
 
   if (kind === 'due') {
     const items: Array<QuickMenuItem> = [
-      { label: 'Today', iso: isoPlusDays(0) },
-      { label: 'Tomorrow', iso: isoPlusDays(1) },
-      { label: 'Next week', iso: isoPlusDays(7) },
+      { label: t('issues.quick.today'), iso: isoPlusDays(0) },
+      { label: t('issues.quick.tomorrow'), iso: isoPlusDays(1) },
+      { label: t('issues.quick.nextWeek'), iso: isoPlusDays(7) },
     ].map(({ label, iso }) => ({
       value: iso,
       label,
-      hint: formatDay(iso),
+      hint: formatDay(iso, locale),
       current: issue.dueDate === iso,
     }))
     items.push({
       value: '',
-      label: 'No due date',
+      label: t('issues.quick.noDueDate'),
       current: issue.dueDate === null,
     })
     return {
-      heading: 'Set due date',
-      placeholder: 'Or type YYYY-MM-DD',
+      heading: t('issues.quick.setDueDate'),
+      placeholder: t('issues.quick.typeDate'),
       items,
       acceptQuery: (query: string): QuickMenuItem | null =>
         isRealIsoDate(query)
-          ? { value: query, label: query, hint: formatDay(query) }
+          ? { value: query, label: query, hint: formatDay(query, locale) }
           : null,
       onPick: (value: string) =>
         void actions.updateIssueFrom(issue.id, () => ({
@@ -111,8 +116,8 @@ export function buildQuickMenuConfig(args: {
   if (kind === 'link') {
     // Pick an existing issue to file under this one.
     return {
-      heading: `Link a sub-issue to ${codeOf(issue.number)}`,
-      placeholder: 'Find an issue to link...',
+      heading: t('issues.quick.linkHeading', { code: codeOf(issue.number) }),
+      placeholder: t('issues.quick.linkPlaceholder'),
       items: linkableChildren(issues, issue.id).map((i) =>
         issueItem(i, codeOf),
       ),
@@ -123,8 +128,8 @@ export function buildQuickMenuConfig(args: {
 
   if (kind === 'parent') {
     return {
-      heading: `Set the parent of ${codeOf(issue.number)}`,
-      placeholder: 'Find the parent issue...',
+      heading: t('issues.quick.parentHeading', { code: codeOf(issue.number) }),
+      placeholder: t('issues.quick.parentPlaceholder'),
       items: linkableParents(issues, issue.id).map((i) => issueItem(i, codeOf)),
       onPick: (value: string) =>
         void actions.updateIssueFrom(issue.id, () => ({ parentId: value })),
@@ -133,8 +138,8 @@ export function buildQuickMenuConfig(args: {
 
   const attached = new Set(issue.labels.map((l) => l.id))
   return {
-    heading: 'Toggle labels',
-    placeholder: 'Filter, or name a new one',
+    heading: t('issues.quick.toggleLabels'),
+    placeholder: t('issues.quick.labelPlaceholder'),
     multi: true,
     items: labels.map<QuickMenuItem>((l) => ({
       value: l.id,
@@ -145,8 +150,8 @@ export function buildQuickMenuConfig(args: {
     // Typing an unlisted name creates the label and attaches it in one step.
     acceptQuery: (query: string): QuickMenuItem | null => ({
       value: `new:${query}`,
-      label: `Create "${query}"`,
-      hint: 'New',
+      label: t('issues.quick.createLabel', { name: query }),
+      hint: t('issues.quick.newHint'),
     }),
     onPick: (value: string) => {
       if (value.startsWith('new:')) {

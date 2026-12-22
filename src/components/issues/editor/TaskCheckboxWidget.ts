@@ -23,12 +23,15 @@ const MARKER_LENGTH = 3
  * exactly what keeps CodeMirror reusing the old widget instance when that happens.
  */
 export class TaskCheckboxWidget extends WidgetType {
-  constructor(readonly checked: boolean) {
+  constructor(
+    readonly checked: boolean,
+    readonly label: string = checked ? 'Mark task not done' : 'Mark task done',
+  ) {
     super()
   }
 
   override eq(other: TaskCheckboxWidget): boolean {
-    return other.checked === this.checked
+    return other.checked === this.checked && other.label === this.label
   }
 
   /**
@@ -40,10 +43,7 @@ export class TaskCheckboxWidget extends WidgetType {
     input.type = 'checkbox'
     input.className = TASK_CHECKBOX_CLASS
     input.checked = this.checked
-    input.setAttribute(
-      'aria-label',
-      this.checked ? 'Mark task not done' : 'Mark task done',
-    )
+    input.setAttribute('aria-label', this.label)
     if (view !== undefined) wireToggle(input, view)
     return input
   }

@@ -15,9 +15,11 @@ import CodeMirror from '@uiw/react-codemirror'
 import { toast } from 'sonner'
 import { livePreviewPlugin, tablePreviewField } from './livePreviewPlugin'
 import { uploadConfig, uploadHandlers, uploadMarks } from './uploads'
+import { editorT } from './editorText'
 import type { UploadFile } from './uploads'
 import './markdown-editor.css'
 import { cn } from '@/lib/utils'
+import { useT } from '@/lib/i18n/use-t'
 
 /** Same cap as the notes column (schema.ts issueFields.notes). */
 export const NOTES_MAX_LENGTH = 32000
@@ -101,6 +103,7 @@ export const MarkdownEditor = forwardRef<
   ref,
 ) {
   const viewRef = useRef<EditorView | null>(null)
+  const t = useT()
 
   useImperativeHandle(
     ref,
@@ -126,6 +129,7 @@ export const MarkdownEditor = forwardRef<
         ...(ariaLabel ? { 'aria-label': ariaLabel } : {}),
       }),
       lengthCap,
+      editorT.of(t),
       modEnterGuard,
       uploadMarks,
       uploadConfig.of({ upload: uploadFile ?? null, disabled, notify }),
@@ -133,7 +137,7 @@ export const MarkdownEditor = forwardRef<
       livePreviewPlugin,
       tablePreviewField,
     ],
-    [ariaLabelledBy, ariaLabel, uploadFile, disabled],
+    [ariaLabelledBy, ariaLabel, uploadFile, disabled, t],
   )
 
   const sizing =

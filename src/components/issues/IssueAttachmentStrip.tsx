@@ -16,6 +16,8 @@ import {
 } from '@/lib/issue-board/server-functions'
 import { isUnauthorizedError } from '@/lib/auth/errors'
 import { issueAttachmentsKey, useIssueUpload } from '@/hooks/use-issue-upload'
+import { useT } from '@/lib/i18n/use-t'
+import { tError } from '@/lib/i18n/t-error'
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -35,6 +37,7 @@ export function IssueAttachmentStrip({
   /** Appends markdown to the notes. */
   onInsert: (markdown: string) => void
 }) {
+  const t = useT()
   const queryClient = useQueryClient()
   const upload = useIssueUpload(boardId, issueId)
   const fileInput = useRef<HTMLInputElement>(null)
@@ -58,7 +61,13 @@ export function IssueAttachmentStrip({
           await upload(file)
         } catch (error) {
           toast.error(
-            `Could not attach ${file.name}: ${error instanceof Error ? error.message : String(error)}`,
+            t('issues.attachments.couldNotAttach', {
+              name: file.name,
+              reason: tError(
+                t,
+                error instanceof Error ? error.message : String(error),
+              ),
+            }),
           )
         }
       }
@@ -71,11 +80,15 @@ export function IssueAttachmentStrip({
     try {
       const result = await deleteIssueAttachmentFn({ data: item.id })
       if (isUnauthorizedError(result)) {
-        toast.error('Your session expired. Please sign in again.')
+        toast.error(t('errors.sessionExpired'))
         return
       }
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Remove failed')
+      toast.error(
+        error instanceof Error
+          ? tError(t, error)
+          : t('issues.attachments.removeFailed'),
+      )
     }
     await queryClient.invalidateQueries({
       queryKey: issueAttachmentsKey(issueId),
@@ -88,7 +101,7 @@ export function IssueAttachmentStrip({
     <section data-testid="issue-attachments" className="space-y-2">
       <div className="flex items-center justify-between">
         <h2 className="text-sm font-semibold">
-          Attachments
+          {t('issues.attachments.heading')}
           {items.length > 0 && (
             <span className="ml-2 font-normal text-muted-foreground">
               {items.length}
@@ -116,7 +129,7 @@ export function IssueAttachmentStrip({
               onClick={() => fileInput.current?.click()}
             >
               <Paperclip className="h-4 w-4" />
-              Attach file
+              {t('issues.attachments.attach')}
             </Button>
           </>
         )}
@@ -165,12 +178,14 @@ export function IssueAttachmentStrip({
                       )
                     }
                   >
-                    Insert in notes
+                    {t('issues.attachments.insert')}
                   </Button>
                   <Button
                     variant="ghost"
                     size="icon"
-                    aria-label={`Remove ${item.fileName}`}
+                    aria-label={t('issues.attachments.remove', {
+                      name: item.fileName,
+                    })}
                     onClick={() => void remove(item)}
                   >
                     <Trash2 className="h-4 w-4" />

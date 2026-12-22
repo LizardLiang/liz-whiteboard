@@ -29,6 +29,7 @@ import { formatDay, isOverdue, stateDropId } from '@/lib/issue-board/list-model'
 import { useToday } from '@/hooks/use-today'
 import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { cn } from '@/lib/utils'
+import { useI18n } from '@/lib/i18n/use-t'
 
 interface CardProps {
   issue: IssueRecord
@@ -44,6 +45,7 @@ interface CardProps {
 
 function IssueCard(props: CardProps) {
   const codeOf = useIssueCode()
+  const { t, locale } = useI18n()
   const { issue, today, focused, dragging, canEdit } = props
   const { attributes, listeners, setNodeRef } = useDraggable({
     id: issue.id,
@@ -77,7 +79,10 @@ function IssueCard(props: CardProps) {
               if (props.wasJustDragged()) return
               props.onOpen(issue)
             }}
-            aria-label={`Open ${codeOf(issue.number)} ${issue.title}`}
+            aria-label={t('issues.list.open', {
+              code: codeOf(issue.number),
+              title: issue.title,
+            })}
           >
             <span className="flex items-center gap-2">
               <PriorityIcon priority={issue.priority} />
@@ -88,7 +93,15 @@ function IssueCard(props: CardProps) {
               {issue.childCount > 0 && (
                 <span
                   className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground"
-                  title={`${issue.completedChildCount} of ${issue.childCount} sub-issue${issue.childCount === 1 ? '' : 's'} done`}
+                  title={t(
+                    issue.childCount === 1
+                      ? 'issues.list.progressOne'
+                      : 'issues.list.progressOther',
+                    {
+                      done: issue.completedChildCount,
+                      total: issue.childCount,
+                    },
+                  )}
                 >
                   <SubProgressRing
                     done={issue.completedChildCount}
@@ -121,7 +134,7 @@ function IssueCard(props: CardProps) {
                     )}
                     data-overdue={overdue}
                   >
-                    {formatDay(issue.dueDate)}
+                    {formatDay(issue.dueDate, locale)}
                   </span>
                 )}
               </span>
@@ -149,6 +162,7 @@ interface ColumnProps {
 }
 
 function KanbanColumn(props: ColumnProps) {
+  const { t } = useI18n()
   const { group, dragActive, draggingIds, focusedId } = props
   const { state, items } = group
   const { setNodeRef, isOver } = useDroppable({ id: stateDropId(state.id) })
@@ -183,7 +197,7 @@ function KanbanColumn(props: ColumnProps) {
             type="button"
             className="inline-flex h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-accent"
             onClick={() => props.onAdd(state.id)}
-            aria-label={`Add issue to ${state.label}`}
+            aria-label={t('issues.list.addTo', { name: state.label })}
           >
             <Plus className="h-4 w-4" />
           </button>

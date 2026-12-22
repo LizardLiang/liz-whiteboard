@@ -8,6 +8,8 @@
 
 import { EditorView } from '@codemirror/view'
 import { Facet, StateEffect, StateField } from '@codemirror/state'
+import { editorT } from './editorText'
+import { tError } from '@/lib/i18n/t-error'
 
 /** What an upload returns: enough to write the markdown embed. */
 export interface UploadedFile {
@@ -17,10 +19,6 @@ export interface UploadedFile {
 }
 
 export type UploadFile = (file: File) => Promise<UploadedFile>
-
-/** Shown when a file is dropped or pasted while the editor is disabled. */
-const WAIT_FOR_CREATE_MESSAGE =
-  'Wait until the issue is created, then attach the file.'
 
 export const PLACEHOLDER_PREFIX = '![uploading '
 
@@ -165,8 +163,15 @@ function runUpload(
       .upload(file)
       .then((uploaded) => settleUpload(view, mark.id, embedMarkdown(uploaded)))
       .catch((error: unknown) => {
+        const t = view.state.facet(editorT)
         config.notify(
-          `Could not attach ${file.name}: ${error instanceof Error ? error.message : String(error)}`,
+          t('issues.attachments.couldNotAttach', {
+            name: file.name,
+            reason: tError(
+              t,
+              error instanceof Error ? error.message : String(error),
+            ),
+          }),
         )
         settleUpload(view, mark.id, '')
       })
@@ -201,11 +206,11 @@ export const uploadHandlers = EditorView.domEventHandlers({
     const files = filesFrom(event.dataTransfer)
     if (files.length === 0) return true
     if (config.upload === null) {
-      config.notify('Files cannot be attached here.')
+      config.notify(view.state.facet(editorT)('issues.editor.cannotAttach'))
       return true
     }
     if (config.disabled) {
-      config.notify(WAIT_FOR_CREATE_MESSAGE)
+      config.notify(view.state.facet(editorT)('issues.editor.waitForCreate'))
       return true
     }
     runUpload(view, files, dropPosition(view, event), {
@@ -222,7 +227,7 @@ export const uploadHandlers = EditorView.domEventHandlers({
     if (files.length === 0 || config.upload === null) return false
     event.preventDefault()
     if (config.disabled) {
-      config.notify(WAIT_FOR_CREATE_MESSAGE)
+      config.notify(view.state.facet(editorT)('issues.editor.waitForCreate'))
       return true
     }
     runUpload(view, files, view.state.selection.main.head, {

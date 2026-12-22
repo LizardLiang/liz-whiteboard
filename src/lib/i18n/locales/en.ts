@@ -5,8 +5,10 @@
 import { canvasEn } from './canvas-en'
 import { whiteboardEn } from './whiteboard-en'
 import { sweepEn } from './sweep-en'
+import { issuesEn } from './issues-en'
 
 const { errorsExtra, ...sweepRest } = sweepEn
+const { errors: issueErrors, ...issuesRest } = issuesEn
 
 export const en = {
   common: {
@@ -457,6 +459,7 @@ export const en = {
   },
   whiteboard: whiteboardEn,
   canvas: canvasEn,
+  issues: issuesRest,
   ...sweepRest,
   meta: {
     title: 'ER Whiteboard - Collaborative Diagram Editor',
@@ -560,6 +563,7 @@ export const en = {
     alreadyConnected: 'These shapes are already connected in that direction',
     whiteboardNotFound: 'Whiteboard not found',
     ...errorsExtra,
+    ...issueErrors,
   },
 } as const
 

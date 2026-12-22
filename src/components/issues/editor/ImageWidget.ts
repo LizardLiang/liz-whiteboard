@@ -31,6 +31,9 @@ export class ImageWidget extends WidgetType {
   constructor(
     readonly src: string,
     readonly alt: string,
+    readonly missingText: string = alt.trim().length > 0
+      ? `Missing image: ${alt}`
+      : 'Missing image',
   ) {
     super()
   }
@@ -46,7 +49,11 @@ export class ImageWidget extends WidgetType {
    * force a rebuild it does not need.
    */
   override eq(other: ImageWidget): boolean {
-    return other.src === this.src && other.alt === this.alt
+    return (
+      other.src === this.src &&
+      other.alt === this.alt &&
+      other.missingText === this.missingText
+    )
   }
 
   /**
@@ -79,7 +86,7 @@ export class ImageWidget extends WidgetType {
     // Attachments live in `userData` and can be deleted by hand, so a broken blob is a normal
     // state rather than an error. A bare broken-image glyph reads as a bug in the editor.
     image.addEventListener('error', () =>
-      wrapper.replaceChildren(missingPlaceholder(this.alt)),
+      wrapper.replaceChildren(missingPlaceholder(this.missingText)),
     )
 
     wrapper.appendChild(image)
@@ -98,11 +105,10 @@ export class ImageWidget extends WidgetType {
 }
 
 /** The broken-attachment state. Shaped like the image it replaces, so the line does not jump. */
-function missingPlaceholder(alt: string): HTMLElement {
+function missingPlaceholder(text: string): HTMLElement {
   const box = document.createElement('span')
   box.className = IMAGE_MISSING_CLASS
-  box.textContent =
-    alt.trim().length > 0 ? `Missing image: ${alt}` : 'Missing image'
+  box.textContent = text
   box.style.display = 'inline-block'
   box.style.padding = '6px 10px'
   box.style.borderRadius = '8px'

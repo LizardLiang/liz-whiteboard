@@ -5,9 +5,11 @@
 import { canvasZhTW } from './canvas-zh-TW'
 import { whiteboardZhTW } from './whiteboard-zh-TW'
 import { sweepZhTW } from './sweep-zh-TW'
+import { issuesZhTW } from './issues-zh-TW'
 import type { DeepStringRecord, Dictionary } from './en'
 
 const { errorsExtra, ...sweepRest } = sweepZhTW
+const { errors: issueErrors, ...issuesRest } = issuesZhTW
 
 export const zhTW: DeepStringRecord<Dictionary> = {
   common: {
@@ -442,6 +444,7 @@ export const zhTW: DeepStringRecord<Dictionary> = {
   },
   whiteboard: whiteboardZhTW,
   canvas: canvasZhTW,
+  issues: issuesRest,
   ...sweepRest,
   meta: {
     title: 'ER Whiteboard - 協作式圖表編輯器',
@@ -537,5 +540,6 @@ export const zhTW: DeepStringRecord<Dictionary> = {
     alreadyConnected: '這些圖形在該方向上已經連接',
     whiteboardNotFound: '找不到白板',
     ...errorsExtra,
+    ...issueErrors,
   },
 }

@@ -27,6 +27,7 @@ import {
 } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { cn } from '@/lib/utils'
+import { useT } from '@/lib/i18n/use-t'
 
 function ColorSwatches({
   value,
@@ -37,8 +38,13 @@ function ColorSwatches({
   onPick: (color: (typeof ISSUE_COLORS)[number]) => void
   label: string
 }) {
+  const t = useT()
   return (
-    <div className="flex gap-1" role="group" aria-label={`${label} colour`}>
+    <div
+      className="flex gap-1"
+      role="group"
+      aria-label={t('issues.manage.colourGroup', { name: label })}
+    >
       {ISSUE_COLORS.map((color) => (
         <button
           key={color}
@@ -48,7 +54,7 @@ function ColorSwatches({
             color === value ? 'border-foreground' : 'border-transparent',
           )}
           style={{ background: color }}
-          aria-label={`Colour ${color}`}
+          aria-label={t('issues.manage.colour', { color })}
           aria-pressed={color === value}
           onClick={() => color !== value && onPick(color)}
         />
@@ -76,42 +82,58 @@ function DeleteConfirm({
   onConfirm: (reassignTo: string | undefined) => void
   onCancel: () => void
 }) {
+  const t = useT()
   const [target, setTarget] = useState<string | undefined>(undefined)
   const blocked = needsTarget && affected > 0 && target === undefined
   return (
     <div
       className="mt-2 space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm"
       role="alertdialog"
-      aria-label={`Delete ${noun} ${name}`}
+      aria-label={t(
+        noun === 'state'
+          ? 'issues.manage.deleteState'
+          : 'issues.manage.deleteLabel',
+        { name },
+      )}
     >
       <p>
-        Delete {noun} <strong>{name}</strong>?{' '}
+        {t(
+          noun === 'state'
+            ? 'issues.manage.confirmStatePrefix'
+            : 'issues.manage.confirmLabelPrefix',
+        )}
+        <strong>{name}</strong>
+        {t('issues.manage.confirmSuffix')}{' '}
         {affected > 0
-          ? `${affected} issue${affected === 1 ? '' : 's'} ${noun === 'state' ? 'use it' : 'carry it'}.`
-          : 'No issues use it.'}
+          ? t(`issues.manage.${noun}Used${affected === 1 ? 'One' : 'Other'}`, {
+              count: affected,
+            })
+          : t('issues.manage.noneUse')}
       </p>
       {affected > 0 && (
         <Select value={target ?? ''} onValueChange={setTarget}>
           <SelectTrigger
             className="w-full"
-            aria-label={
-              noun === 'state' ? 'Move issues to' : 'Move issues to label'
-            }
+            aria-label={t(
+              noun === 'state'
+                ? 'issues.manage.moveIssuesTo'
+                : 'issues.manage.moveIssuesToLabel',
+            )}
           >
             <SelectValue
-              placeholder={
+              placeholder={t(
                 noun === 'state'
-                  ? 'Move those issues to...'
+                  ? 'issues.manage.movePlaceholder'
                   : needsTarget
-                    ? 'Give those issues...'
-                    : 'Give those issues another label (optional)'
-              }
+                    ? 'issues.manage.givePlaceholder'
+                    : 'issues.manage.giveOptional',
+              )}
             />
           </SelectTrigger>
           <SelectContent>
-            {targets.map((t) => (
-              <SelectItem key={t.id} value={t.id}>
-                {t.name}
+            {targets.map((item) => (
+              <SelectItem key={item.id} value={item.id}>
+                {item.name}
               </SelectItem>
             ))}
           </SelectContent>
@@ -119,7 +141,7 @@ function DeleteConfirm({
       )}
       <div className="flex justify-end gap-2">
         <Button variant="outline" size="sm" onClick={onCancel}>
-          Cancel
+          {t('common.cancel')}
         </Button>
         <Button
           variant="destructive"
@@ -127,7 +149,11 @@ function DeleteConfirm({
           disabled={blocked}
           onClick={() => onConfirm(target)}
         >
-          Delete {noun}
+          {t(
+            noun === 'state'
+              ? 'issues.manage.confirmDeleteState'
+              : 'issues.manage.confirmDeleteLabel',
+          )}
         </Button>
       </div>
     </div>
@@ -147,6 +173,7 @@ function StateRow({
   allStates: Array<IssueStateRecord>
   actions: IssueBoardActions
 }) {
+  const t = useT()
   const [name, setName] = useState(state.label)
   const [deleting, setDeleting] = useState<number | null>(null)
   const locked = state.isDefault || state.isCompleted
@@ -172,7 +199,7 @@ function StateRow({
           onChange={(e) => setName(e.target.value)}
           onBlur={commitName}
           onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-          aria-label={`Name of state ${state.label}`}
+          aria-label={t('issues.manage.stateName', { name: state.label })}
           className="h-8 flex-1"
         />
         <Button
@@ -180,31 +207,31 @@ function StateRow({
           size="sm"
           disabled={state.isDefault}
           aria-pressed={state.isDefault}
-          title="New issues start in the default state"
+          title={t('issues.manage.defaultTitle')}
           onClick={() =>
             void actions.updateState(state.id, { isDefault: true })
           }
         >
-          Default
+          {t('issues.manage.default')}
         </Button>
         <Button
           variant={state.isCompleted ? 'secondary' : 'ghost'}
           size="sm"
           disabled={state.isCompleted}
           aria-pressed={state.isCompleted}
-          title="Issues in the completed state count as done"
+          title={t('issues.manage.completedTitle')}
           onClick={() =>
             void actions.updateState(state.id, { isCompleted: true })
           }
         >
-          Completed
+          {t('issues.manage.completed')}
         </Button>
         <Button
           variant="ghost"
           size="icon"
           className="h-8 w-8"
           disabled={index === 0}
-          aria-label={`Move ${state.label} up`}
+          aria-label={t('issues.manage.moveUp', { name: state.label })}
           onClick={() => void actions.moveState(state.id, 'up')}
         >
           <ArrowUp className="h-4 w-4" />
@@ -214,7 +241,7 @@ function StateRow({
           size="icon"
           className="h-8 w-8"
           disabled={index === total - 1}
-          aria-label={`Move ${state.label} down`}
+          aria-label={t('issues.manage.moveDown', { name: state.label })}
           onClick={() => void actions.moveState(state.id, 'down')}
         >
           <ArrowDown className="h-4 w-4" />
@@ -224,12 +251,8 @@ function StateRow({
           size="icon"
           className="h-8 w-8"
           disabled={locked}
-          title={
-            locked
-              ? 'The default and completed states cannot be deleted'
-              : undefined
-          }
-          aria-label={`Delete state ${state.label}`}
+          title={locked ? t('issues.manage.lockedTitle') : undefined}
+          aria-label={t('issues.manage.deleteState', { name: state.label })}
           onClick={async () => {
             const usage = await actions.stateUsage(state.id)
             if (usage) setDeleting(usage.issues)
@@ -274,6 +297,7 @@ function LabelRow({
   allLabels: Array<IssueLabelRecord>
   actions: IssueBoardActions
 }) {
+  const t = useT()
   const [name, setName] = useState(label.name)
   const [deleting, setDeleting] = useState<number | null>(null)
 
@@ -298,14 +322,14 @@ function LabelRow({
           onChange={(e) => setName(e.target.value)}
           onBlur={commitName}
           onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-          aria-label={`Name of label ${label.name}`}
+          aria-label={t('issues.manage.labelName', { name: label.name })}
           className="h-8 flex-1"
         />
         <Button
           variant="ghost"
           size="icon"
           className="h-8 w-8"
-          aria-label={`Delete label ${label.name}`}
+          aria-label={t('issues.manage.deleteLabel', { name: label.name })}
           onClick={async () => {
             const usage = await actions.labelUsage(label.id)
             if (usage) setDeleting(usage.issues)
@@ -350,6 +374,7 @@ function AddRow({
   maxLength: number
   onAdd: (name: string) => Promise<unknown>
 }) {
+  const t = useT()
   const [value, setValue] = useState('')
   const submit = async () => {
     const name = value.trim()
@@ -374,7 +399,7 @@ function AddRow({
         className="h-8"
       />
       <Button type="submit" size="sm" disabled={value.trim().length === 0}>
-        Add
+        {t('issues.manage.add')}
       </Button>
     </form>
   )
@@ -388,6 +413,7 @@ function KeyField({
   boardKey: string
   actions: IssueBoardActions
 }) {
+  const t = useT()
   const [text, setText] = useState(boardKey)
   const key = normalizeIssueKey(text)
   const valid = isValidIssueKey(key)
@@ -400,7 +426,7 @@ function KeyField({
       }}
     >
       <label className="text-sm font-medium" htmlFor="issue-board-key">
-        Key
+        {t('issues.manage.key')}
       </label>
       <div className="flex gap-2">
         <Input
@@ -413,7 +439,7 @@ function KeyField({
           aria-describedby="issue-board-key-hint"
         />
         <Button type="submit" disabled={!valid || key === boardKey}>
-          Save key
+          {t('issues.manage.saveKey')}
         </Button>
       </div>
       <p
@@ -423,8 +449,7 @@ function KeyField({
           valid ? 'text-muted-foreground' : 'text-destructive',
         )}
       >
-        2-5 letters or digits, starting with a letter. Issues show as {key}-01.
-        Links to issues keep working when the key changes.
+        {t('issues.manage.keyHint', { key })}
       </p>
     </form>
   )
@@ -445,22 +470,28 @@ export function IssueManageDialog({
   labels: Array<IssueLabelRecord>
   actions: IssueBoardActions
 }) {
+  const t = useT()
   const orderedStates = [...states].sort((a, b) => a.position - b.position)
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Manage board</DialogTitle>
+          <DialogTitle>{t('issues.manage.title')}</DialogTitle>
           <DialogDescription>
-            States are the columns of this board; labels tag issues; the key
-            prefixes every issue code. Changes apply to this board only.
+            {t('issues.manage.description')}
           </DialogDescription>
         </DialogHeader>
         <Tabs defaultValue="states">
           <TabsList>
-            <TabsTrigger value="states">States</TabsTrigger>
-            <TabsTrigger value="labels">Labels</TabsTrigger>
-            <TabsTrigger value="board">Board</TabsTrigger>
+            <TabsTrigger value="states">
+              {t('issues.manage.statesTab')}
+            </TabsTrigger>
+            <TabsTrigger value="labels">
+              {t('issues.manage.labelsTab')}
+            </TabsTrigger>
+            <TabsTrigger value="board">
+              {t('issues.manage.boardTab')}
+            </TabsTrigger>
           </TabsList>
           <TabsContent value="states" className="space-y-3">
             <ul className="space-y-2">
@@ -476,14 +507,16 @@ export function IssueManageDialog({
               ))}
             </ul>
             <AddRow
-              placeholder="New state name"
+              placeholder={t('issues.manage.newStateName')}
               maxLength={32}
               onAdd={(name) => actions.createState(name)}
             />
           </TabsContent>
           <TabsContent value="labels" className="space-y-3">
             {labels.length === 0 && (
-              <p className="text-sm text-muted-foreground">No labels yet.</p>
+              <p className="text-sm text-muted-foreground">
+                {t('issues.manage.noLabels')}
+              </p>
             )}
             <ul className="space-y-2">
               {labels.map((l) => (
@@ -496,7 +529,7 @@ export function IssueManageDialog({
               ))}
             </ul>
             <AddRow
-              placeholder="New label name"
+              placeholder={t('issues.manage.newLabelName')}
               maxLength={40}
               onAdd={(name) => actions.createLabel(name)}
             />

@@ -13,6 +13,7 @@ import { getIssueBoardPage } from '@/lib/issue-board/server-functions'
 import { useIssueBoardSync } from '@/hooks/use-issue-board-sync'
 import { IssueDetailView } from '@/components/issues/IssueDetailView'
 import { classifyQueryFailure, isUnauthorizedError } from '@/lib/auth/errors'
+import { useT } from '@/lib/i18n/use-t'
 
 export const Route = createFileRoute('/issues/$boardId_/$issueId')({
   component: IssueDetailPage,
@@ -25,6 +26,7 @@ function CenteredMessage({
   title: string
   detail?: string
 }) {
+  const t = useT()
   return (
     <div className="flex h-full flex-col items-center justify-center gap-3 bg-background">
       <p className="text-lg font-semibold">{title}</p>
@@ -33,7 +35,7 @@ function CenteredMessage({
         to="/"
         className="text-sm text-primary underline underline-offset-4"
       >
-        Back to dashboard
+        {t('common.backToDashboard')}
       </Link>
     </div>
   )
@@ -41,6 +43,7 @@ function CenteredMessage({
 
 function IssueDetailPage() {
   const { boardId, issueId } = Route.useParams()
+  const t = useT()
 
   const { data, isLoading, isError, error } = useQuery({
     queryKey: ['issue-board', boardId],
@@ -49,26 +52,26 @@ function IssueDetailPage() {
   useIssueBoardSync(boardId)
 
   if (isLoading) {
-    return <CenteredMessage title="Loading issue..." />
+    return <CenteredMessage title={t('issues.route.loadingIssue')} />
   }
   if (isError) {
     return classifyQueryFailure({ error }) === 'forbidden' ? (
-      <CenteredMessage title="You do not have access to this issue" />
+      <CenteredMessage title={t('issues.route.issueForbidden')} />
     ) : (
-      <CenteredMessage title="Failed to load issue" />
+      <CenteredMessage title={t('issues.route.issueFailed')} />
     )
   }
   if (isUnauthorizedError(data)) {
     return (
       <CenteredMessage
-        title="Your session expired"
-        detail="Please sign in again."
+        title={t('issues.route.sessionExpired')}
+        detail={t('issues.route.signInAgain')}
       />
     )
   }
   const issue = data?.issues.find((i) => i.id === issueId)
   if (!data || !issue) {
-    return <CenteredMessage title="Issue not found" />
+    return <CenteredMessage title={t('issues.route.issueNotFound')} />
   }
 
   return <IssueDetailView key={issue.id} data={data} issue={issue} />

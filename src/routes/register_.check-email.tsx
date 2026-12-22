@@ -11,6 +11,7 @@ import { AUTH_ERROR_CODES } from '@/lib/auth/errors'
 import { Button } from '@/components/ui/button'
 import { useHydrated } from '@/hooks/use-hydrated'
 import { useT } from '@/lib/i18n/use-t'
+import { tError } from '@/lib/i18n/t-error'
 import { sanitizeRedirect } from '@/lib/safe-redirect'
 
 const searchSchema = z.object({
@@ -43,7 +44,7 @@ function CheckEmailPage() {
       if (result.success) {
         setNotice(t('auth.checkEmail.resent'))
       } else if (result.error === AUTH_ERROR_CODES.ORIGIN_REFUSED) {
-        setError(result.message)
+        setError(tError(t, result))
       } else {
         // The other refusal resendSignupEmail returns is the per-IP rate limit.
         setError(t('auth.checkEmail.rateLimited'))

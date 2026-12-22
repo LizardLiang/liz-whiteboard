@@ -56,7 +56,7 @@ export function CreateBoardMenu({
         {onCreateIssueBoard && (
           <DropdownMenuItem onSelect={onCreateIssueBoard}>
             <ListChecks className="h-4 w-4" />
-            New Issue board
+            {t('issues.navigator.newBoard')}
           </DropdownMenuItem>
         )}
       </DropdownMenuContent>

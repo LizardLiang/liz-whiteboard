@@ -12,11 +12,13 @@ import {
   ViewPlugin,
   WidgetType,
 } from '@codemirror/view'
+import { editorT } from './editorText.ts'
 import { ImageWidget } from './ImageWidget.ts'
 import { livePreviewRanges } from './livePreviewRanges.ts'
 import { TableWidget } from './TableWidget.ts'
 import { TaskCheckboxWidget } from './TaskCheckboxWidget.ts'
 import type { DocRange, PreviewRange } from './livePreviewRanges.ts'
+import type { TFunction } from '@/lib/i18n/translate'
 import type { DecorationSet, ViewUpdate } from '@codemirror/view'
 import type { EditorState, Range, SelectionRange } from '@codemirror/state'
 
@@ -121,7 +123,10 @@ export function previewDecorations(
     // widget would take the whole line, so `text ![a](x) tail` would break into three.
     const decoration =
       preview.kind === 'widget'
-        ? Decoration.replace({ widget: widgetFor(preview), block: false })
+        ? Decoration.replace({
+            widget: widgetFor(preview, state.facet(editorT)),
+            block: false,
+          })
         : Decoration.replace({})
     const range = decoration.range(preview.from, preview.to)
     decorations.push(range)
@@ -144,11 +149,26 @@ export function previewDecorations(
  * a task-list marker, checked either way. `widgetTable` never reaches here -- `previewDecorations`
  * routes it to `tablePreviewField` before this function is called.
  */
-function widgetFor(preview: PreviewRange): WidgetType {
+function widgetFor(preview: PreviewRange, t: TFunction): WidgetType {
   if (preview.widgetChecked !== undefined)
-    return new TaskCheckboxWidget(preview.widgetChecked)
-  if (preview.widgetSrc !== undefined)
-    return new ImageWidget(preview.widgetSrc, preview.widgetText ?? '')
+    return new TaskCheckboxWidget(
+      preview.widgetChecked,
+      t(
+        preview.widgetChecked
+          ? 'issues.editor.markNotDone'
+          : 'issues.editor.markDone',
+      ),
+    )
+  if (preview.widgetSrc !== undefined) {
+    const alt = preview.widgetText ?? ''
+    return new ImageWidget(
+      preview.widgetSrc,
+      alt,
+      alt.trim().length > 0
+        ? t('issues.editor.missingImageNamed', { name: alt })
+        : t('issues.editor.missingImage'),
+    )
+  }
   return new PreviewTextWidget(
     preview.widgetText ?? '',
     preview.markClass ?? '',
@@ -202,7 +222,8 @@ export const livePreviewPlugin = ViewPlugin.fromClass(
         !this.deferred &&
         !update.docChanged &&
         !update.selectionSet &&
-        !update.viewportChanged
+        !update.viewportChanged &&
+        update.startState.facet(editorT) === update.state.facet(editorT)
       )
         return
 

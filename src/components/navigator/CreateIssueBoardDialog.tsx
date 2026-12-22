@@ -28,6 +28,8 @@ import {
   normalizeIssueKey,
   prefillIssueKey,
 } from '@/lib/issue-board/issue-key'
+import { useT } from '@/lib/i18n/use-t'
+import { tError } from '@/lib/i18n/t-error'
 
 interface CreateIssueBoardDialogProps {
   open: boolean
@@ -42,6 +44,7 @@ export function CreateIssueBoardDialog({
   projectId,
   folderId,
 }: CreateIssueBoardDialogProps) {
+  const t = useT()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [name, setName] = useState('')
@@ -67,7 +70,9 @@ export function CreateIssueBoardDialog({
     mutationFn: (data: CreateIssueBoard) => createIssueBoardFn({ data }),
     onSuccess: (board) => {
       if (isUnauthorizedError(board)) {
-        toast.error('Session expired', { description: 'Please log in again.' })
+        toast.error(t('toast.sessionExpired'), {
+          description: t('toast.loginAgain'),
+        })
         return
       }
       queryClient.invalidateQueries({ queryKey: ['projects'] })
@@ -77,8 +82,8 @@ export function CreateIssueBoardDialog({
       onOpenChange(false)
       setName('')
       setTypedKey(null)
-      toast.success('Issue board created!', {
-        description: `${board.name} has been created successfully.`,
+      toast.success(t('issues.navigator.created'), {
+        description: t('toast.createdDesc', { name: board.name }),
       })
       navigate({
         to: '/issues/$boardId',
@@ -86,8 +91,8 @@ export function CreateIssueBoardDialog({
       })
     },
     onError: (error: Error) => {
-      toast.error('Failed to create issue board', {
-        description: error.message || 'An unexpected error occurred.',
+      toast.error(t('issues.navigator.failCreate'), {
+        description: tError(t, error) || t('toast.unexpected'),
       })
     },
   })
@@ -121,26 +126,27 @@ export function CreateIssueBoardDialog({
       <DialogContent>
         <form onSubmit={handleSubmit}>
           <DialogHeader>
-            <DialogTitle>Create Issue Board</DialogTitle>
+            <DialogTitle>{t('issues.navigator.createTitle')}</DialogTitle>
             <DialogDescription>
-              Create a new issue board to track issues, with states, labels and
-              sub-issues.
+              {t('issues.navigator.createDesc')}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-4">
             <div className="space-y-2">
-              <Label htmlFor="issue-board-name">Name</Label>
+              <Label htmlFor="issue-board-name">{t('common.name')}</Label>
               <Input
                 id="issue-board-name"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="My Issue Board"
+                placeholder={t('issues.navigator.placeholder')}
                 required
                 autoFocus
               />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="issue-board-key">Key</Label>
+              <Label htmlFor="issue-board-key">
+                {t('issues.navigator.key')}
+              </Label>
               <Input
                 id="issue-board-key"
                 value={key}
@@ -159,10 +165,13 @@ export function CreateIssueBoardDialog({
                 }
               >
                 {!keyValid
-                  ? 'Use 2-5 letters or digits, starting with a letter.'
+                  ? t('issues.navigator.keyRule')
                   : keyOwner !== undefined
-                    ? `Key ${key} is already used by board ${keyOwner.name}.`
-                    : `Issues show as ${key}-01, ${key}-02, ...`}
+                    ? t('issues.navigator.keyTaken', {
+                        key,
+                        name: keyOwner.name,
+                      })
+                    : t('issues.navigator.keyPreview', { key })}
               </p>
             </div>
           </div>
@@ -172,7 +181,7 @@ export function CreateIssueBoardDialog({
               variant="outline"
               onClick={() => handleOpenChange(false)}
             >
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button
               type="submit"
@@ -183,7 +192,9 @@ export function CreateIssueBoardDialog({
                 createIssueBoardMutation.isPending
               }
             >
-              {createIssueBoardMutation.isPending ? 'Creating...' : 'Create'}
+              {createIssueBoardMutation.isPending
+                ? t('common.creating')
+                : t('common.create')}
             </Button>
           </DialogFooter>
         </form>

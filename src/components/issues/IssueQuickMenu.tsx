@@ -13,14 +13,10 @@ import {
   CommandList,
 } from '@/components/ui/command'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
+import { useT } from '@/lib/i18n/use-t'
 
 export type QuickMenuKind =
-  | 'state'
-  | 'priority'
-  | 'due'
-  | 'label'
-  | 'link'
-  | 'parent'
+  'state' | 'priority' | 'due' | 'label' | 'link' | 'parent'
 
 export interface QuickMenuItem {
   /** Stable per menu; handed back to `onPick`. */
@@ -53,6 +49,7 @@ export interface QuickMenuProps {
 export function IssueQuickMenu(props: QuickMenuProps) {
   const { heading, items, anchor, acceptQuery, multi = false } = props
   const [query, setQuery] = useState('')
+  const t = useT()
 
   const trimmed = query.trim()
   const fromQuery =
@@ -95,11 +92,11 @@ export function IssueQuickMenu(props: QuickMenuProps) {
           <CommandInput
             value={query}
             onValueChange={setQuery}
-            placeholder={props.placeholder ?? 'Type to filter'}
+            placeholder={props.placeholder ?? t('issues.quick.typeToFilter')}
             aria-label={heading}
           />
-          <CommandList>
-            <CommandEmpty>Nothing matches that.</CommandEmpty>
+          <CommandList label={t('issues.quick.suggestions')}>
+            <CommandEmpty>{t('issues.quick.nothingMatches')}</CommandEmpty>
             {fromQuery !== null && (
               <CommandItem
                 key={`q-${fromQuery.value}`}
@@ -137,7 +134,9 @@ export function IssueQuickMenu(props: QuickMenuProps) {
                 {item.current === true && (
                   <Check
                     className={item.hint === undefined ? 'ml-auto' : ''}
-                    aria-label={multi ? 'Attached' : 'Current'}
+                    aria-label={t(
+                      multi ? 'issues.quick.attached' : 'issues.quick.current',
+                    )}
                   />
                 )}
               </CommandItem>

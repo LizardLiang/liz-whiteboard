@@ -9,6 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { useT } from '@/lib/i18n/use-t'
 
 const MOD =
   typeof navigator !== 'undefined' && navigator.userAgent.includes('Mac')
@@ -18,39 +19,40 @@ const MOD =
 interface Shortcut {
   /** Each entry is drawn as its own key cap. */
   keys: Array<string>
+  /** Key under `issues.shortcuts`. */
   label: string
 }
 
 const SECTIONS: Array<{ title: string; shortcuts: Array<Shortcut> }> = [
   {
-    title: 'Move around',
+    title: 'moveSection',
     shortcuts: [
-      { keys: ['↑'], label: 'Move the cursor up' },
-      { keys: ['↓'], label: 'Move the cursor down' },
-      { keys: ['Enter'], label: 'Open the issue under the cursor' },
-      { keys: ['Esc'], label: 'Clear the selection, then the cursor' },
+      { keys: ['↑'], label: 'cursorUp' },
+      { keys: ['↓'], label: 'cursorDown' },
+      { keys: ['Enter'], label: 'openIssue' },
+      { keys: ['Esc'], label: 'escape' },
     ],
   },
   {
-    title: 'Change the issue under the cursor',
+    title: 'changeSection',
     shortcuts: [
-      { keys: ['S'], label: 'Set state' },
-      { keys: ['P'], label: 'Set priority' },
-      { keys: ['D'], label: 'Set due date' },
-      { keys: ['T'], label: 'Toggle labels' },
-      { keys: ['L'], label: 'Link an existing issue as a sub-issue' },
-      { keys: ['Shift', 'L'], label: 'Set the parent issue' },
-      { keys: [MOD, 'C'], label: 'Copy issue code' },
-      { keys: ['Shift', 'C'], label: 'Copy agent prompt' },
+      { keys: ['S'], label: 'setState' },
+      { keys: ['P'], label: 'setPriority' },
+      { keys: ['D'], label: 'setDue' },
+      { keys: ['T'], label: 'toggleLabels' },
+      { keys: ['L'], label: 'link' },
+      { keys: ['Shift', 'L'], label: 'parent' },
+      { keys: [MOD, 'C'], label: 'copyCode' },
+      { keys: ['Shift', 'C'], label: 'copyPrompt' },
     ],
   },
   {
-    title: 'Create',
+    title: 'createSection',
     shortcuts: [
-      { keys: ['C'], label: 'New issue' },
+      { keys: ['C'], label: 'newIssue' },
       {
         keys: [MOD, 'Shift', 'O'],
-        label: 'New sub-issue of the issue under the cursor',
+        label: 'newSubIssue',
       },
     ],
   },
@@ -63,21 +65,24 @@ export function IssueShortcutsDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
+  const t = useT()
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-xl" aria-label="Keyboard shortcuts">
+      <DialogContent
+        className="max-w-xl"
+        aria-label={t('issues.board.shortcuts')}
+      >
         <DialogHeader>
-          <DialogTitle>Keyboard shortcuts</DialogTitle>
+          <DialogTitle>{t('issues.board.shortcuts')}</DialogTitle>
           <DialogDescription>
-            Shortcuts that act on an issue need a cursor. Press the down arrow
-            to place one, or right-click a row to reach the same actions.
+            {t('issues.shortcuts.description')}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-4 sm:grid-cols-2">
           {SECTIONS.map((section) => (
             <section key={section.title}>
               <p className="mb-1 text-xs font-medium text-muted-foreground">
-                {section.title}
+                {t(`issues.shortcuts.${section.title}`)}
               </p>
               <ul className="space-y-1">
                 {section.shortcuts.map((s) => (
@@ -85,7 +90,7 @@ export function IssueShortcutsDialog({
                     key={s.label}
                     className="flex items-center justify-between gap-3 text-sm"
                   >
-                    <span>{s.label}</span>
+                    <span>{t(`issues.shortcuts.${s.label}`)}</span>
                     <span className="flex shrink-0 gap-1">
                       {s.keys.map((k) => (
                         <kbd

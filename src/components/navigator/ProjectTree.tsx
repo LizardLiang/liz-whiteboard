@@ -375,19 +375,21 @@ export function ProjectTree() {
       updateIssueBoardFn({ data }),
     onSuccess: (data) => {
       if (isUnauthorizedError(data)) {
-        toast.error('Session expired', { description: 'Please log in again.' })
+        toast.error(t('toast.sessionExpired'), {
+          description: t('toast.loginAgain'),
+        })
         return
       }
       queryClient.invalidateQueries({ queryKey: ['projects'] })
       setDialogState({ type: 'none' })
       resetForm()
-      toast.success('Issue board updated!', {
-        description: `${data.name} has been updated successfully.`,
+      toast.success(t('issues.navigator.updated'), {
+        description: t('toast.updatedDesc', { name: data.name }),
       })
     },
     onError: (error: Error) => {
-      toast.error('Failed to update issue board', {
-        description: error.message || 'An unexpected error occurred.',
+      toast.error(t('issues.navigator.failUpdate'), {
+        description: tError(t, error) || t('toast.unexpected'),
       })
     },
   })
@@ -397,13 +399,15 @@ export function ProjectTree() {
       deleteIssueBoardFn({ data: issueBoardId }),
     onSuccess: (result, deletedId) => {
       if (isUnauthorizedError(result)) {
-        toast.error('Session expired', { description: 'Please log in again.' })
+        toast.error(t('toast.sessionExpired'), {
+          description: t('toast.loginAgain'),
+        })
         return
       }
       queryClient.invalidateQueries({ queryKey: ['projects'] })
       setDialogState({ type: 'none' })
-      toast.success('Issue board deleted', {
-        description: 'The issue board has been deleted successfully.',
+      toast.success(t('issues.navigator.deleted'), {
+        description: t('issues.navigator.deletedDesc'),
       })
       // Navigate home if we deleted the active issue board
       if (deletedId === activeIssueBoardId) {
@@ -411,8 +415,8 @@ export function ProjectTree() {
       }
     },
     onError: (error: Error) => {
-      toast.error('Failed to delete issue board', {
-        description: error.message || 'An unexpected error occurred.',
+      toast.error(t('issues.navigator.failDelete'), {
+        description: tError(t, error) || t('toast.unexpected'),
       })
     },
   })
@@ -753,7 +757,9 @@ export function ProjectTree() {
                       onCreateCanvasBoard={() =>
                         handleCreateCanvasBoard(project.id)
                       }
-                      onCreateIssueBoard={() => handleCreateIssueBoard(project.id)}
+                      onCreateIssueBoard={() =>
+                        handleCreateIssueBoard(project.id)
+                      }
                     >
                       <Button
                         variant="ghost"
@@ -1340,19 +1346,19 @@ export function ProjectTree() {
         <DialogContent>
           <form onSubmit={handleSubmitIssueBoard}>
             <DialogHeader>
-              <DialogTitle>Rename Issue Board</DialogTitle>
+              <DialogTitle>{t('issues.navigator.renameTitle')}</DialogTitle>
               <DialogDescription>
-                Update the issue board name.
+                {t('issues.navigator.renameDesc')}
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-4 py-4">
               <div className="space-y-2">
-                <Label htmlFor="issue-board-rename">Name</Label>
+                <Label htmlFor="issue-board-rename">{t('common.name')}</Label>
                 <Input
                   id="issue-board-rename"
                   value={formName}
                   onChange={(e) => setFormName(e.target.value)}
-                  placeholder="My Issue Board"
+                  placeholder={t('issues.navigator.placeholder')}
                   required
                 />
               </div>
@@ -1366,10 +1372,10 @@ export function ProjectTree() {
                   resetForm()
                 }}
               >
-                Cancel
+                {t('common.cancel')}
               </Button>
               <Button type="submit" disabled={!formName.trim()}>
-                Save
+                {t('common.save')}
               </Button>
             </DialogFooter>
           </form>
@@ -1385,16 +1391,15 @@ export function ProjectTree() {
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Delete Issue Board</DialogTitle>
+            <DialogTitle>{t('issues.navigator.deleteTitle')}</DialogTitle>
             <DialogDescription>
-              Are you sure you want to delete{' '}
+              {t('navigator.dialog.deleteConfirmPrefix')}
               <strong>
                 {dialogState.type === 'deleteIssueBoard'
                   ? dialogState.name
                   : ''}
               </strong>
-              ? This will permanently delete every issue, state and label on this
-              board.
+              {t('issues.navigator.deleteSuffix')}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -1402,7 +1407,7 @@ export function ProjectTree() {
               variant="outline"
               onClick={() => setDialogState({ type: 'none' })}
             >
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button
               variant="destructive"
@@ -1412,7 +1417,7 @@ export function ProjectTree() {
                 }
               }}
             >
-              Delete
+              {t('common.delete')}
             </Button>
           </DialogFooter>
         </DialogContent>

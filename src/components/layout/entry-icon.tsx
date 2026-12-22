@@ -3,13 +3,7 @@
 
 import { Folder, ListChecks, PenTool, Table2 } from 'lucide-react'
 import type { TreeEntryType } from './board-tree'
-
-const LABEL: Record<TreeEntryType, string> = {
-  folder: 'Folder',
-  whiteboard: 'Whiteboard',
-  canvas: 'Canvas',
-  issues: 'Issue board',
-}
+import { useT } from '@/lib/i18n/use-t'
 
 const ICON = {
   folder: Folder,
@@ -20,10 +14,11 @@ const ICON = {
 
 export function EntryIcon({ type }: { type: TreeEntryType }) {
   const Icon = ICON[type]
+  const t = useT()
   return (
     <>
       <Icon aria-hidden="true" data-entry-type={type} />
-      <span className="sr-only">{LABEL[type]}: </span>
+      <span className="sr-only">{t(`issues.entryType.${type}`)}: </span>
     </>
   )
 }

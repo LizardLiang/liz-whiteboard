@@ -237,9 +237,9 @@ export function isoDayToDate(iso: string): Date {
   return new Date(`${iso}T12:00:00Z`)
 }
 
-/** "Jan 5"-style label for a date-only string, in the viewer's locale. */
-export function formatDay(iso: string): string {
-  return isoDayToDate(iso).toLocaleDateString(undefined, {
+/** "Jan 5"-style label for a date-only string, in `locale` (else the browser's). */
+export function formatDay(iso: string, locale?: string): string {
+  return isoDayToDate(iso).toLocaleDateString(locale, {
     month: 'short',
     day: 'numeric',
   })

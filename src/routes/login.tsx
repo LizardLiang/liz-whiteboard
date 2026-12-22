@@ -166,7 +166,9 @@ function LoginPage() {
 
   const notice =
     error ??
-    (pageConflict || fnConflict ? SESSION_COOKIE_CONFLICT_MESSAGE : null)
+    (pageConflict || fnConflict
+      ? tError(t, SESSION_COOKIE_CONFLICT_MESSAGE)
+      : null)
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">

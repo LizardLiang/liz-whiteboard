@@ -30,6 +30,8 @@ import {
   updateIssueStateFn,
 } from '@/lib/issue-board/server-functions'
 import { isUnauthorizedError } from '@/lib/auth/errors'
+import { useT } from '@/lib/i18n/use-t'
+import { tError } from '@/lib/i18n/t-error'
 import { isConflictMessage, updateWithRevision } from '@/lib/issue-board/mutate'
 
 type IssuePatch = UpdateIssue
@@ -38,6 +40,7 @@ type IssueColor = UpdateIssueState['color']
 
 export function useIssueBoardActions(boardId: string) {
   const queryClient = useQueryClient()
+  const t = useT()
 
   return useMemo(() => {
     const refetch = () =>
@@ -50,7 +53,7 @@ export function useIssueBoardActions(boardId: string) {
       try {
         const result = await write()
         if (isUnauthorizedError(result)) {
-          toast.error('Your session expired. Please sign in again.')
+          toast.error(t('errors.sessionExpired'))
           return undefined
         }
         await refetch()
@@ -58,10 +61,10 @@ export function useIssueBoardActions(boardId: string) {
       } catch (error) {
         toast.error(
           isConflictMessage(error)
-            ? 'Someone else changed this issue. It has been refreshed; try again.'
+            ? t('issues.actions.conflict')
             : error instanceof Error
-              ? error.message
-              : 'Update failed',
+              ? tError(t, error)
+              : t('issues.actions.updateFailed'),
         )
         await refetch()
         return undefined
@@ -78,7 +81,11 @@ export function useIssueBoardActions(boardId: string) {
           ? undefined
           : (result as Exclude<T, AuthErrorResponse>)
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : 'Load failed')
+        toast.error(
+          error instanceof Error
+            ? tError(t, error)
+            : t('issues.actions.loadFailed'),
+        )
         return undefined
       }
     }
@@ -166,7 +173,7 @@ export function useIssueBoardActions(boardId: string) {
       labelUsage: (id: string) =>
         read(() => getIssueLabelUsageFn({ data: id })),
     }
-  }, [boardId, queryClient])
+  }, [boardId, queryClient, t])
 }
 
 export type IssueBoardActions = ReturnType<typeof useIssueBoardActions>

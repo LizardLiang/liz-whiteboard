@@ -372,10 +372,16 @@ export function ProjectContentGrid({
             </CardHeader>
             <CardContent>
               <div className="text-sm text-muted-foreground space-y-1">
-                <div>{new Date(board.updatedAt).toLocaleDateString(locale)}</div>
                 <div>
-                  {board._count.issues} issue
-                  {board._count.issues !== 1 ? 's' : ''}
+                  {new Date(board.updatedAt).toLocaleDateString(locale)}
+                </div>
+                <div>
+                  {t(
+                    board._count.issues === 1
+                      ? 'issues.grid.issueOne'
+                      : 'issues.grid.issueOther',
+                    { count: board._count.issues },
+                  )}
                 </div>
               </div>
             </CardContent>

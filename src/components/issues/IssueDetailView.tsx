@@ -21,6 +21,7 @@ import { IssueQuickMenu } from './IssueQuickMenu'
 import { agentPromptFor, writeClipboard } from './copy'
 import { IssueCodeProvider, useBoardCodeOf } from './issue-code-context'
 import { LabelChip, StateDot } from './issue-visuals'
+import { priorityText } from './issue-text'
 import { buildQuickMenuConfig } from './quick-menu-config'
 import type { MarkdownEditorHandle } from './editor/MarkdownEditor'
 import type { QuickMenuKind } from './IssueQuickMenu'
@@ -30,6 +31,7 @@ import { useIssueBoardActions } from '@/hooks/use-issue-board-actions'
 import { useAutosaveField } from '@/hooks/use-autosave-field'
 import { useToday } from '@/hooks/use-today'
 import { useIssueUpload } from '@/hooks/use-issue-upload'
+import { useI18n } from '@/lib/i18n/use-t'
 import { hasMinimumRole } from '@/lib/auth/permissions'
 import {
   ISSUE_PRIORITY_LABELS,
@@ -97,6 +99,7 @@ export function IssueDetailView({
   data: IssueBoardPageData
   issue: IssueRecord
 }) {
+  const { t, locale } = useI18n()
   const { board, states, labels, issues } = data
   const boardId = board.id
   const canEdit = hasMinimumRole(data.viewerRole, 'EDITOR')
@@ -231,14 +234,15 @@ export function IssueDetailView({
       } else if (event.key === 'C' && !event.repeat) {
         event.preventDefault()
         void writeClipboard(
+          t,
           agentPromptFor(k.issue, k.issues, k.boardId, k.codeOf),
-          'agent prompt',
+          t('issues.clipboard.agentPrompt'),
         )
       }
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [openQuickMenu])
+  }, [openQuickMenu, t])
 
   const quickMenuConfig = quickMenu
     ? buildQuickMenuConfig({
@@ -249,6 +253,8 @@ export function IssueDetailView({
         labels,
         actions,
         codeOf,
+        t,
+        locale,
       })
     : null
 
@@ -302,7 +308,7 @@ export function IssueDetailView({
       <div className="flex h-full flex-col bg-background">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2">
           <nav
-            aria-label="Breadcrumb"
+            aria-label={t('issues.detail.breadcrumb')}
             className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground"
           >
             <Link
@@ -333,7 +339,7 @@ export function IssueDetailView({
             <Button
               variant="ghost"
               size="icon"
-              aria-label="Previous issue"
+              aria-label={t('issues.detail.previous')}
               disabled={previous === null}
               onClick={() => previous && goTo(previous)}
             >
@@ -342,7 +348,7 @@ export function IssueDetailView({
             <Button
               variant="ghost"
               size="icon"
-              aria-label="Next issue"
+              aria-label={t('issues.detail.next')}
               disabled={next === null}
               onClick={() => next && goTo(next)}
             >
@@ -350,7 +356,11 @@ export function IssueDetailView({
             </Button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon" aria-label="More actions">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={t('issues.detail.moreActions')}
+                >
                   <MoreHorizontal className="h-4 w-4" />
                 </Button>
               </DropdownMenuTrigger>
@@ -358,22 +368,26 @@ export function IssueDetailView({
                 <DropdownMenuItem
                   onSelect={() =>
                     void writeClipboard(
+                      t,
                       codeOf(issue.number),
                       codeOf(issue.number),
                     )
                   }
                 >
-                  Copy {codeOf(issue.number)}
+                  {t('issues.rowMenu.copyCode', {
+                    code: codeOf(issue.number),
+                  })}
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   onSelect={() =>
                     void writeClipboard(
+                      t,
                       agentPromptFor(issue, issues, boardId, codeOf),
-                      'agent prompt',
+                      t('issues.clipboard.agentPrompt'),
                     )
                   }
                 >
-                  Copy agent prompt
+                  {t('issues.rowMenu.copyPrompt')}
                 </DropdownMenuItem>
                 {canEdit && (
                   <>
@@ -382,7 +396,7 @@ export function IssueDetailView({
                       variant="destructive"
                       onSelect={() => setConfirmDelete(true)}
                     >
-                      Delete
+                      {t('common.delete')}
                     </DropdownMenuItem>
                   </>
                 )}
@@ -394,7 +408,7 @@ export function IssueDetailView({
         <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-auto p-6 lg:flex-row">
           <div className="min-w-0 flex-1 space-y-6">
             <Input
-              aria-label="Issue title"
+              aria-label={t('issues.detail.titleAria')}
               value={titleField.value}
               maxLength={500}
               disabled={!canEdit}
@@ -417,8 +431,12 @@ export function IssueDetailView({
               onChange={notesField.change}
               onBlur={() => void notesField.flush()}
               disabled={!canEdit}
-              ariaLabel="Notes"
-              placeholder={canEdit ? 'Add notes in markdown...' : 'No notes'}
+              ariaLabel={t('issues.detail.notesAria')}
+              placeholder={
+                canEdit
+                  ? t('issues.detail.notesPlaceholder')
+                  : t('issues.detail.noNotes')
+              }
               uploadFile={canEdit ? uploadToIssue : undefined}
             />
 
@@ -437,7 +455,7 @@ export function IssueDetailView({
             <section data-testid="issue-sub-issues" className="space-y-2">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-semibold">
-                  Sub-issues
+                  {t('issues.detail.subIssues')}
                   {children.length > 0 && (
                     <span className="ml-2 font-normal text-muted-foreground">
                       {issue.completedChildCount}/{issue.childCount}
@@ -451,7 +469,7 @@ export function IssueDetailView({
                     onClick={() => openQuickMenu('link')}
                   >
                     <Link2 className="h-4 w-4" />
-                    Link existing
+                    {t('issues.detail.linkExisting')}
                   </Button>
                 )}
               </div>
@@ -486,7 +504,9 @@ export function IssueDetailView({
                           variant="ghost"
                           size="icon"
                           className="h-6 w-6"
-                          aria-label={`Unlink ${codeOf(child.number)}`}
+                          aria-label={t('issues.detail.unlink', {
+                            code: codeOf(child.number),
+                          })}
                           onClick={() =>
                             void actions.updateIssueFrom(child.id, () => ({
                               parentId: null,
@@ -504,8 +524,8 @@ export function IssueDetailView({
                 <Input
                   value={subTitle}
                   maxLength={500}
-                  placeholder="Add a sub-issue"
-                  aria-label="Add a sub-issue"
+                  placeholder={t('issues.detail.addSubIssue')}
+                  aria-label={t('issues.detail.addSubIssue')}
                   onChange={(e) => setSubTitle(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
@@ -519,10 +539,10 @@ export function IssueDetailView({
           </div>
 
           <aside
-            aria-label="Issue properties"
+            aria-label={t('issues.detail.properties')}
             className="w-full shrink-0 space-y-4 lg:w-72"
           >
-            <RailField label="State">
+            <RailField label={t('issues.fields.state')}>
               <Select
                 value={issue.state.id}
                 disabled={!canEdit}
@@ -530,7 +550,10 @@ export function IssueDetailView({
                   void actions.moveIssues([issue.id], stateId)
                 }
               >
-                <SelectTrigger className="w-full" aria-label="State">
+                <SelectTrigger
+                  className="w-full"
+                  aria-label={t('issues.fields.state')}
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -543,7 +566,7 @@ export function IssueDetailView({
               </Select>
             </RailField>
 
-            <RailField label="Priority">
+            <RailField label={t('issues.fields.priority')}>
               <Select
                 value={String(issue.priority)}
                 disabled={!canEdit}
@@ -553,31 +576,36 @@ export function IssueDetailView({
                   }))
                 }
               >
-                <SelectTrigger className="w-full" aria-label="Priority">
+                <SelectTrigger
+                  className="w-full"
+                  aria-label={t('issues.fields.priority')}
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   {ISSUE_PRIORITY_LABELS.map((label, value) => (
                     <SelectItem key={label} value={String(value)}>
-                      {label}
+                      {priorityText(t, value)}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </RailField>
 
-            <RailField label="Labels">
+            <RailField label={t('issues.fields.labels')}>
               <button
                 ref={labelsButtonRef}
                 type="button"
                 disabled={!canEdit}
                 onClick={() => openQuickMenu('label')}
-                aria-label="Edit labels"
+                aria-label={t('issues.detail.editLabels')}
                 className="flex min-h-9 w-full flex-wrap items-center gap-1 rounded-md border px-2 py-1 text-left text-sm disabled:cursor-default"
               >
                 {issue.labels.length === 0 ? (
                   <span className="text-muted-foreground">
-                    {canEdit ? 'Add labels' : 'No labels'}
+                    {canEdit
+                      ? t('issues.detail.addLabels')
+                      : t('issues.detail.noLabels')}
                   </span>
                 ) : (
                   issue.labels.map((l) => <LabelChip key={l.id} label={l} />)
@@ -585,7 +613,10 @@ export function IssueDetailView({
               </button>
             </RailField>
 
-            <RailField label="Milestone" htmlFor="detail-milestone">
+            <RailField
+              label={t('issues.fields.milestone')}
+              htmlFor="detail-milestone"
+            >
               <Input
                 key={`milestone-${issue.milestone ?? ''}`}
                 id="detail-milestone"
@@ -605,7 +636,10 @@ export function IssueDetailView({
               </datalist>
             </RailField>
 
-            <RailField label="Start date" htmlFor="detail-start">
+            <RailField
+              label={t('issues.fields.startDate')}
+              htmlFor="detail-start"
+            >
               <Input
                 key={`start-${issue.startDate ?? ''}`}
                 id="detail-start"
@@ -616,7 +650,7 @@ export function IssueDetailView({
               />
             </RailField>
 
-            <RailField label="Due date" htmlFor="detail-due">
+            <RailField label={t('issues.fields.dueDate')} htmlFor="detail-due">
               <Input
                 key={`due-${issue.dueDate ?? ''}`}
                 id="detail-due"
@@ -631,9 +665,13 @@ export function IssueDetailView({
 
             <p className="text-xs text-muted-foreground">
               {issue.source === 'ai'
-                ? `Added by ${issue.sourceLabel ?? 'AI'}`
+                ? t('issues.visuals.addedBy', {
+                    name: issue.sourceLabel ?? 'AI',
+                  })
                 : issue.createdByName
-                  ? `Created by ${issue.createdByName}`
+                  ? t('issues.visuals.createdBy', {
+                      name: issue.createdByName,
+                    })
                   : null}
             </p>
           </aside>
@@ -672,14 +710,17 @@ export function IssueDetailView({
         <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
           <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle>Delete issue?</AlertDialogTitle>
+              <AlertDialogTitle>
+                {t('issues.detail.deleteTitle')}
+              </AlertDialogTitle>
               <AlertDialogDescription>
-                {codeOf(issue.number)} {issue.title} will be deleted. Sub-issues
-                become top-level issues. This cannot be undone.
+                {t('issues.detail.deleteBody', {
+                  issue: `${codeOf(issue.number)} ${issue.title}`,
+                })}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
-              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
               <AlertDialogAction
                 onClick={() => {
                   setConfirmDelete(false)
@@ -688,7 +729,7 @@ export function IssueDetailView({
                   void actions.deleteIssue(issue.id)
                 }}
               >
-                Delete
+                {t('common.delete')}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

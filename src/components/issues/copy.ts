@@ -3,17 +3,19 @@
 
 import { toast } from 'sonner'
 import type { IssueRecord } from '@/data/models'
+import type { TFunction } from '@/lib/i18n/translate'
 import { formatIssueAgentPrompt } from '@/lib/issue-board/clipboard'
 
 export async function writeClipboard(
+  t: TFunction,
   text: string,
   what: string,
 ): Promise<void> {
   try {
     await navigator.clipboard.writeText(text)
-    toast.success(`Copied ${what}`)
+    toast.success(t('issues.clipboard.copied', { what }))
   } catch {
-    toast.error('Copy failed')
+    toast.error(t('issues.clipboard.failed'))
   }
 }
 
