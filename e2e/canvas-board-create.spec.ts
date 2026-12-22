@@ -134,7 +134,15 @@ test.describe('Navigator: create, rename, move, and delete a canvas board', () =
     // library, so Locator.dragTo (which simulates the native drag event
     // sequence) is the correct driver here, matching how the app itself
     // implements the gesture.
-    await renamedBoardLink.dragTo(folderRow)
+    // Wait for the move's own server round-trip: the rename toast is still on
+    // screen, so a toast assertion alone can pass before the move finishes.
+    await Promise.all([
+      page.waitForResponse(
+        (res) =>
+          res.request().method() === 'POST' && res.url().includes('_serverFn'),
+      ),
+      renamedBoardLink.dragTo(folderRow),
+    ])
     // .last(): Sonner toasts can still be present from an earlier step
     // (multiple mutations happen in this one test), so the same text can
     // match more than one stacked toast at once.

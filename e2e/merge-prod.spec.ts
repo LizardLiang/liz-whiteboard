@@ -62,12 +62,14 @@ test('Page and download', async ({ page }) => {
   await createIssue(page)
   const document = await page.request.get(page.url())
   expect(document.status()).toBe(200)
+  const directives = document
+    .headers()
+    ['content-security-policy'].split(';')
+    .map((directive) => directive.trim())
+  // A note's remote image cannot reach a third-party host.
+  expect(directives).toContain("img-src 'self' data: blob:")
   const scriptSrc =
-    document
-      .headers()
-      ['content-security-policy'].split(';')
-      .map((directive) => directive.trim())
-      .find((directive) => directive.startsWith('script-src')) ?? ''
+    directives.find((directive) => directive.startsWith('script-src')) ?? ''
   expect(scriptSrc).toMatch(/'nonce-[A-Za-z0-9+/=_-]{16,}'/)
 
   const download = await uploadAttachment(

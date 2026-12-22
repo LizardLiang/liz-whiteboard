@@ -340,7 +340,7 @@ test.describe('Issue attachments', () => {
     expect(got.headers()['content-type']).toBe('image/png')
   })
 
-  test('A remote image in the notes is shown as a link and never fetched; pages carry an img-src policy', async ({
+  test('A remote image in the notes is shown as a link and never fetched', async ({
     page,
   }) => {
     const remote: Array<string> = []
@@ -359,16 +359,6 @@ test.describe('Issue attachments', () => {
       page.locator('.cm-md-link', { hasText: 'tracker' }),
     ).toBeVisible()
     expect(remote).toEqual([])
-
-    const home = await page.request.get('/')
-    expect(home.headers()['content-security-policy']).toContain(
-      "img-src 'self'",
-    )
-    // The policy only limits images, so the app shell still loads.
-    await page.goto('/')
-    await expect(
-      page.getByRole('button', { name: /toggle e2e project tree/i }),
-    ).toBeVisible()
   })
 
   test('Uploaded file has no execute permission: a script attaches and downloads as attachment', async ({
