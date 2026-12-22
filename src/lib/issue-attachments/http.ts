@@ -202,10 +202,7 @@ async function checkAndReceiveUpload(
 
   // Role: EDITOR on the board's project, checked before the body is read. An unknown
   // board and a board the user cannot see answer the same way (SEC-ERR-03).
-  const projectId = await getIssueBoardProjectId(boardId.data)
-  try {
-    await requireServerFnRole(userId, projectId, 'EDITOR')
-  } catch {
+  if (!(await mayAttach(userId, boardId.data))) {
     return fail('FORBIDDEN', FORBIDDEN_UPLOAD, 403)
   }
   const issueIdValue = issueParsed?.success ? issueParsed.data : null
@@ -217,6 +214,20 @@ async function checkAndReceiveUpload(
   }
 
   return receiveUpload(request, userId, boardId.data, issueIdValue)
+}
+
+/** Whether the user is EDITOR or more on the board's project. */
+async function mayAttach(userId: string, boardId: string): Promise<boolean> {
+  try {
+    await requireServerFnRole(
+      userId,
+      await getIssueBoardProjectId(boardId),
+      'EDITOR',
+    )
+    return true
+  } catch {
+    return false
+  }
 }
 
 /** Reads, validates and stores the upload body; the caller holds an upload slot. */
@@ -266,6 +277,11 @@ async function receiveUpload(
   startAttachmentSweep()
   try {
     const bytes = new Uint8Array(await file.arrayBuffer())
+    // Asked again, now that the body is here: the uploader may have lost the
+    // role while it arrived.
+    if (!(await mayAttach(userId, boardId))) {
+      return fail('FORBIDDEN', FORBIDDEN_UPLOAD, 403)
+    }
     const record = await storeIssueAttachment({
       boardId,
       issueId: issueIdValue,

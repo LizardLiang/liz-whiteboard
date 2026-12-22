@@ -195,10 +195,7 @@ export async function handleCanvasAssetUpload(
       400,
     )
   }
-  const projectId = await getCanvasBoardProjectId(boardId)
-  if (!projectId) return notFound()
-  const role = await findEffectiveRole(userId, projectId)
-  if (!hasMinimumRole(role, 'EDITOR')) return notFound()
+  if (!(await mayUpload(userId, boardId))) return notFound()
 
   const running = _inFlight.get(userId) ?? 0
   if (running >= MAX_UPLOADS_IN_FLIGHT) {
@@ -216,6 +213,13 @@ export async function handleCanvasAssetUpload(
     if (left <= 0) _inFlight.delete(userId)
     else _inFlight.set(userId, left)
   }
+}
+
+/** Whether the user is EDITOR or more on the board's project. */
+async function mayUpload(userId: string, boardId: string): Promise<boolean> {
+  const projectId = await getCanvasBoardProjectId(boardId)
+  if (!projectId) return false
+  return hasMinimumRole(await findEffectiveRole(userId, projectId), 'EDITOR')
 }
 
 /** The token of an `Authorization: Bearer <token>` header, or null when absent. */
@@ -344,6 +348,10 @@ async function receiveUpload(
     }
     throw error
   }
+
+  // Asked again, now that the body is here: the uploader may have lost the role
+  // while it arrived and was re-encoded.
+  if (!(await mayUpload(userId, boardId))) return notFound()
 
   const asset = insertCanvasAsset({
     boardId,

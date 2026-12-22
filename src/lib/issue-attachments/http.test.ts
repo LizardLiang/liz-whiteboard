@@ -39,6 +39,7 @@ import {
 } from '@/data/issue-attachment'
 import { db } from '@/db'
 import { makeProject, makeUser, resetDb } from '@/test/db-helpers'
+import { withSlowBody } from '@/test/slow-body'
 
 const root = mkdtempSync(join(tmpdir(), 'issue-att-http-'))
 process.env.ISSUE_ATTACHMENTS_DIR = join(root, 'attachments')
@@ -1163,5 +1164,34 @@ describe('A client that drops the connection mid-body (S-8)', () => {
     await new Promise((resolve) => setTimeout(resolve, 50))
     s.abort()
     expect((await pending).status).toBe(400)
+  })
+})
+
+describe('an upload in progress when the role changes', () => {
+  it.each([
+    ['is demoted to viewer', 'UPDATE "ProjectMember" SET "role" = \'VIEWER\' WHERE "userId" = ?'],
+    ['is removed from the project', 'DELETE FROM "ProjectMember" WHERE "userId" = ?'],
+  ])('stores nothing when the editor %s', async (_name, change) => {
+    const w = await world()
+    let changed = false
+    const request = await withSlowBody(
+      upload({
+        cookie: w.cookies.editor,
+        boardId: w.board.id,
+        name: 'a.png',
+        type: 'image/png',
+        bytes: PNG,
+      }),
+      () => {
+        db.prepare(change).run(w.editor.id)
+        changed = true
+      },
+    )
+
+    const res = await handleUploadRequest(request)
+
+    expect(changed).toBe(true)
+    expect(res.status).toBe(403)
+    expect(attachmentRows()).toBe(0)
   })
 })

@@ -29,6 +29,7 @@ import {
   makeUser,
   resetDb,
 } from '@/test/db-helpers'
+import { withSlowBody } from '@/test/slow-body'
 
 // Real, decodable images: the upload route re-encodes every file it accepts.
 async function solid(format: 'png' | 'jpeg'): Promise<Uint8Array<ArrayBuffer>> {
@@ -860,5 +861,41 @@ describe('GET /api/canvas-assets/:assetId', () => {
         )
       ).status,
     ).toBe(404)
+  })
+})
+
+describe('an upload in progress when the role changes', () => {
+  it('stores nothing when the editor is demoted to viewer', async () => {
+    const owner = makeUser()
+    const editor = makeUser()
+    const project = makeProject({ ownerId: owner.id })
+    await upsertProjectMember({
+      projectId: project.id,
+      userId: editor.id,
+      role: 'EDITOR',
+    })
+    const board = makeCanvasBoard({ projectId: project.id })
+    let changed = false
+    const request = await withSlowBody(
+      uploadRequest({
+        boardId: board.id,
+        bytes: PNG,
+        cookie: await cookieFor(editor.id),
+      }),
+      () => {
+        db.prepare(
+          'UPDATE "ProjectMember" SET "role" = \'VIEWER\' WHERE "userId" = ?',
+        ).run(editor.id)
+        changed = true
+      },
+    )
+
+    const res = await handleCanvasAssetUpload(request)
+
+    expect(changed).toBe(true)
+    expect(res.status).toBe(404)
+    expect(
+      db.prepare('SELECT COUNT(*) AS n FROM "CanvasAsset"').get(),
+    ).toEqual({ n: 0 })
   })
 })
