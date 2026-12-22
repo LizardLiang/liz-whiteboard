@@ -91,4 +91,20 @@ describe('verifyTurnstile', () => {
     expect(body.get('response')).toBe('good-token')
     expect(body.get('remoteip')).toBe('203.0.113.9')
   })
+
+  it.each(['2001:db8:0:7::/64', 'unknown'])(
+    'leaves remoteip out when the caller key %s is not an address',
+    async (key) => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValue(
+          new Response(JSON.stringify({ success: true }), { status: 200 }),
+        )
+      vi.stubGlobal('fetch', fetchMock)
+
+      expect(await verifyTurnstile('good-token', key)).toBe(true)
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+      expect((init.body as URLSearchParams).has('remoteip')).toBe(false)
+    },
+  )
 })

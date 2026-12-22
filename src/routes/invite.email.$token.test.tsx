@@ -11,6 +11,7 @@ import {
   acceptEmailInvite,
   previewEmailInvite,
 } from '@/routes/api/email-invites'
+import { getCurrentUser } from '@/routes/api/auth'
 
 vi.mock('@/routes/api/email-invites', () => ({
   acceptEmailInvite: vi.fn(),
@@ -25,7 +26,8 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   const actual = await importOriginal<typeof ReactRouterExports>()
   return {
     ...actual,
-    createFileRoute: () => () => ({
+    createFileRoute: () => (options: object) => ({
+      ...options,
       useParams: () => ({ token: 'tok123' }),
       component: null,
     }),
@@ -54,6 +56,20 @@ async function renderPage() {
     </QueryClientProvider>,
   )
 }
+
+describe('Email invite accept page: who is sent to sign in', () => {
+  it('sends a browser with a cookie conflict to /login', async () => {
+    vi.mocked(getCurrentUser).mockResolvedValue({ conflict: true } as any)
+    const { Route } = (await import('./invite.email.$token')) as unknown as {
+      Route: {
+        beforeLoad: (args: { params: { token: string } }) => Promise<void>
+      }
+    }
+    await expect(
+      Route.beforeLoad({ params: { token: 'tok123' } }),
+    ).rejects.toMatchObject({ options: { to: '/login' } })
+  })
+})
 
 describe('Email invite accept page', () => {
   beforeEach(() => vi.clearAllMocks())

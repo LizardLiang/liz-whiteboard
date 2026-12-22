@@ -181,7 +181,9 @@ function HomePage() {
                                 {board.name}
                               </CardTitle>
                               <CardDescription className="text-xs">
-                                {new Date(board.updatedAt).toLocaleDateString()}
+                                {new Date(board.updatedAt).toLocaleDateString(
+                                  locale,
+                                )}
                               </CardDescription>
                             </CardHeader>
                           </Card>

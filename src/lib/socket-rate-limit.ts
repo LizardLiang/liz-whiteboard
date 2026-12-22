@@ -1,7 +1,9 @@
 // src/lib/socket-rate-limit.ts
-// Per-socket event limits and a per-user concurrent-connection cap for both
-// Socket.IO namespaces (/whiteboard/:id and /canvas/:id). Applied in one place,
-// guardSocketHandlers (src/lib/socket-safe.ts), so every listener is covered.
+// Per-socket event limits and a per-user concurrent-connection cap for the
+// Socket.IO board namespaces. The event limits cover /whiteboard/:id and
+// /canvas/:id, applied in one place, guardSocketHandlers
+// (src/lib/socket-safe.ts), so every listener is covered. The connection cap
+// also covers /issues/:id, which takes no events from clients.
 //
 // Each limit is a token bucket: `burst` events at once, refilled at `perSecond`.
 // Every number was set above the measured legitimate peak (see each `source`).
@@ -95,7 +97,7 @@ export function createSocketEventLimiter(now: () => number = Date.now) {
   }
 }
 
-/** Concurrent sockets one user may hold across both namespaces. */
+/** Concurrent sockets one user may hold across all three namespaces. */
 export const MAX_SOCKETS_PER_USER = 100
 // source: a browser tab holds one socket per open board; the MCP server keeps
 // one socket per board and never closes idle ones (socket-manager.ts). 100 is

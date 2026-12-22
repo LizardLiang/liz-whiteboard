@@ -11,6 +11,11 @@ import { upsertProjectMember } from '@/data/permission'
 import { createIssueBoard } from '@/data/issue-board'
 import { createIssue } from '@/data/issue'
 import { makeProject, makeUser, resetDb } from '@/test/db-helpers'
+import {
+  MAX_SOCKETS_PER_USER,
+  _resetUserConnectionsForTests,
+  admitUserConnection,
+} from '@/lib/socket-rate-limit'
 
 vi.mock('@/lib/auth/socket-handshake', () => ({
   authenticateSocketHandshake: vi.fn(),
@@ -133,6 +138,18 @@ describe('issue namespace — who may connect', () => {
     )
     await connect(socket)
     expect(socket.disconnected).toBe(true)
+  })
+
+  it('refuses a user who already holds the most sockets one account may', async () => {
+    const w = await world()
+    for (let i = 0; i < MAX_SOCKETS_PER_USER; i++) {
+      admitUserConnection({ on: () => undefined }, w.owner.id)
+    }
+    const socket = fakeSocket(w.board.id, w.owner.id)
+    await connect(socket)
+    expect(socket.disconnected).toBe(true)
+    expect(socket.rooms).toEqual([])
+    _resetUserConnectionsForTests()
   })
 
   it('disconnects a socket the handshake left without a user', async () => {

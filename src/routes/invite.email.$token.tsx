@@ -31,7 +31,7 @@ export const Route = createFileRoute('/invite/email/$token')({
   }),
   beforeLoad: async ({ params }) => {
     const current = await getCurrentUser()
-    if (!current) {
+    if (!current || 'conflict' in current) {
       throw redirect({
         to: '/login',
         search: { redirect: `/invite/email/${params.token}` },
