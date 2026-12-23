@@ -23,9 +23,8 @@
 //     literals, internal suffixes, and any host resolving into a private /
 //     loopback / link-local / ULA / CGNAT / multicast range are refused). This
 //     replaces the origin allowlist's former role as the SSRF control.
-//   - No anonymous egress: /authorize resolves a document that is not cached
-//     only after the user is authenticated (see needsDocumentFetch in
-//     src/lib/oauth/resolve-client.ts).
+//   - No anonymous egress: /authorize resolves a document only after the user
+//     is authenticated (src/routes/authorize.ts).
 //   - Fetch is capped at 5s (AbortSignal.timeout) and the response body is
 //     capped at ~32KB, enforced while streaming (not just after buffering).
 //   - Redirects are NOT followed (`redirect: 'manual'`) — a redirect response
@@ -273,11 +272,6 @@ export async function resolveCimdClient(
   return outcome.transient && opts.allowStaleOnFailure
     ? lastKnownGoodCache.get(url)
     : null
-}
-
-/** Whether `resolveCimdClient` would answer for this URL without a fetch. */
-export function hasCachedOutcome(url: string): boolean {
-  return cimdCache.get(url) !== null || failureCache.get(url) !== null
 }
 
 /** Run one fetch per URL at a time, and remember a failure. */

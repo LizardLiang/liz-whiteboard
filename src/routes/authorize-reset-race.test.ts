@@ -45,7 +45,10 @@ afterEach(() => {
 })
 
 /** A GET /authorize with that user's session, or signed out for null. */
-async function authorize(userId: string | null): Promise<Response> {
+async function authorize(
+  userId: string | null,
+  redirectUri = REDIRECT,
+): Promise<Response> {
   const headers: Record<string, string> = {}
   if (userId !== null) {
     const { token } = await createUserSession(userId, false)
@@ -54,7 +57,7 @@ async function authorize(userId: string | null): Promise<Response> {
   const url = new URL('http://localhost:3000/authorize')
   url.search = new URLSearchParams({
     client_id: DOC_URL,
-    redirect_uri: REDIRECT,
+    redirect_uri: redirectUri,
     response_type: 'code',
     code_challenge: 'c'.repeat(43),
     code_challenge_method: 'S256',
@@ -117,4 +120,33 @@ describe('/authorize and a password reset during the document fetch', () => {
     expect(res.headers.get('location')).toMatch(/^\/login\?/)
     expect(fetched).toBe(0)
   })
+
+  // A signed-out answer that depended on the cache would say which apps the
+  // people on this server use.
+  it.each([
+    ['never used', () => Promise.resolve()],
+    [
+      'cached',
+      async () => {
+        await authorize(consentedUser().id)
+      },
+    ],
+    [
+      'failed',
+      async () => {
+        vi.stubGlobal('fetch', () => Promise.reject(new Error('down')))
+        await authorize(makeUser().id)
+      },
+    ],
+  ])(
+    'asks a signed-out caller to sign in for a document that was %s',
+    async (_state, prepare) => {
+      await prepare()
+
+      const res = await authorize(null, 'https://wrong.example/callback')
+
+      expect(res.status).toBe(302)
+      expect(res.headers.get('location')).toMatch(/^\/login\?/)
+    },
+  )
 })

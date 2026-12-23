@@ -35,9 +35,8 @@
 //   2. Resolve client_id and validate redirect_uri (exact/loopback match).
 //   3. Check the session_token cookie → resolve current User; redirect to
 //      /login if absent, regardless of trust.
-//      (mcp-oauth-open-cimd: steps 2 and 3 SWAP when resolving the client_id
-//      would fetch a caller-chosen URL, which never happens for an anonymous
-//      request. needsDocumentFetch decides; see the comment at the call site.)
+//      (mcp-oauth-open-cimd: steps 2 and 3 SWAP for a CIMD client_id; see the
+//      comment at the call site.)
 //   4. Three-way trust gate (see above).
 //   5. Require code_challenge + code_challenge_method=S256.
 //   6. Issue a short-lived authorization code bound to all grant params.
@@ -471,15 +470,14 @@ export const Route = createFileRoute('/authorize')({
         }
 
         // ── Resolution ordering (mcp-oauth-open-cimd) ──
-        // Resolving a CIMD client_id that is not cached means fetching a URL
-        // the caller chose. An anonymous request drives no outbound request,
-        // whatever the origin: the session is validated first in that case.
-        // Every other client (static allowlist, DCR row, cached document)
-        // resolves first, which keeps its error Response shapes, pinned by
+        // A CIMD client_id is a URL the caller chose, so the session is
+        // validated first: an anonymous request drives no outbound request,
+        // and its answer is the same whether the document is cached, failed or
+        // unknown. Every other client (static allowlist, DCR row) resolves
+        // first, which keeps its error Response shapes, pinned by
         // src/routes/authorize.test.ts.
-        const { needsDocumentFetch } =
-          await import('@/lib/oauth/resolve-client')
-        const deferResolution = await needsDocumentFetch(parsed.clientId)
+        const { isCimdUrl } = await import('@/lib/oauth/cimd-origins')
+        const deferResolution = isCimdUrl(parsed.clientId)
 
         let client: OAuthClient
         let user: AuthUser

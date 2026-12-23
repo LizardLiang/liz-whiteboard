@@ -18,32 +18,12 @@
 // instead (src/routes/oauth/consent.tsx, mcp-oauth-dcr-consent, 2026-08-06).
 
 import { findClient, getOAuthConfig } from './config'
-import {
-  isCimdUrl,
-  isOpenCimdEnabled,
-  isTrustedCimdOrigin,
-} from './cimd-origins'
+import { isCimdUrl } from './cimd-origins'
 import type { OAuthClient } from './config'
 
 // Resolves as CIMD when the client_id is an https URL — or a named
 // CIMD_TEST_ORIGINS entry, which the e2e suite serves over plain http and
 // which is ignored in production (src/lib/oauth/cimd-origins.ts).
-
-/**
- * Whether resolving this client_id would send an outbound request: a CIMD URL
- * that may be fetched and is not cached. Never touches the network.
- *
- * /authorize validates the session first in that case, so an anonymous caller
- * cannot make the server fetch a URL, whatever its origin.
- */
-export async function needsDocumentFetch(clientId: string): Promise<boolean> {
-  if (!clientId || !isCimdUrl(clientId)) return false
-  if (!isOpenCimdEnabled() && !isTrustedCimdOrigin(new URL(clientId).origin)) {
-    return false
-  }
-  const { hasCachedOutcome } = await import('./cimd')
-  return !hasCachedOutcome(clientId)
-}
 
 export interface ResolveClientOptions {
   /**
