@@ -16,7 +16,7 @@ import {
 } from './pending-consent'
 import type { AuthContext } from '@/lib/auth/middleware'
 import { completePasswordReset, createResetToken } from '@/data/password-reset'
-import { insertAuthSession } from '@/data/session'
+import { deleteAuthSessionStrict, insertAuthSession } from '@/data/session'
 import { db } from '@/db'
 import { makeUser, resetDb } from '@/test/db-helpers'
 
@@ -138,6 +138,21 @@ describe('approveConsentHandler and a session that ends', () => {
 
     const approving = approveConsentHandler(ctx, { requestId })
     completePasswordReset('reset-hash', 'new-hash')
+    const result = await approving
+
+    expect(result.success).toBe(false)
+    expect(result.redirectUrl).toBeUndefined()
+    expect(grantRows()).toBe(0)
+  })
+
+  it('a logout that lands after the sign-in check: no grant, no code', async () => {
+    const { id: userId } = makeUser()
+    const client = registerClient({ redirectUris: [REDIRECT] })
+    const requestId = pendingFor(client.clientId, userId)
+    const ctx = ctxFor(userId)
+
+    const approving = approveConsentHandler(ctx, { requestId })
+    await deleteAuthSessionStrict(ctx.session.id)
     const result = await approving
 
     expect(result.success).toBe(false)
