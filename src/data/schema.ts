@@ -1017,7 +1017,12 @@ export const consentRequestIdSchema = z.object({
  * so this is intentionally not `.uuid()` either.
  */
 export const revokeGrantSchema = z.object({
-  clientId: z.string().min(1),
+  // A grant key is a client_id, which arrived in a /authorize address (the server
+  // takes at most 16 KB of headers), plus a 17-character suffix.
+  clientId: z
+    .string()
+    .min(1)
+    .max(16 * 1024),
 })
 
 export type ConsentRequestId = z.infer<typeof consentRequestIdSchema>

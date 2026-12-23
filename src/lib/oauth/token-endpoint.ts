@@ -258,6 +258,7 @@ async function handleAuthCodeGrant(body: URLSearchParams): Promise<Response> {
     },
     config,
     familyId,
+    { voided: () => isCodeVoided(code) },
   )
 
   // A replay or a revocation that landed while the tokens were being issued
@@ -286,9 +287,8 @@ async function handleRefreshTokenGrant(
 
   const { getOAuthConfig } = await import('@/lib/oauth/config')
   const { resolveClient } = await import('@/lib/oauth/resolve-client')
-  const { peekRefreshToken, rotateRefreshToken } = await import(
-    '@/lib/oauth/tokens'
-  )
+  const { peekRefreshToken, rotateRefreshToken } =
+    await import('@/lib/oauth/tokens')
   const config = getOAuthConfig()
 
   // A refresh key or signing key that cannot be loaded fails here, before any row

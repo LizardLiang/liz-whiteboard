@@ -124,7 +124,6 @@ function baseClientId(keyOrId: string): string {
   return i === -1 ? keyOrId : keyOrId.slice(0, i)
 }
 
-
 export { appKeyFor }
 
 /** The app of a stored grant key, a bare client_id or a legacy origin key. */
@@ -149,8 +148,7 @@ export function getGrant(
   const row = db
     .prepare(`SELECT * FROM "OauthGrant" WHERE userId = ? AND clientId = ?`)
     .get(userId, grantKeyFor(clientId, redirectUris)) as
-    | OauthGrantRow
-    | undefined
+    OauthGrantRow | undefined
   if (!row) return null
   return mapRow(row)
 }
@@ -173,10 +171,9 @@ export function upsertGrant(
   if (isCimdUrl(clientId)) {
     // Drop the legacy origin-keyed row: it no longer auto-approves anything,
     // and leaving it would show a duplicate in /settings/connections.
-    db.prepare(`DELETE FROM "OauthGrant" WHERE userId = ? AND clientId = ?`).run(
-      userId,
-      new URL(clientId).origin,
-    )
+    db.prepare(
+      `DELETE FROM "OauthGrant" WHERE userId = ? AND clientId = ?`,
+    ).run(userId, new URL(clientId).origin)
   }
   db.prepare(
     `
@@ -219,20 +216,26 @@ export function revokeGrant(userId: string, clientId: string): void {
   // clients: every grant row and refresh token under the same origin goes.
   const key = appKeyOfGrant(clientId)
   const originPrefix = `${escapeLike(key)}/%`
+  const codes = revokeCodesFor(userId, key)
   transaction(() => {
-    db.prepare(`DELETE FROM "OauthRefreshToken" WHERE ${APP_ROWS_WHERE}`).run(
-      userId,
-      key,
-    )
-    db.prepare(
-      `DELETE FROM "OauthGrant"
-        WHERE userId = ?
-          AND (clientId = ? OR clientId LIKE ? ESCAPE '\\'
-               OR clientId LIKE ? ESCAPE '\\')`,
-    ).run(userId, key, originPrefix, `${escapeLike(key)}#%`)
-    endAppTokens(userId, key)
+    const logins = db
+      .prepare(`DELETE FROM "OauthRefreshToken" WHERE ${APP_ROWS_WHERE}`)
+      .run(userId, key).changes
+    const approvals = db
+      .prepare(
+        `DELETE FROM "OauthGrant"
+          WHERE userId = ?
+            AND (clientId = ? OR clientId LIKE ? ESCAPE '\\'
+                 OR clientId LIKE ? ESCAPE '\\')`,
+      )
+      .run(userId, key, originPrefix, `${escapeLike(key)}#%`).changes
+    // A row is written only for an app that had something, so the table cannot be
+    // filled with made-up ids. Whatever ends a login ends its tokens as well
+    // (tokens.ts), so there is no token left when there is nothing here.
+    if (Number(logins) + Number(approvals) + codes > 0) {
+      endAppTokens(userId, key)
+    }
   })
-  revokeCodesFor(userId, key)
   disconnectApp(userId, key)
 }
 

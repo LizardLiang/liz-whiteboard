@@ -237,9 +237,8 @@ describe('disconnecting an app', () => {
     const theirs = await connect(other, TRUSTED)
     const sockets = {
       mine: (await agentSocket(await collabFor(mine.accessToken))).socket,
-      myOtherApp: (
-        await agentSocket(await collabFor(myOtherApp.accessToken))
-      ).socket,
+      myOtherApp: (await agentSocket(await collabFor(myOtherApp.accessToken)))
+        .socket,
       theirs: (await agentSocket(await collabFor(theirs.accessToken))).socket,
       browser: fakeSocket({
         userId: owner,
@@ -331,6 +330,8 @@ describe('disconnecting an app', () => {
       const theirs = await claimless(other, now() - 5)
       expect(await apiStatus(mine)).toBe(200)
 
+      await connect(owner, TRUSTED)
+
       await disconnect(owner, TRUSTED)
 
       expect(await apiStatus(mine)).toBe(401)
@@ -338,6 +339,7 @@ describe('disconnecting an app', () => {
     })
 
     it('works when it was issued after the disconnect', async () => {
+      await connect(owner, TRUSTED)
       await disconnect(owner, TRUSTED)
 
       expect(await apiStatus(await claimless(owner, now() + 2))).toBe(200)
@@ -345,6 +347,7 @@ describe('disconnecting an app', () => {
 
     it('mints nothing for an access token issued before the disconnect', async () => {
       const issuedAt = now() - 5
+      await connect(owner, TRUSTED)
       await disconnect(owner, TRUSTED)
 
       const res = await mintRequest({ user_id: owner, token_iat: issuedAt })
@@ -357,6 +360,8 @@ describe('disconnecting an app', () => {
       const res = await mintRequest({ user_id: owner, token_iat: issuedAt })
       const { token } = (await res.json()) as { token: string }
       expect(decodeJwt(token).iat).toBe(issuedAt)
+
+      await connect(owner, TRUSTED)
 
       await disconnect(owner, TRUSTED)
 

@@ -131,14 +131,18 @@ export function isCodeVoided(code: string): boolean {
  * End the codes of a user, of one app (`appKeyFor`) or of every app: an unused
  * code is dropped, and a used one is voided so that an exchange still issuing
  * its tokens keeps none. Called by password reset and by revoking an app.
+ * Returns how many codes it ended: expired and already voided ones do not count.
  */
-export function revokeCodesFor(userId: string, appKey?: string): void {
+export function revokeCodesFor(userId: string, appKey?: string): number {
+  let ended = 0
   for (const [code, entry] of codeStore) {
     if (entry.userId !== userId) continue
     if (appKey !== undefined && appKeyFor(entry.clientId) !== appKey) continue
+    if (entry.expiresAt >= Date.now() && !entry.voided) ended += 1
     if (entry.used) entry.voided = true
     else codeStore.delete(code)
   }
+  return ended
 }
 
 /** Reset the store (for testing only) */

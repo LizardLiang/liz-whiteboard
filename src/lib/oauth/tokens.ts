@@ -57,11 +57,13 @@ import {
   TOKEN_VERSION_CLAIM,
   appClaims,
   appVersionOf,
+  endAppTokens,
   tokenVersionOf,
 } from './token-version'
 import { getRefreshKey } from './refresh-key'
 import type { OAuthConfig } from './config'
 import { hashOpaqueToken } from '@/lib/auth/opaque-token'
+import { disconnectApp } from '@/lib/auth/socket-registry'
 import { db, nowMs, transaction } from '@/db'
 
 export interface AccessTokenResult {
@@ -225,6 +227,30 @@ function deleteFamily(familyId: string): void {
   db.prepare(`DELETE FROM "OauthRefreshToken" WHERE familyId = ?`).run(familyId)
 }
 
+/**
+ * End a login before its time (/revoke, a reused token, a replayed code): its
+ * rows go, and so do the access tokens of that user and app, so an app that left
+ * Settings can do nothing more. The user's other logins of the app renew with
+ * their refresh tokens. A family that has no row any more ends nothing, so an old
+ * token or code sent again and again cannot keep cutting a user off.
+ */
+function endLogin(familyId: string): boolean {
+  const row = db
+    .prepare(
+      `SELECT userId, clientId, appKey FROM "OauthRefreshToken" WHERE familyId = ? LIMIT 1`,
+    )
+    .get(familyId) as
+    { userId: string; clientId: string; appKey: string | null } | undefined
+  if (!row) return false
+  const appKey = row.appKey ?? appKeyFor(row.clientId)
+  transaction(() => {
+    deleteFamily(familyId)
+    endAppTokens(row.userId, appKey)
+  })
+  disconnectApp(row.userId, appKey)
+  return true
+}
+
 let lastExpiredSweepAt = 0
 
 /** Delete expired rows, at most once a minute (expired rows are never read for reuse). */
@@ -244,7 +270,8 @@ function sweepExpiredAtMostOncePerMinute(): void {
  * Sign a fresh RS256 access token bound to the given grant attributes.
  * `tokenVersion` and `appVersion` are the ones read with the code or refresh
  * token being spent, so a password reset or a disconnect during the signing
- * still ends the token.
+ * still ends the token. It never outlives `loginExpiresAt` (ms), the time its
+ * login leaves the database and so leaves Settings.
  */
 async function signAccessToken(
   params: {
@@ -255,13 +282,17 @@ async function signAccessToken(
     appKey: string
     appVersion: number
   },
+  loginExpiresAt: number,
   config: OAuthConfig,
-): Promise<string> {
+): Promise<{ accessToken: string; expiresIn: number }> {
   const { kid, privateKey } = await getSigningKeyPair()
   const now = Math.floor(Date.now() / 1000)
-  const exp = now + config.accessTokenTtl
+  const exp = Math.min(
+    now + config.accessTokenTtl,
+    Math.floor(loginExpiresAt / 1000),
+  )
 
-  return new SignJWT({
+  const accessToken = await new SignJWT({
     sub: params.userId,
     scope: params.scope,
     [TOKEN_VERSION_CLAIM]: params.tokenVersion,
@@ -274,11 +305,13 @@ async function signAccessToken(
     .setNotBefore(now)
     .setExpirationTime(exp)
     .sign(privateKey)
+  return { accessToken, expiresIn: Math.max(0, exp - now) }
 }
 
 async function resultFor(
   row: RefreshTokenRow,
   refreshToken: string,
+  loginExpiresAt: number,
   config: OAuthConfig,
 ): Promise<AccessTokenResult> {
   // A row with no app key is read by the key its client_id has.
@@ -287,10 +320,14 @@ async function resultFor(
     row.appKey === null
       ? appVersionOf(row.userId, appKey)
       : (row.appVersion ?? 0)
+  const signed = await signAccessToken(
+    { ...row, appKey, appVersion },
+    loginExpiresAt,
+    config,
+  )
   return {
-    accessToken: await signAccessToken({ ...row, appKey, appVersion }, config),
+    ...signed,
     tokenType: 'Bearer',
-    expiresIn: config.accessTokenTtl,
     refreshToken,
     scope: row.scope,
   }
@@ -376,6 +413,11 @@ function presentedToken(
  * the token and app versions it read when it spent the code (else they are read
  * here, before anything is awaited). A password reset or a disconnect since then
  * leaves no row, so the refresh token returned here rotates into nothing.
+ *
+ * `opts.voided` says whether the code behind this login was ended by one of those
+ * or by its own replay. When it was not and the app's version moved, another
+ * login of the app ended meanwhile: the access token is signed again, and this
+ * login is stored.
  */
 export async function issueTokens(
   params: {
@@ -388,62 +430,72 @@ export async function issueTokens(
   },
   config: OAuthConfig,
   familyId: string = randomUUID(),
+  opts: { voided?: () => boolean } = {},
 ): Promise<AccessTokenResult> {
   // One app is one app key: a CIMD app is its origin, whatever path each login's
   // client_id carries (the same key /settings/connections revokes by).
   const appKey = appKeyFor(params.clientId)
   const tokenVersion = params.tokenVersion ?? tokenVersionOf(params.userId)
-  const appVersion = params.appVersion ?? appVersionOf(params.userId, appKey)
-  const accessToken = await signAccessToken(
-    {
-      userId: params.userId,
-      scope: params.scope,
-      resource: params.resource,
-      tokenVersion,
-      appKey,
-      appVersion,
-    },
-    config,
-  )
-
+  let appVersion = params.appVersion ?? appVersionOf(params.userId, appKey)
   const now = nowMs()
-  transaction(() => {
-    // Read with the insert: a reset or a disconnect deletes the rows that exist
-    // when it runs.
-    if (tokenVersionOf(params.userId) !== tokenVersion) return
-    if (appVersionOf(params.userId, appKey) !== appVersion) return
-    db.prepare(
-      `
-      INSERT INTO "OauthRefreshToken"
-        (tokenHash, familyId, userId, clientId, scope, resource, rotated, expiresAt, createdAt, gen, superseded, familyCreatedAt, appKey)
-      VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 0, '[]', ?, ?)
-    `,
-    ).run(
-      chainKey(familyId),
-      familyId,
-      params.userId,
-      params.clientId,
-      params.scope,
-      params.resource,
+  let signed: { accessToken: string; expiresIn: number }
+  let outdated = false
+  do {
+    signed = await signAccessToken(
+      {
+        userId: params.userId,
+        scope: params.scope,
+        resource: params.resource,
+        tokenVersion,
+        appKey,
+        appVersion,
+      },
       expiryFor(now, now, config),
-      now,
-      now,
-      appKey,
+      config,
     )
-    // The oldest families beyond the cap end here, so one app cannot pile up rows.
-    db.prepare(
-      `DELETE FROM "OauthRefreshToken" WHERE familyId IN (
-         SELECT familyId FROM "OauthRefreshToken"
-         WHERE ${APP_ROWS_WHERE} AND gen IS NOT NULL
-         ORDER BY familyCreatedAt DESC, rowid DESC LIMIT -1 OFFSET ?)`,
-    ).run(params.userId, appKey, MAX_FAMILIES_PER_USER_CLIENT)
-  })
+    outdated = transaction(() => {
+      // Read with the insert: a reset or a disconnect deletes the rows that exist
+      // when it runs.
+      if (tokenVersionOf(params.userId) !== tokenVersion) return false
+      const current = appVersionOf(params.userId, appKey)
+      if (current !== appVersion) {
+        if (!opts.voided || opts.voided()) return false
+        appVersion = current
+        return true
+      }
+      db.prepare(
+        `
+        INSERT INTO "OauthRefreshToken"
+          (tokenHash, familyId, userId, clientId, scope, resource, rotated, expiresAt, createdAt, gen, superseded, familyCreatedAt, appKey)
+        VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 0, '[]', ?, ?)
+      `,
+      ).run(
+        chainKey(familyId),
+        familyId,
+        params.userId,
+        params.clientId,
+        params.scope,
+        params.resource,
+        expiryFor(now, now, config),
+        now,
+        now,
+        appKey,
+      )
+      // The oldest families beyond the cap end here, so one app cannot pile up rows.
+      db.prepare(
+        `DELETE FROM "OauthRefreshToken" WHERE familyId IN (
+           SELECT familyId FROM "OauthRefreshToken"
+           WHERE ${APP_ROWS_WHERE} AND gen IS NOT NULL
+           ORDER BY familyCreatedAt DESC, rowid DESC LIMIT -1 OFFSET ?)`,
+      ).run(params.userId, appKey, MAX_FAMILIES_PER_USER_CLIENT)
+      return false
+    })
+  } while (outdated)
   sweepExpiredAtMostOncePerMinute()
 
   return {
-    accessToken,
+    ...signed,
     tokenType: 'Bearer',
-    expiresIn: config.accessTokenTtl,
     refreshToken: refreshTokenFor(familyId, 0),
     scope: params.scope,
   }
@@ -491,13 +543,18 @@ export async function rotateRefreshToken(
     console.warn(
       `[oauth] REUSE DETECTED family=${presented.row.familyId} userId=${presented.row.userId} clientId=${clientId}`,
     )
-    deleteFamily(presented.row.familyId)
+    endLogin(presented.row.familyId)
     return null
   }
 
   if (presented.kind === 'replay') {
     const { row, currentGen } = presented
-    return resultFor(row, refreshTokenFor(row.familyId, currentGen), config)
+    return resultFor(
+      row,
+      refreshTokenFor(row.familyId, currentGen),
+      row.expiresAt,
+      config,
+    )
   }
 
   const row = presented.row
@@ -509,17 +566,18 @@ export async function rotateRefreshToken(
   const superseded = [...supersededOf(row, now), [row.gen, now]].slice(
     -MAX_SUPERSEDED,
   )
+  const expiresAt = expiryFor(row.familyCreatedAt ?? row.createdAt, now, config)
   db.prepare(
     `UPDATE "OauthRefreshToken"
         SET gen = ?, superseded = ?, expiresAt = ?
       WHERE tokenHash = ?`,
-  ).run(
-    nextGen,
-    JSON.stringify(superseded),
-    expiryFor(row.familyCreatedAt ?? row.createdAt, now, config),
-    row.tokenHash,
+  ).run(nextGen, JSON.stringify(superseded), expiresAt, row.tokenHash)
+  return resultFor(
+    row,
+    refreshTokenFor(row.familyId, nextGen),
+    expiresAt,
+    config,
   )
-  return resultFor(row, refreshTokenFor(row.familyId, nextGen), config)
 }
 
 /** An expired token's row is deleted when the token is presented. */
@@ -574,7 +632,12 @@ async function rotateLegacy(
       row.appKey ?? appKeyFor(row.clientId),
     )
   })
-  return resultFor(row, refreshTokenFor(row.familyId, 1), config)
+  return resultFor(
+    row,
+    refreshTokenFor(row.familyId, 1),
+    expiryFor(familyCreatedAt, now, config),
+    config,
+  )
 }
 
 /**
@@ -605,9 +668,9 @@ export function peekRefreshToken(
   }
 }
 
-/** Delete every refresh token of a family (auth-code replay, RFC 6749 §4.1.2). */
+/** End the login of a family (auth-code replay, RFC 6749 §4.1.2). */
 export function revokeRefreshFamily(familyId: string): void {
-  deleteFamily(familyId)
+  endLogin(familyId)
 }
 
 /**
@@ -628,8 +691,7 @@ export function revokeRefreshToken(token: string, clientId: string): boolean {
   if (!row) return false
   if (row.clientId !== clientId) return false
 
-  deleteFamily(row.familyId)
-  return true
+  return endLogin(row.familyId)
 }
 
 /**
