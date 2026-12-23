@@ -320,11 +320,20 @@ async function resultFor(
     row.appKey === null
       ? appVersionOf(row.userId, appKey)
       : (row.appVersion ?? 0)
-  const signed = await signAccessToken(
-    { ...row, appKey, appVersion },
-    loginExpiresAt,
-    config,
-  )
+  const sign = (version: number) =>
+    signAccessToken(
+      { ...row, appKey, appVersion: version },
+      loginExpiresAt,
+      config,
+    )
+  const versionBefore = appVersionOf(row.userId, appKey)
+  let signed = await sign(appVersion)
+  // Another login of the app ended while this was signed, and this one stayed:
+  // sign again, or the user's device gets a token that is already refused.
+  const current = appVersionOf(row.userId, appKey)
+  if (current !== versionBefore && selectRow(chainKey(row.familyId))) {
+    signed = await sign(current)
+  }
   return {
     ...signed,
     tokenType: 'Bearer',

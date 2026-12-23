@@ -172,7 +172,7 @@ describe('POST /api/render-token', () => {
     expect(resp.status).toBe(400)
   })
 
-  it('returns 429 once the per-IP pre-auth bucket is spent', async () => {
+  it('answers 429 to a failed credential once the per-IP bucket is spent', async () => {
     for (let i = 0; i < 600; i++) checkIpRateLimit('9.9.9.9')
     const resp = await handleRenderTokenRequest(
       post({ kind: 'whiteboard', boardId: 'x' }, undefined, '9.9.9.9'),

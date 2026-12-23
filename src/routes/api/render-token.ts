@@ -9,9 +9,9 @@
 //     MCP server's own access token is NOT accepted (confused deputy).
 //   - The acting user is the JWT `sub`. Never a body field.
 //   - Authorization: VIEWER role on the board's project. A render is a read.
-//   - Rate limit: two buckets, per IP pre-auth and per subject post-auth, for
-//     the reason documented in src/routes/api/canvas-boards.ts (every MCP call
-//     shares one IP, so a single per-IP bucket starves all users).
+//   - Rate limit: per subject after the token is verified, and per IP for
+//     requests with no valid token only, for the reason documented in
+//     src/lib/api-route-helpers.ts (every MCP call shares one IP).
 //   - 404 for an unknown board is returned BEFORE the role check, matching
 //     /api/canvas-boards: board ids are random UUIDv4, so the existence oracle
 //     is negligible and the MCP needs to tell a typo from a permission error.

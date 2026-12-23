@@ -230,8 +230,9 @@ export function revokeGrant(userId: string, clientId: string): void {
       )
       .run(userId, key, originPrefix, `${escapeLike(key)}#%`).changes
     // A row is written only for an app that had something, so the table cannot be
-    // filled with made-up ids. Whatever ends a login ends its tokens as well
-    // (tokens.ts), so there is no token left when there is nothing here.
+    // filled with made-up ids. A working token implies something here: /revoke,
+    // a reused token and a replayed code end the tokens with the login
+    // (tokens.ts), and the login limit leaves the newer logins in place.
     if (Number(logins) + Number(approvals) + codes > 0) {
       endAppTokens(userId, key)
     }

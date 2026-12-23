@@ -21,6 +21,8 @@ import {
   ROTATION_GRACE_MS,
   _resetTokenStoresForTests,
   issueTokens,
+  revokeRefreshToken,
+  rotateRefreshToken,
 } from './tokens'
 import { upsertGrant } from './grants'
 import {
@@ -295,6 +297,36 @@ describe('a sign-in overtaken by another device ending its login', () => {
     }
     expect(works(tokens.access_token)).toBe(true)
     expect((await refresh(tokens.refresh_token)).status).toBe(200)
+  })
+})
+
+describe('a renewal overtaken by another device ending its login', () => {
+  it('still gives a working access token', async () => {
+    const laptop = await connect(owner)
+    const phone = await connect(owner)
+
+    // Both run up to their first wait at once: the renewal is being signed.
+    const pending = rotateRefreshToken(
+      phone.refreshToken,
+      TRUSTED,
+      getOAuthConfig(),
+    )
+    revokeRefreshToken(laptop.refreshToken, TRUSTED)
+
+    expect(works((await pending)!.accessToken)).toBe(true)
+  })
+
+  it('gives a dead one when Settings revoked the app meanwhile', async () => {
+    const phone = await connect(owner)
+
+    const pending = rotateRefreshToken(
+      phone.refreshToken,
+      TRUSTED,
+      getOAuthConfig(),
+    )
+    await disconnect(owner, TRUSTED)
+
+    expect(works((await pending)!.accessToken)).toBe(false)
   })
 })
 

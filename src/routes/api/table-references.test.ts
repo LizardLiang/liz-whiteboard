@@ -491,7 +491,7 @@ describe('/api/table-references validation', () => {
 // e2e suite hit it as a flake before it was found.
 // ─────────────────────────────────────────────────────────────────────────────
 
-describe('/api/table-references pre-auth per-IP flood guard', () => {
+describe('/api/table-references per-IP limit on failed credentials', () => {
   it('allows the first 600 requests from one IP and blocks the 601st', () => {
     for (let i = 0; i < 600; i++) {
       expect(checkIpRateLimit('10.2.0.1')).toBe(true)

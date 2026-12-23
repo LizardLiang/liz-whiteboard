@@ -499,10 +499,9 @@ describe('TC-CBD-12: delete is EDITOR-gated', () => {
 // Rate limiting
 // ─────────────────────────────────────────────────────────────────────────────
 
-// TC-CBD-13: the pre-auth per-IP bucket. 600/60s, applied before the body is
-// parsed so an unauthenticated flood cannot exhaust the JSON decode path. It is
-// a flood guard, not the business limit — TC-CBD-15 covers that.
-describe('TC-CBD-13: pre-auth per-IP flood guard', () => {
+// TC-CBD-13: the per-IP bucket. 600/60s, counting requests with no valid token
+// only; TC-CBD-15 covers the limit on valid ones.
+describe('TC-CBD-13: per-IP limit on failed credentials', () => {
   it('allows the first 600 requests from one IP and blocks the 601st', () => {
     for (let i = 0; i < 600; i++) {
       expect(checkIpRateLimit('10.1.0.1')).toBe(true)

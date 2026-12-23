@@ -3,8 +3,9 @@
 //
 // Two counters, one check:
 //   - User.tokenVersion, raised by a password reset, ends every token of a user.
-//   - OauthAppVersion, raised when the user disconnects one app, ends the tokens
-//     of that user for that app (appKeyFor) and no others. The row is not the
+//   - OauthAppVersion, raised when the user disconnects one app or one of its
+//     logins ends early (/revoke, a reused refresh token, a replayed code), ends
+//     the tokens of that user for that app (appKeyFor). The row is not the
 //     consent row: it stays when the consent is deleted, and trusted apps, which
 //     have no consent row, get one too.
 // Every token this server signs for a user (access, collaboration, render)
@@ -82,7 +83,7 @@ export function appVersionOf(userId: string, appKey: string): number {
   })
 }
 
-/** End every token signed for this user and app. Called by a disconnect. */
+/** End every token signed for this user and app. */
 export function endAppTokens(userId: string, appKey: string): void {
   db.prepare(
     `INSERT INTO "OauthAppVersion" ("userId", "appKey", "version", "endedAt")
