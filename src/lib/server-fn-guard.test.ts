@@ -123,3 +123,29 @@ describe('dropConsoleErrors', () => {
     expect(errors.mock.calls).toEqual([['other'], ['outer']])
   })
 })
+
+// server.prod.ts holds two copies of the module, the source and the bundle, and
+// every server-function request calls both.
+describe('dropConsoleErrors in two copies of the module', () => {
+  it('wraps console.error once, however often the copies take turns', async () => {
+    vi.resetModules()
+    const second = await import('./drop-console-errors')
+    expect(second.dropConsoleErrors).not.toBe(dropConsoleErrors)
+    const turn = () => {
+      dropConsoleErrors(
+        () => false,
+        () => {},
+      )
+      second.dropConsoleErrors(
+        () => false,
+        () => {},
+      )
+    }
+    turn()
+    const wrapper = console.error
+
+    for (let i = 0; i < 100; i++) turn()
+
+    expect(console.error).toBe(wrapper)
+  })
+})

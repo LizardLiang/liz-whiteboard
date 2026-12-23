@@ -10,12 +10,16 @@ import { processShared } from '@/lib/process-shared'
 
 type Drop = (error: unknown) => boolean
 
-// server.prod.ts loads this module twice (bundle and source): one scope, one wrapper.
+// server.prod.ts loads this module twice (bundle and source), so both the scope
+// and the record of what is already wrapped belong to the process.
 const scope = processShared(
   'droppedConsoleErrors',
   () => new AsyncLocalStorage<Drop>(),
 )
-const wrapped = new WeakSet<typeof console.error>()
+const wrapped = processShared(
+  'wrappedConsoleErrors',
+  () => new WeakSet<typeof console.error>(),
+)
 
 function install(): void {
   if (wrapped.has(console.error)) return
