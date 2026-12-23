@@ -43,6 +43,15 @@ const DEFAULT_TRUSTED_ORIGINS = [
   'https://zed.dev',
 ]
 
+const warned = new Set<string>()
+
+/** The lists are read on anonymous requests, so a bad one is reported once, not per request. */
+function warnOnce(line: string): void {
+  if (warned.has(line)) return
+  warned.add(line)
+  console.warn(line)
+}
+
 /**
  * Parse a JSON array-of-strings env var. Returns null when unset, malformed,
  * or not an array of strings, so callers can fall back deliberately rather
@@ -58,12 +67,10 @@ function parseOriginList(
     if (Array.isArray(parsed) && parsed.every((o) => typeof o === 'string')) {
       return parsed.length > 0 ? parsed : null
     }
-    console.warn(
-      `[oauth/cimd] ${varName} is not a JSON array of strings; ignoring`,
-    )
+    warnOnce(`[oauth/cimd] ${varName} is not a JSON array of strings; ignoring`)
     return null
   } catch {
-    console.warn(`[oauth/cimd] ${varName} is not valid JSON; ignoring`)
+    warnOnce(`[oauth/cimd] ${varName} is not valid JSON; ignoring`)
     return null
   }
 }
@@ -126,9 +133,7 @@ export function getCimdTestOrigins(): Array<string> {
   if (!raw) return []
 
   if (process.env.NODE_ENV === 'production') {
-    console.warn(
-      '[oauth/cimd] CIMD_TEST_ORIGINS is set but ignored in production',
-    )
+    warnOnce('[oauth/cimd] CIMD_TEST_ORIGINS is set but ignored in production')
     return []
   }
 

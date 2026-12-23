@@ -10,8 +10,8 @@
 //
 // Minting needs the collab JWT, which /api/collab-token issues to the MCP
 // confidential client. Start the dev server with MCP_CLIENT_SECRET set and
-// export the same value for this run (default: e2e-mcp-secret), e.g.
-//   MCP_CLIENT_SECRET=e2e-mcp-secret bun run dev
+// export the same value for this run (default: e2e-mcp-secret-0123456789abcdefgh), e.g.
+//   MCP_CLIENT_SECRET=e2e-mcp-secret-0123456789abcdefgh bun run dev
 //   bun run test:e2e e2e/board-render.spec.ts
 // Both boards are seeded by e2e/seed-render.ts.
 import { execFileSync } from 'node:child_process'
@@ -21,7 +21,8 @@ import { IDS } from './fixtures'
 import type { APIRequestContext, Page } from '@playwright/test'
 
 const MCP_CLIENT_ID = process.env.MCP_CLIENT_ID ?? 'mcp-server'
-const MCP_CLIENT_SECRET = process.env.MCP_CLIENT_SECRET ?? 'e2e-mcp-secret'
+const MCP_CLIENT_SECRET =
+  process.env.MCP_CLIENT_SECRET ?? 'e2e-mcp-secret-0123456789abcdefgh'
 
 // The render page is token-authenticated: prove it needs no session cookie.
 test.use({ storageState: { cookies: [], origins: [] } })

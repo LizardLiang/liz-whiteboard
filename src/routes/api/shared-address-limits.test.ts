@@ -18,7 +18,7 @@ import {
   resetDb,
 } from '@/test/db-helpers'
 
-const SECRET = 'super-secret-test-key-32chars!!'
+const SECRET = 'super-secret-test-key-32chars!!!'
 vi.stubEnv('MCP_CLIENT_ID', 'mcp-server')
 vi.stubEnv('MCP_CLIENT_SECRET', SECRET)
 
@@ -35,11 +35,7 @@ beforeEach(() => {
   quiet = makeUser().id
 })
 
-function mint(
-  address: string,
-  userId: string,
-  secret: string = SECRET,
-): Promise<Response> {
+function post(address: string, body: string): Promise<Response> {
   const { handlers } = (
     CollabTokenRoute.options as unknown as {
       server: {
@@ -54,13 +50,24 @@ function mint(
         'Content-Type': 'application/json',
         'x-liz-peer-ip': address,
       },
-      body: JSON.stringify({
-        client_id: 'mcp-server',
-        client_secret: secret,
-        user_id: userId,
-      }),
+      body,
     }),
   })
+}
+
+function mint(
+  address: string,
+  userId: string,
+  secret: string = SECRET,
+): Promise<Response> {
+  return post(
+    address,
+    JSON.stringify({
+      client_id: 'mcp-server',
+      client_secret: secret,
+      user_id: userId,
+    }),
+  )
 }
 
 async function collabFor(address: string, userId: string): Promise<string> {
@@ -93,6 +100,18 @@ describe('/api/collab-token behind one address', () => {
     expect(statuses.slice(15)).toEqual(Array(25).fill(429))
     expect((await mint(address, quiet)).status).toBe(200)
   })
+
+  // R6-2: a JSON body that is not an object made the handler throw, which the
+  // framework answers 500 and logs, for anyone, without limit.
+  it.each(['null', '5', '"x"', 'true', '[]'])(
+    'answers 400 to the JSON body %s',
+    async (body) => {
+      const res = await post('10.1.0.4', body)
+
+      expect(res.status).toBe(400)
+      expect(await res.json()).toMatchObject({ error: 'invalid_request' })
+    },
+  )
 
   it('refuses an oversized body before reading the secret', async () => {
     const res = await mint('10.1.0.3', 'x'.repeat(70 * 1024))

@@ -13,6 +13,7 @@ import {
   devExposureWarnings,
 } from './src/lib/net/origins'
 import { stampPeerIp } from './src/lib/net/proxy'
+import { assertMcpClientSecretOrExit } from './src/lib/oauth/client-secret'
 import type { Plugin } from 'vite'
 
 /**
@@ -36,6 +37,7 @@ function socketIOPlugin(): Plugin {
       // A hostname listed as both http and https fails the dev server too, not
       // only server.dev.ts.
       assertDeploymentOriginsOrExit('vite')
+      assertMcpClientSecretOrExit('vite')
       const { host, allowedHosts } = viteDevServer.config.server
       for (const warning of devExposureWarnings({ host, allowedHosts })) {
         console.warn(`[vite] WARNING: ${warning}`)

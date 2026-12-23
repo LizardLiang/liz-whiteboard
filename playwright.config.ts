@@ -72,7 +72,8 @@ function slotServer(i: number) {
       // No file watching: a source edit mid-run must not reload pages.
       E2E_FREEZE_SOURCE: '1',
       // board-render.spec.ts reads the same variable, default included.
-      MCP_CLIENT_SECRET: process.env.MCP_CLIENT_SECRET ?? 'e2e-mcp-secret',
+      MCP_CLIENT_SECRET:
+        process.env.MCP_CLIENT_SECRET ?? 'e2e-mcp-secret-0123456789abcdefgh',
       // The vite process (which runs the server functions) loads no dotenv
       // file, so forgot-password.spec.ts needs these set here. Cloudflare's
       // published always-pass test keys (README.md, Configuration).

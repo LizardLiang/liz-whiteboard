@@ -7,7 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   refuseForeignOrigin,
   resetRefusalLog,
+  warnLoginRateLimited,
   warnRefusedOrigin,
+  warnRefusedSocketToken,
+  warnUnreadableServerFn,
 } from './origin-guard'
 import { originRefusedMessage } from './errors'
 
@@ -113,9 +116,7 @@ describe('refuseForeignOrigin', () => {
       origin: 'http://192.168.1.20:3000',
       host: 'app.example',
     })
-    expect(status(lan, { NODE_ENV: 'development' })).toBe(
-      200,
-    )
+    expect(status(lan, { NODE_ENV: 'development' })).toBe(200)
     expect(status(lan, prod())).toBe(403)
   })
 
@@ -239,5 +240,42 @@ describe('the refusal log across module copies and clock steps', () => {
     expect(summary).toContain('http://repeat-0.test x3')
     expect(summary).not.toContain('once.test')
     expect(summary.match(/repeat-\d/g)).toHaveLength(5)
+  })
+})
+
+// R6-2: lines anyone can cause without signing in are few and short.
+describe('lines an anonymous caller can cause', () => {
+  beforeEach(() => {
+    resetRefusalLog()
+  })
+
+  it('writes one line per address for refused logins, however many there are', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const t0 = Date.now()
+    for (let i = 0; i < 500; i++) warnLoginRateLimited('203.0.113.7', t0 + i)
+    expect(warn.mock.calls).toEqual([
+      ['[auth] Login refused: IP rate limit reached (ip=203.0.113.7)'],
+    ])
+  })
+
+  it('writes one short line per kind of refused socket token', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const error = Object.assign(new Error('x'.repeat(50_000)), {
+      code: 'ERR_JWS_INVALID',
+    })
+    for (let i = 0; i < 500; i++) warnRefusedSocketToken(error)
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(String(warn.mock.calls[0][0]).length).toBeLessThan(300)
+  })
+
+  it('writes one short line for unreadable server-function calls', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    for (let i = 0; i < 500; i++) {
+      warnUnreadableServerFn(
+        new Error(`not found for ${'a'.repeat(12_000)}${i}`),
+      )
+    }
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(String(warn.mock.calls[0][0]).length).toBeLessThan(300)
   })
 })

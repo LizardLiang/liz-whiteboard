@@ -15,7 +15,7 @@ if (!MCP_BINARY) throw new Error('Set MCP_BINARY to a built liz-whiteboard-mcp')
 
 const APP_URL = 'http://localhost:4810'
 const MCP_PORT = 4811
-const SECRET = 'e2e-mcp-reset-secret'
+const SECRET = 'e2e-mcp-reset-secret-0123456789abcdef'
 
 // Loaded again in each worker, so the path is fixed for the run.
 process.env.E2E_DB_PATH ??= join(

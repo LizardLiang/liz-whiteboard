@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url'
 // @ts-expect-error — Nitro build output has no type declarations
 import { middleware } from './.output/server/index.mjs'
 import { initializeSocketIO } from './src/routes/api/collaboration'
+import { quietWhenCallerLeaves } from './src/lib/client-gone'
 import { startSanitizeStoredAssets } from './src/lib/canvas-asset/sanitize-stored'
 import { serveStatic } from './src/lib/serve-static'
 import { stampPeerIp } from './src/lib/net/proxy'
@@ -68,6 +69,14 @@ const server = createServer(async (req, res) => {
       return
     }
 
+    // A server-function address with no id makes the framework throw before any
+    // middleware runs: a 500 and an error dump for anyone who asks.
+    if (/^\/_serverFn\/(\/|$)/.test(pathname)) {
+      res.writeHead(404, { 'Content-Type': 'text/plain' })
+      res.end('Not Found')
+      return
+    }
+
     // Bound the request body before anything reads it.
     const verdict = checkBodyLimit(
       req.method ?? 'GET',
@@ -87,7 +96,7 @@ const server = createServer(async (req, res) => {
     // Try serving static files first (bypasses SSR auth)
     const served = await serveStatic(req, res, publicDir)
     if (!served) {
-      await middleware(req, res)
+      await quietWhenCallerLeaves(res, () => middleware(req, res))
     }
   } catch (error) {
     console.error('[server] request failed', req.method, error)

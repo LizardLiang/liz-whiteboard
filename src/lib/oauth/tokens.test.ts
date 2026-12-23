@@ -37,7 +37,7 @@ const config: OAuthConfig = {
   mcpResourceUri: TEST_RESOURCE,
   collabResourceUri: 'http://localhost:3010',
   mcpClientId: 'mcp-server',
-  mcpClientSecret: 'secret',
+  mcpClientSecret: 'secret-secret-secret-secret-secret',
   collabTokenTtl: 120,
   scopes: ['whiteboard'],
   accessTokenTtl: 60, // 1 min in tests (faster expiry checks)

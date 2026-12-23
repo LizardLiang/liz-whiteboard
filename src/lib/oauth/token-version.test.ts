@@ -37,7 +37,7 @@ import { adaptDatabase, db, ensureUserTokenVersionColumn } from '@/db'
 import { getRenderBoardHandler } from '@/lib/render/handlers'
 import { handleCanvasAssetUpload } from '@/lib/canvas-asset/handlers'
 
-const SECRET = 'super-secret-test-key-32chars!!'
+const SECRET = 'super-secret-test-key-32chars!!!'
 vi.stubEnv('MCP_CLIENT_ID', 'mcp-server')
 vi.stubEnv('MCP_CLIENT_SECRET', SECRET)
 

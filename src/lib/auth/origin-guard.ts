@@ -81,14 +81,14 @@ function suppressedSummary(): string {
  * per request cannot grow the log without bound. The first line of the next
  * window says how many the line budget dropped (repeats of a key already logged
  * are not counted). The window rolls forward when the clock steps backwards too.
- * The refusal lines and the /authorize redirect line share this budget, and the
- * summary counts the lines of both kinds.
+ * Every line in this module shares this budget, because anyone can cause one
+ * without signing in, and the summary counts the lines of all kinds.
  */
 function logWithinBudget(key: string, line: string, now: number): void {
   if (now < state.windowStart || now - state.windowStart >= LOG_WINDOW_MS) {
     if (state.suppressed > 0) {
       console.warn(
-        `[auth] ${state.suppressed} more log lines (refusals and /authorize redirects) were not logged in the last ${LOG_WINDOW_MS / 60_000} minutes.${suppressedSummary()}`,
+        `[auth] ${state.suppressed} more log lines (refusals, redirects and failed requests) were not logged in the last ${LOG_WINDOW_MS / 60_000} minutes.${suppressedSummary()}`,
       )
     }
     state.logged.clear()
@@ -137,6 +137,49 @@ export function warnAuthorizeRedirected(
   logWithinBudget(
     `/authorize ${shown}`,
     `[oauth] /authorize reached ${shown}, not the issuer: redirecting to ${target}`,
+    now,
+  )
+}
+
+/** A login refused by the per-address limit, once per window for each address. */
+export function warnLoginRateLimited(
+  ip: string,
+  now: number = Date.now(),
+): void {
+  logWithinBudget(
+    `login-limit ${ip}`,
+    `[auth] Login refused: IP rate limit reached (ip=${ip})`,
+    now,
+  )
+}
+
+/** The name and the start of the message of an error, on one line. */
+function shortError(error: unknown): string {
+  if (!(error instanceof Error)) return 'a value that is not an Error'
+  return `${error.name}: ${JSON.stringify(error.message.slice(0, 200))}`
+}
+
+/** A socket handshake whose token was refused, once per window for each kind of error. */
+export function warnRefusedSocketToken(
+  error: unknown,
+  now: number = Date.now(),
+): void {
+  const { name, code } = (error ?? {}) as { name?: string; code?: string }
+  logWithinBudget(
+    `socket-token ${code ?? name}`,
+    `[collab] JWT auth failed: ${shortError(error)}`,
+    now,
+  )
+}
+
+/** A server-function call whose request could not be read, once per window. */
+export function warnUnreadableServerFn(
+  error: unknown,
+  now: number = Date.now(),
+): void {
+  logWithinBudget(
+    'server-fn-unreadable',
+    `[server-fn] Refused a call whose request could not be read: ${shortError(error)}`,
     now,
   )
 }

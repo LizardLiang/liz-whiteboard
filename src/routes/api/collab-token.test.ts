@@ -24,7 +24,7 @@ import { makeUser, resetDb } from '@/test/db-helpers'
 
 // Stub process.env for the endpoint's config reads.
 const TEST_CLIENT_ID = 'mcp-server'
-const TEST_CLIENT_SECRET = 'super-secret-test-key-32chars!!'
+const TEST_CLIENT_SECRET = 'super-secret-test-key-32chars!!!'
 const TEST_COLLAB_URI = 'http://localhost:3010'
 const TEST_ISSUER = 'http://localhost:3000'
 

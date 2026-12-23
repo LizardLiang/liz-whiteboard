@@ -40,7 +40,7 @@ import {
 } from '@/test/db-helpers'
 import { db } from '@/db'
 
-const SECRET = 'super-secret-test-key-32chars!!'
+const SECRET = 'super-secret-test-key-32chars!!!'
 vi.stubEnv('MCP_CLIENT_ID', 'mcp-server')
 vi.stubEnv('MCP_CLIENT_SECRET', SECRET)
 

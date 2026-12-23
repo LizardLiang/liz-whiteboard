@@ -1,0 +1,125 @@
+// @vitest-environment node
+// src/lib/server-fn-guard.test.ts
+// R6-2: a server-function request the framework cannot read is answered 400,
+// without the error dump the framework writes, and nothing else changes.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { guardServerFnRequest, markServerFnDecoded } from './server-fn-guard'
+import { resetRefusalLog } from '@/lib/auth/origin-guard'
+import { dropConsoleErrors } from '@/lib/drop-console-errors'
+
+const signal = new AbortController().signal
+let errors: ReturnType<typeof vi.fn<(...args: Array<unknown>) => void>>
+let warn: ReturnType<typeof vi.fn<(...args: Array<unknown>) => void>>
+
+beforeEach(() => {
+  resetRefusalLog()
+  errors = vi.fn<(...args: Array<unknown>) => void>()
+  warn = vi.fn<(...args: Array<unknown>) => void>()
+  vi.spyOn(console, 'error').mockImplementation(errors)
+  vi.spyOn(console, 'warn').mockImplementation(warn)
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+/** What the framework does when it cannot decode a request. */
+function frameworkFailure(error: Error): { response: Response } {
+  console.error(error)
+  return { response: new Response('{}', { status: 500 }) }
+}
+
+describe('guardServerFnRequest', () => {
+  it('answers 400 and drops the dump when the request was not decoded', async () => {
+    const answer = await guardServerFnRequest(signal, () =>
+      Promise.resolve(frameworkFailure(new SyntaxError('Unexpected token'))),
+    )
+
+    expect((answer as Response).status).toBe(400)
+    expect(errors).not.toHaveBeenCalled()
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('answers 400 when the framework throws before the function, as for an unknown id', async () => {
+    const answer = await guardServerFnRequest(signal, () =>
+      Promise.reject(new Error('Server function info not found for nope')),
+    )
+
+    expect(answer.status).toBe(400)
+    expect(errors).not.toHaveBeenCalled()
+  })
+
+  it('leaves a failure after the function started as it is, log included', async () => {
+    const failed = { response: new Response('{}', { status: 500 }) }
+
+    const answer = await guardServerFnRequest(signal, () => {
+      markServerFnDecoded()
+      console.error(new Error('a bug'))
+      return Promise.resolve(failed)
+    })
+
+    expect(answer).toBe(failed)
+    expect(errors).toHaveBeenCalledTimes(1)
+    await expect(
+      guardServerFnRequest(signal, () => {
+        markServerFnDecoded()
+        return Promise.reject(new Error('a bug'))
+      }),
+    ).rejects.toThrow('a bug')
+  })
+
+  it("keeps the app's own lines, which start with a text", async () => {
+    await guardServerFnRequest(signal, () => {
+      console.error('[auth] something failed:', new Error('x'))
+      return Promise.resolve({ response: new Response(null) })
+    })
+
+    expect(errors).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not swallow what work left behind by the call logs later', async () => {
+    let later: () => void = () => {}
+    await guardServerFnRequest(signal, () => {
+      const wait = new Promise<void>((resolve) => (later = resolve))
+      void wait.then(() => console.error(new Error('from a timer')))
+      return Promise.resolve({ response: new Response(null) })
+    })
+
+    later()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(errors).toHaveBeenCalledTimes(1)
+  })
+
+  it('passes on the abort of a caller that left', async () => {
+    const gone = new AbortController()
+    gone.abort()
+
+    await expect(
+      guardServerFnRequest(gone.signal, () =>
+        Promise.reject(new Error('aborted')),
+      ),
+    ).rejects.toThrow('aborted')
+  })
+})
+
+describe('dropConsoleErrors', () => {
+  it('drops under an outer and an inner rule, and nothing outside', () => {
+    dropConsoleErrors(
+      (error) => error === 'outer',
+      () =>
+        dropConsoleErrors(
+          (error) => error === 'inner',
+          () => {
+            console.error('outer')
+            console.error('inner')
+            console.error('other')
+          },
+        ),
+    )
+    console.error('outer')
+
+    expect(errors.mock.calls).toEqual([['other'], ['outer']])
+  })
+})

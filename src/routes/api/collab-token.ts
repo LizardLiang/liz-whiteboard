@@ -113,6 +113,18 @@ export const Route = createFileRoute('/api/collab-token')({
             400,
           )
         }
+        // Valid JSON that is not an object (null, a number) has no fields to read.
+        if (
+          typeof rawBody !== 'object' ||
+          rawBody === null ||
+          Array.isArray(rawBody)
+        ) {
+          return collabTokenError(
+            'invalid_request',
+            'The request body must be a JSON object',
+          )
+        }
+
         // ── Type validation ────────────────────────────────────────────────────
         // Prevents Buffer.from(<non-string>) from throwing an uncaught 500 and
         // enforces a predictable contract before any secret comparison.

@@ -14,6 +14,7 @@ import {
   assertDeploymentOriginsOrExit,
   devExposureWarnings,
 } from './src/lib/net/origins'
+import { assertMcpClientSecretOrExit } from './src/lib/oauth/client-secret'
 
 const PORT = socketIoDevPort(process.env)
 
@@ -24,6 +25,7 @@ const httpServer = createServer((_req, res) => {
 })
 
 assertDeploymentOriginsOrExit('socket-io-dev')
+assertMcpClientSecretOrExit('socket-io-dev')
 for (const warning of devExposureWarnings({})) {
   console.warn(`[socket-io-dev] WARNING: ${warning}`)
 }

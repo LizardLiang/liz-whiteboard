@@ -13,6 +13,7 @@
 // authenticated user is not thereby authorised for any particular board.
 
 import { parseSessionCookie, requestSchemeOf } from '@/lib/auth/cookies'
+import { warnRefusedSocketToken } from '@/lib/auth/origin-guard'
 import { validateSessionToken } from '@/lib/auth/session'
 import { validateCollabToken } from '@/lib/oauth/collab-verify'
 import { TokenCheckUnavailableError } from '@/lib/oauth/token-version'
@@ -92,7 +93,7 @@ export async function authenticateSocketHandshake(
         // JWT present but invalid — reject immediately rather than falling
         // through to cookie path. A caller that sends auth.token but has an
         // invalid JWT should not silently succeed via cookie.
-        console.warn('[collab] JWT auth failed:', jwtErr)
+        warnRefusedSocketToken(jwtErr)
         return next(
           new Error(
             jwtErr instanceof TokenCheckUnavailableError

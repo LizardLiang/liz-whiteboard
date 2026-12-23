@@ -215,7 +215,8 @@ export const loginUser = createServerFn({ method: 'POST' })
       refuseConflictingSessionCookies,
       settleSessionCookies,
     } = await import('@/lib/auth/cookies')
-    const { refuseForeignOrigin } = await import('@/lib/auth/origin-guard')
+    const { refuseForeignOrigin, warnLoginRateLimited } =
+      await import('@/lib/auth/origin-guard')
     const { checkCredentials, failureNeedsChallenge } =
       await import('@/lib/auth/login-flow')
     const { checkLoginIpRateLimit } = await import('@/lib/auth/auth-limits')
@@ -233,7 +234,7 @@ export const loginUser = createServerFn({ method: 'POST' })
       // Log it: this refusal returns a normal-looking failure and no cookie,
       // so without a line here it is invisible in the server output. The IP is
       // a network address, not a credential; the email is deliberately absent.
-      console.warn(`[auth] Login refused: IP rate limit reached (ip=${ip})`)
+      warnLoginRateLimited(ip)
       return {
         success: false,
         error: AUTH_ERROR_CODES.RATE_LIMITED,
@@ -293,9 +294,8 @@ export const loginUser = createServerFn({ method: 'POST' })
 export const logoutUser = createServerFn({ method: 'POST' }).handler(
   async () => {
     const { getRequest } = await import('@tanstack/react-start/server')
-    const { appendSetCookies, buildClearCookieHeaders } = await import(
-      '@/lib/auth/cookies'
-    )
+    const { appendSetCookies, buildClearCookieHeaders } =
+      await import('@/lib/auth/cookies')
     const { refuseForeignOrigin } = await import('@/lib/auth/origin-guard')
     const { endSessionFromCookie } = await import('@/lib/auth/logout')
 

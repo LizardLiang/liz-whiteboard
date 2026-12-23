@@ -86,10 +86,7 @@ describe('oauthKeyProblem', () => {
     const { privateKey } = generateKeyPairSync('rsa', { modulusLength: bits })
     const dir = mkdtempSync(join(tmpdir(), 'lzr27-'))
     const file = join(dir, 'short.pem')
-    writeFileSync(
-      file,
-      privateKey.export({ type: 'pkcs8', format: 'pem' }),
-    )
+    writeFileSync(file, privateKey.export({ type: 'pkcs8', format: 'pem' }))
     vi.stubEnv('OAUTH_SIGNING_KEY_FILE', file)
     expect(await oauthKeyProblem()).toMatch(
       new RegExp('^signing key: .*' + bits + '-bit RSA key: use at least 2048'),
@@ -101,11 +98,32 @@ describe('oauthKeyProblem', () => {
     const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
     const dir = mkdtempSync(join(tmpdir(), 'lzr25-'))
     const file = join(dir, 'ok.pem')
-    writeFileSync(
-      file,
-      privateKey.export({ type: 'pkcs8', format: 'pem' }),
-    )
+    writeFileSync(file, privateKey.export({ type: 'pkcs8', format: 'pem' }))
     vi.stubEnv('OAUTH_SIGNING_KEY_FILE', file)
     expect(await oauthKeyProblem()).toBeNull()
+  })
+
+  // R6-1: a short shared secret can be guessed at the speed the server answers.
+  it.each(['x', 'secret', '<shared-with-the-app>', 'k'.repeat(31)])(
+    'refuses the shared secret %j',
+    async (secret) => {
+      vi.stubEnv('MCP_CLIENT_SECRET', secret)
+      expect(await oauthKeyProblem()).toBe(
+        'MCP_CLIENT_SECRET is shorter than 32 characters. Make one with "openssl rand -hex 32" and set the same value on this app and on the MCP server.',
+      )
+    },
+  )
+
+  it.each(['', 'k'.repeat(32), 'k'.repeat(48)])(
+    'accepts the shared secret %j',
+    async (secret) => {
+      vi.stubEnv('MCP_CLIENT_SECRET', secret)
+      expect(await oauthKeyProblem()).toBeNull()
+    },
+  )
+
+  it('counts characters, not UTF-16 units', async () => {
+    vi.stubEnv('MCP_CLIENT_SECRET', '\u{1F511}'.repeat(16))
+    expect(await oauthKeyProblem()).toMatch(/^MCP_CLIENT_SECRET is shorter/)
   })
 })

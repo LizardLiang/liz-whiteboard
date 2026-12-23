@@ -300,6 +300,30 @@ describe('a sign-in overtaken by another device ending its login', () => {
   })
 })
 
+describe('a sign-in whose versions were read before the other login ended', () => {
+  it('signs again, so both of its tokens work', async () => {
+    const laptop = await connect(owner)
+
+    // issueTokens runs up to its first wait, having read the app's version.
+    const pending = issueTokens(
+      {
+        userId: owner,
+        clientId: TRUSTED,
+        scope: 'whiteboard',
+        resource: getOAuthConfig().mcpResourceUri,
+      },
+      getOAuthConfig(),
+      undefined,
+      { voided: () => false },
+    )
+    revokeRefreshToken(laptop.refreshToken, TRUSTED)
+    const login = await pending
+
+    expect(works(login.accessToken)).toBe(true)
+    expect((await refresh(login.refreshToken)).status).toBe(200)
+  })
+})
+
 describe('a renewal overtaken by another device ending its login', () => {
   it('still gives a working access token', async () => {
     const laptop = await connect(owner)

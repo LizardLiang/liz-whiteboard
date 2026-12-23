@@ -35,7 +35,8 @@ const BOARD_URL = `/canvas/${IDS.canvasBoard}`
 const LANDSCAPE = new URL('./fixtures/landscape.png', import.meta.url)
 const PHONE = new URL('./fixtures/phone-screenshot.png', import.meta.url)
 const MCP_CLIENT_ID = process.env.MCP_CLIENT_ID ?? 'mcp-server'
-const MCP_CLIENT_SECRET = process.env.MCP_CLIENT_SECRET ?? 'e2e-mcp-secret'
+const MCP_CLIENT_SECRET =
+  process.env.MCP_CLIENT_SECRET ?? 'e2e-mcp-secret-0123456789abcdefgh'
 
 /** The longest side an inserted picture is scaled down to (world units). */
 const MAX_INSERT_SIDE = 640
