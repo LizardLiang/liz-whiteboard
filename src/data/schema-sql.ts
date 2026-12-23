@@ -250,8 +250,8 @@ CREATE INDEX IF NOT EXISTS "OauthClient_lastAuthorizedAt_idx" ON "OauthClient"("
 -- client for the given scope on the consent screen (src/routes/oauth/consent.tsx)
 -- — /authorize skips re-prompting while the requested scope is covered by
 -- "scope" below (src/lib/oauth/grants.ts). Revoking (src/routes/settings/connections.tsx)
--- deletes this row AND the matching OauthRefreshToken rows so access stops at
--- the next refresh. Trusted/first-party and CIMD clients never get a row here
+-- deletes this row AND the matching OauthRefreshToken rows, and raises the
+-- app's OauthAppVersion, which ends the access tokens already issued. Trusted/first-party and CIMD clients never get a row here
 -- — they auto-approve and never reach the consent branch.
 CREATE TABLE IF NOT EXISTS "OauthGrant" (
     "userId"     TEXT    NOT NULL,

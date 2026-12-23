@@ -156,8 +156,8 @@ const recheck = processShared('socketRecheck', () => ({ inFlight: false }))
 /**
  * Re-check every tracked socket. A socket is cut when:
  *   - its expiry has passed (every socket has one: a cookie session's expiry,
- *     or the 120 s collab-JWT `exp`; an OAuth grant that was revoked stops
- *     minting tokens, so its sockets end at the next expiry);
+ *     or the 120 s collab-JWT `exp`; a revoked app's sockets are also closed by
+ *     the revoke itself, see disconnectApp);
  *   - its browser session row is gone or expired;
  *   - its board no longer exists (deleted directly, or with its folder or
  *     project);

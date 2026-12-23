@@ -69,8 +69,8 @@ export async function listConnectedAppsHandler(
 
 /**
  * Revoke a connected app: deletes the grant AND the matching
- * OauthRefreshToken rows (src/lib/oauth/grants.ts's revokeGrant), so access
- * stops at the next refresh. Idempotent.
+ * OauthRefreshToken rows and ends the tokens already issued
+ * (src/lib/oauth/grants.ts's revokeGrant). Idempotent.
  */
 export async function revokeConnectedAppHandler(
   { user }: AuthContext,
