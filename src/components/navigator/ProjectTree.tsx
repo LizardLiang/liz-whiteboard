@@ -1,7 +1,12 @@
 // src/components/navigator/ProjectTree.tsx
 // Project tree component for hierarchical navigation
 
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  useMutation,
+  useMutationState,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 import {
   Link,
   useNavigate,
@@ -99,6 +104,9 @@ type DialogState =
   | { type: 'editIssueBoard'; id: string; name: string }
   | { type: 'deleteIssueBoard'; id: string; name: string }
 
+/** Shared by the five delete mutations, to read which ids are being deleted. */
+const DELETE_KEY = ['navigator', 'delete']
+
 /**
  * State for the extracted create dialogs
  */
@@ -168,6 +176,14 @@ export function ProjectTree() {
   const dialogStateRef = useRef(dialogState)
   dialogStateRef.current = dialogState
 
+  // The ids whose delete is still running, whichever kind they are.
+  const deletingIds = useMutationState({
+    filters: { mutationKey: DELETE_KEY, status: 'pending' },
+    select: (mutation) => mutation.state.variables,
+  })
+  const isDeleting = (dialog: DialogState) =>
+    'id' in dialog && deletingIds.includes(dialog.id)
+
   // Get current whiteboard/canvas-board ID from URL params
   const activeWhiteboardId =
     'whiteboardId' in params ? params.whiteboardId : undefined
@@ -189,8 +205,9 @@ export function ProjectTree() {
 
   // Mutations
   const createProjectMutation = useMutation({
+    onMutate: () => dialogStateRef.current,
     mutationFn: (data: CreateProject) => createProjectFn({ data }),
-    onSuccess: (data) => {
+    onSuccess: (data, _variables, sentFrom) => {
       if (isUnauthorizedError(data)) {
         toast.error(t('toast.sessionExpired'), {
           description: t('toast.loginAgain'),
@@ -199,7 +216,7 @@ export function ProjectTree() {
       }
       queryClient.invalidateQueries({ queryKey: ['projects'] })
       queryClient.invalidateQueries({ queryKey: ['projects', 'tree'] })
-      closeDialogOf('createProject')
+      closeDialog(sentFrom)
       toast.success(t('navigator.toast.projectCreated'), {
         description: t('toast.createdDesc', { name: data.name }),
       })
@@ -212,9 +229,10 @@ export function ProjectTree() {
   })
 
   const updateProjectMutation = useMutation({
+    onMutate: () => dialogStateRef.current,
     mutationFn: (data: { id: string; data: UpdateProject }) =>
       updateProjectFn({ data }),
-    onSuccess: (data, variables) => {
+    onSuccess: (data, _variables, sentFrom) => {
       if (isUnauthorizedError(data)) {
         toast.error(t('toast.sessionExpired'), {
           description: t('toast.loginAgain'),
@@ -228,10 +246,7 @@ export function ProjectTree() {
         return
       }
       queryClient.invalidateQueries({ queryKey: ['projects'] })
-      // A move sends no name, and has no dialog of its own to close.
-      if (variables.data.name !== undefined) {
-        closeDialogOf('editProject', variables.id)
-      }
+      closeDialog(sentFrom)
       toast.success(t('navigator.toast.projectUpdated'), {
         description: t('toast.updatedDesc', { name: data.name }),
       })
@@ -244,8 +259,10 @@ export function ProjectTree() {
   })
 
   const deleteProjectMutation = useMutation({
+    mutationKey: DELETE_KEY,
+    onMutate: () => dialogStateRef.current,
     mutationFn: (id: string) => deleteProjectFn({ data: id }),
-    onSuccess: (result, deletedId) => {
+    onSuccess: (result, _deletedId, sentFrom) => {
       if (isUnauthorizedError(result)) {
         toast.error(t('toast.sessionExpired'), {
           description: t('toast.loginAgain'),
@@ -259,7 +276,7 @@ export function ProjectTree() {
         return
       }
       queryClient.invalidateQueries({ queryKey: ['projects'] })
-      closeDialogOf('deleteProject', deletedId)
+      closeDialog(sentFrom)
       toast.success(t('navigator.toast.projectDeleted'), {
         description: t('navigator.toast.projectDeletedDesc'),
       })
@@ -272,9 +289,10 @@ export function ProjectTree() {
   })
 
   const updateFolderMutation = useMutation({
+    onMutate: () => dialogStateRef.current,
     mutationFn: (data: { id: string; data: UpdateFolder }) =>
       updateFolderFn({ data }),
-    onSuccess: (data, variables) => {
+    onSuccess: (data, _variables, sentFrom) => {
       if (isUnauthorizedError(data)) {
         toast.error(t('toast.sessionExpired'), {
           description: t('toast.loginAgain'),
@@ -288,10 +306,7 @@ export function ProjectTree() {
         return
       }
       queryClient.invalidateQueries({ queryKey: ['projects'] })
-      // A move sends no name, and has no dialog of its own to close.
-      if (variables.data.name !== undefined) {
-        closeDialogOf('editFolder', variables.id)
-      }
+      closeDialog(sentFrom)
       toast.success(t('navigator.toast.folderUpdated'), {
         description: t('toast.updatedDesc', { name: data.name }),
       })
@@ -304,8 +319,10 @@ export function ProjectTree() {
   })
 
   const deleteFolderMutation = useMutation({
+    mutationKey: DELETE_KEY,
+    onMutate: () => dialogStateRef.current,
     mutationFn: (id: string) => deleteFolderFn({ data: id }),
-    onSuccess: (result, deletedId) => {
+    onSuccess: (result, _deletedId, sentFrom) => {
       if (isUnauthorizedError(result)) {
         toast.error(t('toast.sessionExpired'), {
           description: t('toast.loginAgain'),
@@ -319,7 +336,7 @@ export function ProjectTree() {
         return
       }
       queryClient.invalidateQueries({ queryKey: ['projects'] })
-      closeDialogOf('deleteFolder', deletedId)
+      closeDialog(sentFrom)
       toast.success(t('navigator.toast.folderDeleted'), {
         description: t('navigator.toast.folderDeletedDesc'),
       })
@@ -332,9 +349,10 @@ export function ProjectTree() {
   })
 
   const updateWhiteboardMutation = useMutation({
+    onMutate: () => dialogStateRef.current,
     mutationFn: (data: { id: string; data: UpdateWhiteboard }) =>
       updateWhiteboardFn({ data }),
-    onSuccess: (data, variables) => {
+    onSuccess: (data, _variables, sentFrom) => {
       if (isUnauthorizedError(data)) {
         toast.error(t('toast.sessionExpired'), {
           description: t('toast.loginAgain'),
@@ -343,10 +361,7 @@ export function ProjectTree() {
       }
       queryClient.invalidateQueries({ queryKey: ['projects'] })
       queryClient.invalidateQueries({ queryKey: ['whiteboard'] })
-      // A move sends no name, and has no dialog of its own to close.
-      if (variables.data.name !== undefined) {
-        closeDialogOf('editWhiteboard', variables.id)
-      }
+      closeDialog(sentFrom)
       toast.success(t('navigator.toast.whiteboardUpdated'), {
         description: t('toast.updatedDesc', { name: data.name }),
       })
@@ -359,9 +374,11 @@ export function ProjectTree() {
   })
 
   const deleteWhiteboardMutation = useMutation({
+    mutationKey: DELETE_KEY,
+    onMutate: () => dialogStateRef.current,
     mutationFn: (whiteboardId: string) =>
       deleteWhiteboardFn({ data: whiteboardId }),
-    onSuccess: (result, deletedId) => {
+    onSuccess: (result, deletedId, sentFrom) => {
       if (isUnauthorizedError(result)) {
         toast.error(t('toast.sessionExpired'), {
           description: t('toast.loginAgain'),
@@ -369,7 +386,7 @@ export function ProjectTree() {
         return
       }
       queryClient.invalidateQueries({ queryKey: ['projects'] })
-      closeDialogOf('deleteWhiteboard', deletedId)
+      closeDialog(sentFrom)
       toast.success(t('navigator.toast.whiteboardDeleted'), {
         description: t('navigator.toast.whiteboardDeletedDesc'),
       })
@@ -386,9 +403,10 @@ export function ProjectTree() {
   })
 
   const updateCanvasBoardMutation = useMutation({
+    onMutate: () => dialogStateRef.current,
     mutationFn: (data: { id: string; data: UpdateCanvasBoard }) =>
       updateCanvasBoardFn({ data }),
-    onSuccess: (data, variables) => {
+    onSuccess: (data, _variables, sentFrom) => {
       if (isUnauthorizedError(data)) {
         toast.error(t('toast.sessionExpired'), {
           description: t('toast.loginAgain'),
@@ -396,10 +414,7 @@ export function ProjectTree() {
         return
       }
       queryClient.invalidateQueries({ queryKey: ['projects'] })
-      // A move sends no name, and has no dialog of its own to close.
-      if (variables.data.name !== undefined) {
-        closeDialogOf('editCanvasBoard', variables.id)
-      }
+      closeDialog(sentFrom)
       toast.success(t('navigator.toast.canvasBoardUpdated'), {
         description: t('toast.updatedDesc', { name: data.name }),
       })
@@ -412,9 +427,10 @@ export function ProjectTree() {
   })
 
   const updateIssueBoardMutation = useMutation({
+    onMutate: () => dialogStateRef.current,
     mutationFn: (data: { id: string; data: UpdateIssueBoard }) =>
       updateIssueBoardFn({ data }),
-    onSuccess: (data, variables) => {
+    onSuccess: (data, _variables, sentFrom) => {
       if (isUnauthorizedError(data)) {
         toast.error(t('toast.sessionExpired'), {
           description: t('toast.loginAgain'),
@@ -422,10 +438,7 @@ export function ProjectTree() {
         return
       }
       queryClient.invalidateQueries({ queryKey: ['projects'] })
-      // A move sends no name, and has no dialog of its own to close.
-      if (variables.data.name !== undefined) {
-        closeDialogOf('editIssueBoard', variables.id)
-      }
+      closeDialog(sentFrom)
       toast.success(t('issues.navigator.updated'), {
         description: t('toast.updatedDesc', { name: data.name }),
       })
@@ -438,9 +451,11 @@ export function ProjectTree() {
   })
 
   const deleteIssueBoardMutation = useMutation({
+    mutationKey: DELETE_KEY,
+    onMutate: () => dialogStateRef.current,
     mutationFn: (issueBoardId: string) =>
       deleteIssueBoardFn({ data: issueBoardId }),
-    onSuccess: (result, deletedId) => {
+    onSuccess: (result, deletedId, sentFrom) => {
       if (isUnauthorizedError(result)) {
         toast.error(t('toast.sessionExpired'), {
           description: t('toast.loginAgain'),
@@ -448,7 +463,7 @@ export function ProjectTree() {
         return
       }
       queryClient.invalidateQueries({ queryKey: ['projects'] })
-      closeDialogOf('deleteIssueBoard', deletedId)
+      closeDialog(sentFrom)
       toast.success(t('issues.navigator.deleted'), {
         description: t('issues.navigator.deletedDesc'),
       })
@@ -465,9 +480,11 @@ export function ProjectTree() {
   })
 
   const deleteCanvasBoardMutation = useMutation({
+    mutationKey: DELETE_KEY,
+    onMutate: () => dialogStateRef.current,
     mutationFn: (canvasBoardId: string) =>
       deleteCanvasBoardFn({ data: canvasBoardId }),
-    onSuccess: (result, deletedId) => {
+    onSuccess: (result, deletedId, sentFrom) => {
       if (isUnauthorizedError(result)) {
         toast.error(t('toast.sessionExpired'), {
           description: t('toast.loginAgain'),
@@ -475,7 +492,7 @@ export function ProjectTree() {
         return
       }
       queryClient.invalidateQueries({ queryKey: ['projects'] })
-      closeDialogOf('deleteCanvasBoard', deletedId)
+      closeDialog(sentFrom)
       toast.success(t('navigator.toast.canvasBoardDeleted'), {
         description: t('navigator.toast.canvasBoardDeletedDesc'),
       })
@@ -492,17 +509,20 @@ export function ProjectTree() {
   })
 
   // Helper functions
-  /** Close the dialog of the request that just finished, and no other. */
-  const closeDialogOf = (type: DialogState['type'], id?: string) => {
-    const open = dialogStateRef.current
-    if (open.type !== type || ('id' in open && open.id !== id)) return
-    setDialogState({ type: 'none' })
-    resetForm()
-  }
-
   const resetForm = () => {
     setFormName('')
     setFormDescription('')
+  }
+
+  /**
+   * Close the dialog a finished request was sent from. A dialog opened since,
+   * of any kind, stays; a move is sent with no dialog open and closes none.
+   */
+  const closeDialog = (sentFrom: DialogState | undefined) => {
+    if (!sentFrom || sentFrom.type === 'none') return
+    if (dialogStateRef.current !== sentFrom) return
+    setDialogState({ type: 'none' })
+    resetForm()
   }
 
   const toggleProject = (projectId: string) => {
@@ -1062,7 +1082,7 @@ export function ProjectTree() {
             </Button>
             <Button
               variant="destructive"
-              disabled={deleteProjectMutation.isPending}
+              disabled={isDeleting(dialogState)}
               onClick={() => {
                 if (dialogState.type === 'deleteProject') {
                   deleteProjectMutation.mutate(dialogState.id)
@@ -1163,7 +1183,7 @@ export function ProjectTree() {
             </Button>
             <Button
               variant="destructive"
-              disabled={deleteFolderMutation.isPending}
+              disabled={isDeleting(dialogState)}
               onClick={() => {
                 if (dialogState.type === 'deleteFolder') {
                   deleteFolderMutation.mutate(dialogState.id)
@@ -1268,7 +1288,7 @@ export function ProjectTree() {
             </Button>
             <Button
               variant="destructive"
-              disabled={deleteWhiteboardMutation.isPending}
+              disabled={isDeleting(dialogState)}
               onClick={() => {
                 if (dialogState.type === 'deleteWhiteboard') {
                   deleteWhiteboardMutation.mutate(dialogState.id)
@@ -1371,7 +1391,7 @@ export function ProjectTree() {
             </Button>
             <Button
               variant="destructive"
-              disabled={deleteCanvasBoardMutation.isPending}
+              disabled={isDeleting(dialogState)}
               onClick={() => {
                 if (dialogState.type === 'deleteCanvasBoard') {
                   deleteCanvasBoardMutation.mutate(dialogState.id)
@@ -1472,7 +1492,7 @@ export function ProjectTree() {
             </Button>
             <Button
               variant="destructive"
-              disabled={deleteIssueBoardMutation.isPending}
+              disabled={isDeleting(dialogState)}
               onClick={() => {
                 if (dialogState.type === 'deleteIssueBoard') {
                   deleteIssueBoardMutation.mutate(dialogState.id)

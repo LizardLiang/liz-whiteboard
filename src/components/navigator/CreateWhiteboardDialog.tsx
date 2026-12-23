@@ -6,6 +6,7 @@ import { useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
+import { useDialogOpening } from './use-dialog-opening'
 import type { CreateWhiteboard } from '@/data/schema'
 import { isUnauthorizedError } from '@/lib/auth/errors'
 import { Button } from '@/components/ui/button'
@@ -41,9 +42,12 @@ export function CreateWhiteboardDialog({
   const queryClient = useQueryClient()
   const [name, setName] = useState('')
 
+  const opening = useDialogOpening(open)
+
   const createWhiteboardMutation = useMutation({
     mutationFn: (data: CreateWhiteboard) => createWhiteboardFn({ data }),
-    onSuccess: (whiteboard) => {
+    onMutate: () => opening.current,
+    onSuccess: (whiteboard, _variables, sentFrom) => {
       if (isUnauthorizedError(whiteboard)) {
         toast.error(t('toast.sessionExpired'), {
           description: t('toast.loginAgain'),
@@ -52,8 +56,11 @@ export function CreateWhiteboardDialog({
       }
       queryClient.invalidateQueries({ queryKey: ['projects'] })
       queryClient.invalidateQueries({ queryKey: ['project-page'] })
-      onOpenChange(false)
-      setName('')
+      // Not a dialog opened again while this request ran.
+      if (opening.current === sentFrom) {
+        onOpenChange(false)
+        setName('')
+      }
       toast.success(t('navigator.toast.whiteboardCreated'), {
         description: t('toast.createdDesc', { name: whiteboard.name }),
       })

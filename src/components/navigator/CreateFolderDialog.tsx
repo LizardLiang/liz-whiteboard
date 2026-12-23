@@ -5,6 +5,7 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
+import { useDialogOpening } from './use-dialog-opening'
 import type { CreateFolder } from '@/data/schema'
 import { isForbiddenError, isUnauthorizedError } from '@/lib/auth/errors'
 import { Button } from '@/components/ui/button'
@@ -39,9 +40,12 @@ export function CreateFolderDialog({
   const queryClient = useQueryClient()
   const [name, setName] = useState('')
 
+  const opening = useDialogOpening(open)
+
   const createFolderMutation = useMutation({
     mutationFn: (data: CreateFolder) => createFolderFn({ data }),
-    onSuccess: (folder) => {
+    onMutate: () => opening.current,
+    onSuccess: (folder, _variables, sentFrom) => {
       if (isUnauthorizedError(folder)) {
         toast.error(t('toast.sessionExpired'), {
           description: t('toast.loginAgain'),
@@ -56,8 +60,11 @@ export function CreateFolderDialog({
       }
       queryClient.invalidateQueries({ queryKey: ['projects'] })
       queryClient.invalidateQueries({ queryKey: ['project-page'] })
-      onOpenChange(false)
-      setName('')
+      // Not a dialog opened again while this request ran.
+      if (opening.current === sentFrom) {
+        onOpenChange(false)
+        setName('')
+      }
       toast.success(t('navigator.toast.folderCreated'), {
         description: t('toast.createdDesc', { name: folder.name }),
       })

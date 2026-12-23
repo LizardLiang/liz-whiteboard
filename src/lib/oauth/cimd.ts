@@ -275,7 +275,7 @@ export async function resolveCimdClient(
     : null
 }
 
-/** Whether esolveCimdClient would answer for this URL without a fetch. */
+/** Whether `resolveCimdClient would answer for this URL without a fetch. */
 export function hasCachedOutcome(url: string): boolean {
   return cimdCache.get(url) !== null || failureCache.get(url) !== null
 }

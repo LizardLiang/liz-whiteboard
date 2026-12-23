@@ -6,6 +6,7 @@ import { useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
+import { useDialogOpening } from './use-dialog-opening'
 import type { CreateIssueBoard } from '@/data/schema'
 import { isUnauthorizedError } from '@/lib/auth/errors'
 import { Button } from '@/components/ui/button'
@@ -66,9 +67,12 @@ export function CreateIssueBoardDialog({
   const keyValid = isValidIssueKey(key)
   const keyOwner = usedKeys.find((b) => b.key === key)
 
+  const opening = useDialogOpening(open)
+
   const createIssueBoardMutation = useMutation({
     mutationFn: (data: CreateIssueBoard) => createIssueBoardFn({ data }),
-    onSuccess: (board) => {
+    onMutate: () => opening.current,
+    onSuccess: (board, _variables, sentFrom) => {
       if (isUnauthorizedError(board)) {
         toast.error(t('toast.sessionExpired'), {
           description: t('toast.loginAgain'),
@@ -79,9 +83,12 @@ export function CreateIssueBoardDialog({
       queryClient.invalidateQueries({ queryKey: ['projects', 'tree'] })
       queryClient.invalidateQueries({ queryKey: ['project-page'] })
       queryClient.invalidateQueries({ queryKey: ['issue-board-keys'] })
-      onOpenChange(false)
-      setName('')
-      setTypedKey(null)
+      // Not a dialog opened again while this request ran.
+      if (opening.current === sentFrom) {
+        onOpenChange(false)
+        setName('')
+        setTypedKey(null)
+      }
       toast.success(t('issues.navigator.created'), {
         description: t('toast.createdDesc', { name: board.name }),
       })

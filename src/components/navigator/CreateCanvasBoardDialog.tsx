@@ -12,6 +12,7 @@ import { useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
+import { useDialogOpening } from './use-dialog-opening'
 import type { CreateCanvasBoard } from '@/data/schema'
 import { isUnauthorizedError } from '@/lib/auth/errors'
 import { Button } from '@/components/ui/button'
@@ -47,9 +48,12 @@ export function CreateCanvasBoardDialog({
   const queryClient = useQueryClient()
   const [name, setName] = useState('')
 
+  const opening = useDialogOpening(open)
+
   const createCanvasBoardMutation = useMutation({
     mutationFn: (data: CreateCanvasBoard) => createCanvasBoardFn({ data }),
-    onSuccess: (board) => {
+    onMutate: () => opening.current,
+    onSuccess: (board, _variables, sentFrom) => {
       if (isUnauthorizedError(board)) {
         toast.error(t('toast.sessionExpired'), {
           description: t('toast.loginAgain'),
@@ -59,8 +63,11 @@ export function CreateCanvasBoardDialog({
       queryClient.invalidateQueries({ queryKey: ['projects'] })
       queryClient.invalidateQueries({ queryKey: ['projects', 'tree'] })
       queryClient.invalidateQueries({ queryKey: ['project-page'] })
-      onOpenChange(false)
-      setName('')
+      // Not a dialog opened again while this request ran.
+      if (opening.current === sentFrom) {
+        onOpenChange(false)
+        setName('')
+      }
       toast.success(t('navigator.toast.canvasBoardCreated'), {
         description: t('toast.createdDesc', { name: board.name }),
       })

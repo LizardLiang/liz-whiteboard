@@ -16,7 +16,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { ProjectTree } from './ProjectTree'
 import type * as ReactRouterModule from '@tanstack/react-router'
-import { deleteProjectFn, getProjectsWithTree } from '@/routes/api/projects'
+import {
+  createProjectFn,
+  deleteProjectFn,
+  getProjectsWithTree,
+} from '@/routes/api/projects'
 import { deleteFolderFn } from '@/routes/api/folders'
 import {
   deleteWhiteboardFn,
@@ -89,7 +93,10 @@ const project = {
       issueBoards: [],
     },
   ],
-  whiteboards: [board('wb-1', 'A Whiteboard', 'whiteboard')],
+  whiteboards: [
+    board('wb-1', 'A Whiteboard', 'whiteboard'),
+    board('wb-2', 'Second Whiteboard', 'whiteboard'),
+  ],
   canvasBoards: [board('cv-1', 'A Canvas', 'canvas')],
   issueBoards: [board('is-1', 'An Issue Board', 'issues')],
 }
@@ -111,7 +118,10 @@ function held(fn: unknown) {
   }
 }
 
+let actedOn: Element | null = null
+
 async function openTree() {
+  actedOn = null
   vi.mocked(getProjectsWithTree).mockResolvedValue([project] as never)
   render(
     <QueryClientProvider client={new QueryClient()}>
@@ -128,7 +138,9 @@ async function openTree() {
 async function rowAction(rowName: string, action: string) {
   const row = (await screen.findByText(rowName)).closest('.group')!
   // Another row's column may still be open; wait for this row's own.
-  const previous = screen.queryByTestId('row-actions-column')
+  const previous =
+    row === actedOn ? null : screen.queryByTestId('row-actions-column')
+  actedOn = row
   act(() => {
     fireEvent.pointerEnter(row)
   })
@@ -190,7 +202,73 @@ describe('a request that finishes after its dialog was left', () => {
   })
 })
 
+describe('a request that finishes after the same dialog was reopened', () => {
+  it('a late rename keeps the reopened Rename dialog and its text', async () => {
+    const answer = held(updateWhiteboardFn)
+    await openTree()
+    const first = await rowAction('A Whiteboard', 'Rename')
+    fireEvent.submit(first.querySelector('form')!)
+    fireEvent.click(within(first).getByRole('button', { name: 'Cancel' }))
+    const second = await rowAction('A Whiteboard', 'Rename')
+    fireEvent.change(second.querySelector('input')!, {
+      target: { value: 'Typed again' },
+    })
+
+    await answer({ id: 'wb-1', name: 'A Whiteboard' })
+    await succeeded()
+
+    expect(screen.getByRole('dialog').querySelector('input')!.value).toBe(
+      'Typed again',
+    )
+  })
+
+  it('a late create keeps the reopened Create project dialog', async () => {
+    const answer = held(createProjectFn)
+    await openTree()
+    const openCreate = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Create project' }))
+      return screen.findByRole('dialog')
+    }
+    const first = await openCreate()
+    fireEvent.change(first.querySelector('input')!, {
+      target: { value: 'One' },
+    })
+    fireEvent.submit(first.querySelector('form')!)
+    fireEvent.click(within(first).getByRole('button', { name: 'Cancel' }))
+    const second = await openCreate()
+    fireEvent.change(second.querySelector('input')!, {
+      target: { value: 'Two' },
+    })
+
+    await answer({ id: 'proj-2', name: 'One' })
+    await succeeded()
+
+    expect(screen.getByRole('dialog').querySelector('input')!.value).toBe('Two')
+  })
+})
+
 describe('a delete that is running', () => {
+  it('leaves Delete for another item of the same kind usable', async () => {
+    held(deleteWhiteboardFn)
+    await openTree()
+    const first = await rowAction('A Whiteboard', 'Delete')
+    fireEvent.click(within(first).getByRole('button', { name: 'Delete' }))
+    fireEvent.click(within(first).getByRole('button', { name: 'Cancel' }))
+
+    const other = await rowAction('Second Whiteboard', 'Delete')
+    expect(
+      within(other).getByRole('button', { name: 'Delete' }),
+    ).toHaveProperty('disabled', false)
+    fireEvent.click(within(other).getByRole('button', { name: 'Delete' }))
+    fireEvent.click(within(other).getByRole('button', { name: 'Cancel' }))
+
+    // The first delete is still running, so its own dialog stays locked.
+    const again = await rowAction('A Whiteboard', 'Delete')
+    expect(
+      within(again).getByRole('button', { name: 'Delete' }),
+    ).toHaveProperty('disabled', true)
+  })
+
   it.each([
     ['A Project', deleteProjectFn],
     ['A Folder', deleteFolderFn],
