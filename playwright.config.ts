@@ -107,6 +107,8 @@ export default defineConfig({
     '**/canvas-table-coedit.spec.ts',
     '**/mcp-cimd-open.spec.ts',
     '**/issue-realtime-prod.spec.ts',
+    // Needs the MCP server binary (playwright.mcp-reset.config.ts).
+    '**/password-reset-ends-mcp.spec.ts',
   ],
   globalSetup: './e2e/global-setup.ts',
   timeout: 60_000,
