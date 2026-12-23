@@ -31,7 +31,6 @@ import { _resetTokenRateLimitForTests, handleTokenPost } from './token-endpoint'
 import { handleRevokePost } from './revoke-endpoint'
 import { assertTokenCurrent } from './token-version'
 import type { AuthContext } from '@/lib/auth/middleware'
-import type { GuardedSocket } from '@/lib/auth/socket-registry'
 import {
   _resetSocketRegistryForTests,
   trackSocket,
@@ -174,7 +173,7 @@ function agentSocket(userId: string, appKey: string) {
     emit() {},
     on() {},
   }
-  trackSocket(socket as unknown as GuardedSocket)
+  trackSocket(socket)
   return socket
 }
 
