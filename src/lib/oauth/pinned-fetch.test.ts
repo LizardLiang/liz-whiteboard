@@ -5,6 +5,7 @@
 
 import { createServer } from 'node:http'
 import { createServer as createTlsServer } from 'node:tls'
+import { createServer as createTcpServer } from 'node:net'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resolveCimdClient } from './cimd'
 import { pinnedFetch } from './pinned-fetch'
@@ -110,6 +111,60 @@ describe('pinnedFetch', () => {
 
     await expect(res.text()).rejects.toThrow()
   })
+
+  // Answers after which `node:http` may report neither a response nor an error.
+  // The signal is far off, so only the request itself can end the wait.
+  const UPGRADE = 'Upgrade: x\r\nConnection: Upgrade\r\n'
+  it.each([
+    ['101 with an Upgrade header', `HTTP/1.1 101 Switching\r\n${UPGRADE}\r\n`],
+    ['101 alone', 'HTTP/1.1 101 Switching\r\n\r\n'],
+    ['only 100 Continue', 'HTTP/1.1 100 Continue\r\n\r\n'],
+    ['only 103 Early Hints', 'HTTP/1.1 103 Early Hints\r\n\r\n'],
+    ['nothing at all', ''],
+    ['half a status line', 'HTTP/1.1 2'],
+    ['a status no response can have', 'HTTP/1.1 999 No\r\n\r\n'],
+  ])('is refused when the server sends %s and closes', async (_name, bytes) => {
+    const port = await listen(
+      createTcpServer((socket) => {
+        socket.on('error', () => {})
+        socket.once('data', () => socket.end(bytes))
+      }),
+    )
+
+    await expect(
+      get(`http://pinned.invalid:${port}/`, V4, 60_000),
+    ).rejects.toThrow()
+  })
+
+  it.each([
+    ['101', `HTTP/1.1 101 Switching\r\n${UPGRADE}\r\n`],
+    ['100 Continue', 'HTTP/1.1 100 Continue\r\n\r\n'],
+    ['nothing', ''],
+  ])(
+    'ends at the limit when the server sends %s and stays open',
+    async (_name, bytes) => {
+      const port = await listen(
+        createTcpServer((socket) => {
+          socket.on('error', () => {})
+          socket.once('data', () => socket.write(bytes))
+        }),
+      )
+
+      await expect(
+        get(`http://pinned.invalid:${port}/`, V4, 300),
+      ).rejects.toThrow()
+    },
+  )
+})
+
+describe('a CIMD fetch whose DNS lookup never answers', () => {
+  it('ends at the time limit', async () => {
+    lookupMock.mockReturnValue(new Promise(() => {}))
+
+    await expect(
+      resolveCimdClient('https://slow-dns.example/client.json'),
+    ).resolves.toBeNull()
+  }, 10_000)
 })
 
 describe('a CIMD fetch and a DNS answer that changes', () => {

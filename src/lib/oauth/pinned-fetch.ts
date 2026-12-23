@@ -8,6 +8,7 @@
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { Readable } from 'node:stream'
+import { untilAborted } from './until-aborted'
 import type { LookupFunction } from 'node:net'
 
 export interface PinnedAddress {
@@ -16,7 +17,7 @@ export interface PinnedAddress {
 }
 
 export interface PinnedFetchInit {
-  /** Ends the request and the body read. */
+  /** Ends the request and the body read, whatever state the connection is in. */
   signal: AbortSignal
   headers: Record<string, string>
 }
@@ -40,7 +41,7 @@ export function pinnedFetch(
 ): Promise<Response> {
   const target = new URL(url)
   const send = target.protocol === 'https:' ? httpsRequest : httpRequest
-  return new Promise((resolve, reject) => {
+  const answer = new Promise<Response>((resolve, reject) => {
     const req = send(
       target,
       {
@@ -67,6 +68,14 @@ export function pinnedFetch(
       },
     )
     req.on('error', reject)
+    // A 101 answer is reported as neither a response nor an error.
+    req.on('upgrade', (_res, socket) => {
+      socket.destroy()
+      reject(new Error('the server switched protocols'))
+    })
+    // And whatever else ends the request without one. No-op after an answer.
+    req.on('close', () => reject(new Error('the request ended with no answer')))
     req.end()
   })
+  return untilAborted(answer, signal)
 }

@@ -45,6 +45,7 @@ import {
   isTrustedCimdOrigin,
 } from './cimd-origins'
 import { pinnedFetch } from './pinned-fetch'
+import { untilAborted } from './until-aborted'
 import { checkPublicHost } from './ssrf-guard'
 import type { OAuthClient } from './config'
 
@@ -311,8 +312,20 @@ async function fetchDocument(url: string): Promise<FetchOutcome> {
   // fallback.
   if (!trusted && !isOpenCimdEnabled()) return REFUSED
 
+  // One limit for the whole fetch: the DNS lookup, the answer and the body.
+  // Whatever stalls, this ends, so no request stays in `inFlight`.
+  const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS)
+
   // SSRF guard. A blocked host is never eligible, so it gets no stale fallback.
-  const hostCheck = await checkPublicHost(parsedUrl.hostname, origin)
+  let hostCheck: Awaited<ReturnType<typeof checkPublicHost>>
+  try {
+    hostCheck = await untilAborted(
+      checkPublicHost(parsedUrl.hostname, origin),
+      signal,
+    )
+  } catch {
+    return TRANSIENT
+  }
   if (!hostCheck.allowed) {
     console.warn(
       `[oauth/cimd] Refused client_id=${url} — ${hostCheck.reason ?? 'blocked host'}`,
@@ -324,7 +337,7 @@ async function fetchDocument(url: string): Promise<FetchOutcome> {
   try {
     // Redirects are never followed off the requested origin.
     response = await pinnedFetch(url, hostCheck.addresses ?? [], {
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      signal,
       headers: { Accept: 'application/json' },
     })
   } catch {
@@ -336,7 +349,10 @@ async function fetchDocument(url: string): Promise<FetchOutcome> {
   if (response.status >= 300 && response.status < 400) return TRANSIENT
   if (!response.ok) return TRANSIENT
 
-  const text = await readCappedBody(response, MAX_BODY_BYTES)
+  const text = await untilAborted(
+    readCappedBody(response, MAX_BODY_BYTES),
+    signal,
+  ).catch(() => null)
   if (text === null) return TRANSIENT
 
   let doc: CimdDocument
