@@ -23,7 +23,8 @@ export const issuesEn = {
     startDate: 'Start date',
     dueDate: 'Due date',
   },
-  // Stored as the state names of a new board, in its creator's language.
+  // Stored as the state names of a new board: in its creator's language, or in
+  // English for a board made over the JSON API.
   defaultStates: {
     backlog: 'Backlog',
     todo: 'Todo',

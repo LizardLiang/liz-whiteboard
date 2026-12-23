@@ -1,5 +1,5 @@
-// The six starting states of a new issue board are named in the creator's
-// language, once, at creation.
+// The six starting states of a new issue board are named once, at creation, in
+// the locale given to createIssueBoard, English without one.
 
 import { beforeEach, describe, expect, it } from 'vitest'
 import { createIssueBoard } from './issue-board'

@@ -3,7 +3,8 @@
 
 import { useSyncExternalStore } from 'react'
 
-const PHONE_QUERY = '(max-width: 767.98px)'
+// The same condition as `max-md:`, in rem so both follow the browser font size.
+const PHONE_QUERY = '(width < 48rem)'
 
 function query(): MediaQueryList | null {
   return typeof window.matchMedia === 'function'

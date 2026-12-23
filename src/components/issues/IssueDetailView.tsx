@@ -198,8 +198,9 @@ export function IssueDetailView({
       if (event.defaultPrevented) return
       const k = keymap.current
       const target = event.target as HTMLElement | null
-      // Keys pressed in the navigator drawer are not for the issues behind it.
-      if (target?.closest('[data-testid=navigator-drawer]')) return
+      // While the navigator drawer is open, keys belong to it and to the menus
+      // it opens, which render outside it.
+      if (document.querySelector('[data-testid=navigator-drawer]')) return
       const tag = target?.tagName
       if (
         tag === 'INPUT' ||

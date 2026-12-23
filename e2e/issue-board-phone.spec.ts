@@ -1,7 +1,8 @@
 // e2e/issue-board-phone.spec.ts
 // Issue pages (board and detail) on a phone: the navigator is hidden unless
 // pinned, with the same drawer, pin and unpin controls as whiteboards. From
-// 768 px up the navigator stays docked with neither control.
+// 48rem up (768 px at the default font size) the navigator stays docked with
+// neither control.
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 
@@ -64,6 +65,21 @@ test('phone: the navigator is hidden on issue pages and can be opened, pinned an
   await page.keyboard.press('Escape')
   await expect(drawer).toBeHidden()
 
+  // Nor behind a menu opened from the drawer, which renders outside it.
+  await page.getByRole('button', { name: 'Show project navigator' }).click()
+  await drawer.getByRole('button', { name: /toggle e2e project tree/i }).click()
+  await drawer.getByRole('button', { name: 'New board' }).first().click({
+    force: true,
+  })
+  await expect(page.getByRole('menu')).toBeVisible()
+  await page.getByRole('menu').focus()
+  await page.keyboard.press('c')
+  await expect(page.getByRole('dialog', { name: 'New issue' })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('menu')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(drawer).toBeHidden()
+
   // Detail page.
   await row.click()
   await expect(page).toHaveURL(/\/issues\/[^/]+\/[0-9a-f-]{36}$/)
@@ -114,4 +130,20 @@ test('desktop: issue pages keep the docked navigator, with no drawer or unpin bu
     await page.keyboard.press('[')
     await expect(page.getByTestId('navigator-drawer')).toHaveCount(0)
   }
+})
+
+test('a large browser font moves the phone layout with the stylesheet, so the navigator stays reachable', async ({
+  page,
+}) => {
+  const boardUrl = await createBoard(page)
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('Page.enable')
+  await cdp.send('Page.setFontSizes', { fontSizes: { standard: 24 } })
+  // 48rem is 1152 px at this font size.
+  await page.setViewportSize({ width: 1000, height: 800 })
+  await page.goto(boardUrl)
+  await expect(page.getByTestId('issue-state-section')).toHaveCount(6)
+  await expect(navigator(page)).toHaveCount(0)
+  await page.getByRole('button', { name: 'Show project navigator' }).click()
+  await expect(page.getByTestId('navigator-drawer')).toBeVisible()
 })
