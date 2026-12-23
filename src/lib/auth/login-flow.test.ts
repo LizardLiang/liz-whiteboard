@@ -92,11 +92,13 @@ describe('login challenge instead of lockout', () => {
     expect(await checkCredentials('a@example.com', PASSWORD, PASS)).toEqual({
       ok: true,
       userId: user.id,
+      passwordHash: HASH,
     })
     // Counter reset: no token needed any more.
     expect(await checkCredentials('a@example.com', PASSWORD, CHALLENGE)).toEqual({
       ok: true,
       userId: user.id,
+      passwordHash: HASH,
     })
   })
 
@@ -202,6 +204,7 @@ describe('email case-insensitivity', () => {
     expect(await checkCredentials('mixed@example.com', PASSWORD)).toEqual({
       ok: true,
       userId: user.id,
+      passwordHash: HASH,
     })
   })
 

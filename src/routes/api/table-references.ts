@@ -40,7 +40,7 @@ import {
   formatZodIssue,
   jsonError,
   jsonOk,
-  readJsonBody,
+  readCollabJsonBody,
 } from '@/lib/api-route-helpers'
 import { ALREADY_EXISTS, AlreadyExistsError } from '@/data/already-exists'
 
@@ -96,7 +96,7 @@ export async function handleTableReferenceRequest(
   if ('response' in auth) return auth.response
   const userId = auth.userId
 
-  const read = await readJsonBody(request)
+  const read = await readCollabJsonBody(request)
   if ('response' in read) return read.response
   const rawBody = read.body
   const parsed = bodySchema.safeParse(rawBody)

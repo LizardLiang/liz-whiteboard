@@ -72,7 +72,7 @@ import {
   formatZodIssue,
   jsonError,
   jsonOk,
-  readJsonBody,
+  readCollabJsonBody,
 } from '@/lib/api-route-helpers'
 
 // Rate limiting: 600/60s per IP before auth, 120/60s per JWT subject after (see
@@ -210,7 +210,7 @@ export async function handleMcpLifecycleRequest(
   if ('response' in auth) return auth.response
   const userId = auth.userId
 
-  const read = await readJsonBody(request)
+  const read = await readCollabJsonBody(request)
   if ('response' in read) return read.response
   const rawBody = read.body
   const envelope = envelopeSchema.safeParse(rawBody)

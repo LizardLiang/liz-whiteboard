@@ -264,12 +264,23 @@ export const loginUser = createServerFn({ method: 'POST' })
         message: GENERIC_AUTH_ERROR,
       }
     }
-    const user = { id: result.userId }
-
     // Success: create session, set cookie (failure counter already cleared)
-    await issueSessionCookie(getRequest(), user.id, data.rememberMe)
+    const signedIn = await issueSessionCookie(
+      getRequest(),
+      result.userId,
+      result.passwordHash,
+      data.rememberMe,
+    )
+    // The password was reset while it was compared: it is the old one now.
+    if (!signedIn) {
+      return {
+        success: false,
+        error: 'AUTH_FAILED',
+        message: GENERIC_AUTH_ERROR,
+      }
+    }
 
-    console.log(`[auth] User logged in: ${user.id}`)
+    console.log(`[auth] User logged in: ${result.userId}`)
 
     return { success: true, redirect: '/' }
   })
@@ -437,9 +448,9 @@ export const requestPasswordReset = createServerFn({ method: 'POST' })
 
 /**
  * Set a new password from a valid reset link. Signs the user out everywhere:
- * completePasswordReset deletes every Session and OauthRefreshToken row for
- * the account, and this handler also clears the current browser's own
- * session cookie.
+ * completePasswordReset deletes every Session, OauthRefreshToken and
+ * OauthGrant row of the account, and this handler also clears the current
+ * browser's own session cookie.
  *
  * @requires unauthenticated
  */

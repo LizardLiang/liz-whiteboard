@@ -120,6 +120,13 @@ export function consumePendingConsent(
   return entry
 }
 
+/** Drop the waiting requests of a user (password reset). */
+export function dropPendingConsentFor(userId: string): void {
+  for (const [requestId, entry] of pendingStore) {
+    if (entry.userId === userId) pendingStore.delete(requestId)
+  }
+}
+
 /** Reset the store (for testing only). */
 export function _resetPendingConsentForTests(): void {
   pendingStore.clear()

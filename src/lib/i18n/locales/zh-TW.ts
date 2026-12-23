@@ -35,6 +35,8 @@ export const zhTW: DeepStringRecord<Dictionary> = {
     login: {
       subtitle: '登入您的帳號',
       resetSuccess: '密碼已更新，請使用新密碼登入。',
+      resetAppsRevoked:
+        '您先前授權的應用程式已全部撤銷，下次連線時需重新取得您的同意。',
       emailPlaceholder: 'you@example.com',
       passwordPlaceholder: '您的密碼',
       forgotPassword: '忘記密碼？',

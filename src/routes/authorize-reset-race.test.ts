@@ -44,8 +44,13 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-async function authorize(userId: string): Promise<Response> {
-  const { token } = await createUserSession(userId, false)
+/** A GET /authorize with that user's session, or signed out for null. */
+async function authorize(userId: string | null): Promise<Response> {
+  const headers: Record<string, string> = {}
+  if (userId !== null) {
+    const { token } = await createUserSession(userId, false)
+    headers.cookie = `session_token=${token}`
+  }
   const url = new URL('http://localhost:3000/authorize')
   url.search = new URLSearchParams({
     client_id: DOC_URL,
@@ -59,9 +64,7 @@ async function authorize(userId: string): Promise<Response> {
     GET: (args: { request: Request }) => Promise<Response>
   }
   return handlers.GET({
-    request: new Request(url, {
-      headers: { cookie: `session_token=${token}` },
-    }),
+    request: new Request(url, { headers }),
   })
 }
 
@@ -88,5 +91,30 @@ describe('/authorize and a password reset during the document fetch', () => {
 
     expect(location).toMatch(/^\/login\?/)
     expect(new URL(location!, 'http://x').searchParams.has('code')).toBe(false)
+  })
+
+  it('a reset during the fetch with no approval yet: no consent request', async () => {
+    const user = makeUser()
+    await createResetToken(user.id, `reset-${user.id}`)
+    whileFetching = () => {
+      completePasswordReset(`reset-${user.id}`, 'new-hash')
+    }
+
+    const location = (await authorize(user.id)).headers.get('location')
+
+    expect(location).toMatch(/^\/login\?/)
+  })
+
+  it('fetches nothing for a signed-out request, a trusted origin included', async () => {
+    vi.stubEnv('CIMD_TRUSTED_ORIGINS', JSON.stringify(['https://app.example']))
+    let fetched = 0
+    whileFetching = () => {
+      fetched++
+    }
+
+    const res = await authorize(null)
+
+    expect(res.headers.get('location')).toMatch(/^\/login\?/)
+    expect(fetched).toBe(0)
   })
 })

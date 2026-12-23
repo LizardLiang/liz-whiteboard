@@ -394,6 +394,10 @@ async function handleUntrustedClient(
   const cimdOrigin = isCimdUrl(p.clientId) ? new URL(p.clientId).origin : null
 
   const { createPendingConsent } = await import('@/lib/oauth/pending-consent')
+  // Looking the client up can take seconds: the session is read again before
+  // the request is stored, as in issueCodeAndRedirect.
+  const session = await requireSessionUser(p.request, p.url)
+  if ('redirectResponse' in session) return session.redirectResponse
   const requestId = createPendingConsent({
     clientId: p.clientId,
     clientName: p.clientName,
@@ -467,17 +471,16 @@ export const Route = createFileRoute('/authorize')({
           )
         }
 
-        // ── Resolution ordering (mcp-oauth-open-cimd, 2026-08-19) ──
-        // Resolving an UNTRUSTED CIMD client_id means fetching a URL the
-        // caller chose. Doing that before the session check would let an
-        // ANONYMOUS request drive outbound HTTPS to any host it names. So for
-        // that one case the session is validated first; every other client
-        // (static allowlist, DCR row, trusted CIMD origin) resolves in its
-        // original position, which is what keeps the pre-existing error
-        // Response shapes — pinned by src/routes/authorize.test.ts — identical.
-        const { isUntrustedCimdCandidate } =
+        // ── Resolution ordering (mcp-oauth-open-cimd) ──
+        // Resolving a CIMD client_id that is not cached means fetching a URL
+        // the caller chose. An anonymous request drives no outbound request,
+        // whatever the origin: the session is validated first in that case.
+        // Every other client (static allowlist, DCR row, cached document)
+        // resolves first, which keeps its error Response shapes, pinned by
+        // src/routes/authorize.test.ts.
+        const { needsDocumentFetch } =
           await import('@/lib/oauth/resolve-client')
-        const deferResolution = isUntrustedCimdCandidate(parsed.clientId)
+        const deferResolution = await needsDocumentFetch(parsed.clientId)
 
         let client: OAuthClient
         let user: AuthUser

@@ -115,7 +115,7 @@ export interface ConsentActionResult {
  * client been trusted.
  */
 export async function approveConsentHandler(
-  { user }: AuthContext,
+  { user, session }: AuthContext,
   data: ConsentRequestId,
 ): Promise<ConsentActionResult> {
   // S2 fix: peek + verify userId BEFORE consuming. Consuming first would let
@@ -155,14 +155,19 @@ export async function approveConsentHandler(
   const { getClient, markAuthorized } = await import('./clients')
   const { findClient, getOAuthConfig } = await import('./config')
   const { upsertGrant } = await import('./grants')
+  const { issueAuthCode } = await import('./codes')
+  const { isAuthSessionLive } = await import('@/data/session')
   const { transaction } = await import('@/db')
-  const registered = transaction(() => {
+  // The session is read again here, with no await up to the code being stored:
+  // a password reset or a logout since the sign-in check approves nothing.
+  const outcome = transaction(() => {
+    if (!isAuthSessionLive(session.id, user.id)) return 'signed-out'
     if (
       pending.provenance === 'dcr' &&
       !findClient(pending.clientId, getOAuthConfig()) &&
       !getClient(pending.clientId)
     ) {
-      return false
+      return 'unregistered'
     }
     upsertGrant(
       user.id,
@@ -172,9 +177,16 @@ export async function approveConsentHandler(
       pending.redirectUris,
     )
     markAuthorized(pending.clientId)
-    return true
+    return 'approved'
   })
-  if (!registered) {
+  if (outcome === 'signed-out') {
+    return {
+      success: false,
+      message:
+        'This consent request has expired or is invalid. Please try connecting again from your client.',
+    }
+  }
+  if (outcome === 'unregistered') {
     return {
       success: false,
       message:
@@ -182,7 +194,6 @@ export async function approveConsentHandler(
     }
   }
 
-  const { issueAuthCode } = await import('./codes')
   const config = getOAuthConfig()
 
   const code = issueAuthCode(

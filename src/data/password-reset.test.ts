@@ -246,7 +246,7 @@ describe('completePasswordReset', () => {
     ).run(userId, 'test-client', 'mcp', nowMs())
   }
 
-  it('changes the password hash, clears lockout, voids reset tokens, and revokes sessions/MCP tokens while keeping OauthGrant', async () => {
+  it('changes the password hash, clears lockout, voids reset tokens, and revokes sessions, MCP tokens and app approvals', async () => {
     const user = makeUser({ passwordHash: 'old-hash' })
     db.prepare(
       'UPDATE "User" SET "failedLoginAttempts" = 5, "lockedUntil" = ? WHERE "id" = ?',
@@ -258,6 +258,8 @@ describe('completePasswordReset', () => {
     ).run('sess-1', 'sess-hash', user.id, nowMs() + 3_600_000, nowMs())
     makeOauthRefreshToken(user.id)
     makeOauthGrant(user.id)
+    const other = makeUser()
+    makeOauthGrant(other.id)
 
     expect(completePasswordReset('reset-hash', 'new-hash')).toBe(user.id)
 
@@ -285,10 +287,10 @@ describe('completePasswordReset', () => {
       .get(user.id) as { c: number }
     expect(refreshCount.c).toBe(0)
 
-    // OauthGrant is deliberately left untouched — a reconnect skips consent.
-    const grantCount = db
-      .prepare('SELECT count(*) AS c FROM "OauthGrant" WHERE "userId" = ?')
-      .get(user.id) as { c: number }
-    expect(grantCount.c).toBe(1)
+    // The approvals go too, so a reconnect asks again; other users keep theirs.
+    const grants = db
+      .prepare('SELECT "userId" FROM "OauthGrant"')
+      .all() as Array<{ userId: string }>
+    expect(grants.map((g) => g.userId)).toEqual([other.id])
   })
 })

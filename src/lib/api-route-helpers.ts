@@ -119,21 +119,8 @@ export async function authenticateCollabRequest(
     }
   }
 
-  const { validateCollabToken } = await import('@/lib/oauth/collab-verify')
-  let userId: string
-  try {
-    const payload = await validateCollabToken(token)
-    userId = payload.sub
-  } catch {
-    // The verifier's message names the failing claim; the caller is unauthenticated here.
-    return {
-      response: jsonError(
-        'invalid_token',
-        'The collaboration token is not valid.',
-        401,
-      ),
-    }
-  }
+  const userId = await collabTokenSubject(token)
+  if (userId === null) return { response: invalidToken() }
 
   if (!limits.checkUser(userId)) {
     return {
@@ -146,6 +133,45 @@ export async function authenticateCollabRequest(
     }
   }
   return { userId }
+}
+
+/** The user a collab token names, or null when it is not valid. */
+async function collabTokenSubject(token: string): Promise<string | null> {
+  const { validateCollabToken } = await import('@/lib/oauth/collab-verify')
+  try {
+    return (await validateCollabToken(token)).sub
+  } catch {
+    // The verifier's message names the failing claim; it is never passed on.
+    return null
+  }
+}
+
+/** The answer for a bearer token that is not, or is no longer, valid. */
+export function invalidToken(): Response {
+  return jsonError(
+    'invalid_token',
+    'The collaboration token is not valid.',
+    401,
+  )
+}
+
+/**
+ * Whether the request's bearer token is valid now. A route asks again once the
+ * body has arrived, because the token can expire while it does.
+ */
+export async function bearerStillValid(request: Request): Promise<boolean> {
+  const [, token] = (request.headers.get('authorization') ?? '').split(' ')
+  return !!token && (await collabTokenSubject(token)) !== null
+}
+
+/** `readJsonBody`, refused when the bearer token expired while the body arrived. */
+export async function readCollabJsonBody(
+  request: Request,
+): Promise<{ body: unknown } | { response: Response }> {
+  const read = await readJsonBody(request)
+  if ('response' in read) return read
+  if (!(await bearerStillValid(request))) return { response: invalidToken() }
+  return read
 }
 
 /** The client closed the connection before the whole body arrived. */

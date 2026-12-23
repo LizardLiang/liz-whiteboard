@@ -1195,3 +1195,28 @@ describe('an upload in progress when the role changes', () => {
     expect(attachmentRows()).toBe(0)
   })
 })
+
+describe('an upload in progress when the session is ended', () => {
+  it('stores nothing', async () => {
+    const w = await world()
+    const request = await withSlowBody(
+      upload({
+        cookie: w.cookies.editor,
+        boardId: w.board.id,
+        name: 'a.png',
+        type: 'image/png',
+        bytes: PNG,
+      }),
+      () => {
+        db.prepare('DELETE FROM "Session" WHERE "userId" = ?').run(w.editor.id)
+      },
+    )
+
+    const res = await handleUploadRequest(request)
+
+    expect(res.status).toBe(401)
+    expect(
+      db.prepare('SELECT COUNT(*) AS n FROM "IssueAttachment"').get(),
+    ).toEqual({ n: 0 })
+  })
+})

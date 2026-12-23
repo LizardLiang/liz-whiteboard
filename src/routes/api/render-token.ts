@@ -109,6 +109,15 @@ export async function handleRenderTokenRequest(
   } catch {
     return jsonError('invalid_request', 'Could not parse request body', 400)
   }
+  // Asked again, now that the body is here: the token can expire while it arrives.
+  const { bearerStillValid } = await import('@/lib/api-route-helpers')
+  if (!(await bearerStillValid(request))) {
+    return jsonError(
+      'invalid_token',
+      'The collaboration token is not valid.',
+      401,
+    )
+  }
   const parsed = bodySchema.safeParse(rawBody)
   if (!parsed.success) {
     const issue = parsed.error.issues[0]

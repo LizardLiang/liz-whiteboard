@@ -123,36 +123,15 @@ function notFound(): Response {
 export async function handleCanvasAssetUpload(
   request: Request,
 ): Promise<Response> {
-  const bearer = parseBearer(request)
-  let userId: string
-  if (bearer !== null) {
-    const subject = await bearerSubject(bearer)
-    if (!subject) {
-      return json(
-        {
-          error: 'invalid_token',
-          message: 'The collaboration token is not valid.',
-        },
-        401,
-      )
-    }
-    userId = subject
-  } else {
-    if (!isSameOriginRequest(request)) {
-      return json(
-        { error: 'FORBIDDEN', message: 'Cross-origin uploads are refused.' },
-        403,
-      )
-    }
-    const auth = await getSessionFromCookie(request)
-    if (!auth) {
-      return json(
-        { error: 'UNAUTHENTICATED', message: 'Sign in required.' },
-        401,
-      )
-    }
-    userId = auth.user.id
+  if (parseBearer(request) === null && !isSameOriginRequest(request)) {
+    return json(
+      { error: 'FORBIDDEN', message: 'Cross-origin uploads are refused.' },
+      403,
+    )
   }
+  const uploader = await uploaderOf(request)
+  if (uploader instanceof Response) return uploader
+  const userId = uploader
 
   if (!checkUploadRateLimit(userId)) {
     return tooMany('Too many uploads. Try again in 60 seconds.')
@@ -185,6 +164,28 @@ export async function handleCanvasAssetUpload(
     if (left <= 0) _inFlight.delete(userId)
     else _inFlight.set(userId, left)
   }
+}
+
+/**
+ * The user the upload's bearer token or session cookie names now, or the 401
+ * to send. Asked before the body is read and again before the write.
+ */
+async function uploaderOf(request: Request): Promise<string | Response> {
+  const bearer = parseBearer(request)
+  if (bearer !== null) {
+    const subject = await bearerSubject(bearer)
+    if (subject) return subject
+    return json(
+      {
+        error: 'invalid_token',
+        message: 'The collaboration token is not valid.',
+      },
+      401,
+    )
+  }
+  const auth = await getSessionFromCookie(request)
+  if (auth) return auth.user.id
+  return json({ error: 'UNAUTHENTICATED', message: 'Sign in required.' }, 401)
 }
 
 /** Whether the user is EDITOR or more on the board's project. */
@@ -330,9 +331,13 @@ async function receiveUpload(
     throw error
   }
 
-  // Asked again, now that the body is here: the uploader may have lost the role
-  // while it arrived and was re-encoded.
-  if (!(await mayUpload(userId, boardId))) return notFound()
+  // Asked again, now that the body is here: the session or token may have ended,
+  // or the role may be gone, while it arrived and was re-encoded.
+  const uploader = await uploaderOf(request)
+  if (uploader instanceof Response) return uploader
+  if (uploader !== userId || !(await mayUpload(userId, boardId))) {
+    return notFound()
+  }
 
   const asset = insertCanvasAsset({
     boardId,

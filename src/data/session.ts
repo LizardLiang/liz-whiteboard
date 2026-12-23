@@ -3,7 +3,15 @@
 
 import type { Session } from '@/data/models'
 import { disconnectSession } from '@/lib/auth/socket-registry'
-import { db, genId, insert, mapSession, nowMs, toDbDate } from '@/db'
+import {
+  db,
+  genId,
+  insert,
+  mapSession,
+  nowMs,
+  toDbDate,
+  transaction,
+} from '@/db'
 
 /**
  * Session joined with a minimal user selection (mirrors the Prisma
@@ -47,6 +55,34 @@ export function insertAuthSession(data: {
   return mapSession(
     db.prepare('SELECT * FROM "Session" WHERE "id" = ?').get(id),
   )!
+}
+
+/**
+ * Create the session of a password sign-in, only while the account still has
+ * the password that was compared. Comparing takes time, and a password reset
+ * can land in it. False when the password changed; nothing is written then.
+ */
+export function insertAuthSessionIfPassword(
+  data: { tokenHash: string; userId: string; expiresAt: Date },
+  passwordHash: string,
+): boolean {
+  return transaction(() => {
+    const unchanged = db
+      .prepare('SELECT 1 FROM "User" WHERE "id" = ? AND "passwordHash" = ?')
+      .get(data.userId, passwordHash)
+    if (!unchanged) return false
+    insertAuthSession(data)
+    return true
+  })
+}
+
+/** Whether this session of the user is still stored and unexpired. */
+export function isAuthSessionLive(sessionId: string, userId: string): boolean {
+  return !!db
+    .prepare(
+      'SELECT 1 FROM "Session" WHERE "id" = ? AND "userId" = ? AND "expiresAt" > ?',
+    )
+    .get(sessionId, userId, nowMs())
 }
 
 /**

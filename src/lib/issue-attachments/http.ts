@@ -280,8 +280,11 @@ async function receiveUpload(
   startAttachmentSweep()
   try {
     const bytes = new Uint8Array(await file.arrayBuffer())
-    // Asked again, now that the body is here: the uploader may have lost the
-    // role while it arrived.
+    // Asked again, now that the body is here: the session may have ended, or
+    // the role may be gone, while it arrived.
+    if ((await getSessionFromCookie(request))?.user.id !== userId) {
+      return fail('UNAUTHORIZED', 'Sign in to attach files.', 401)
+    }
     if (!(await mayAttach(userId, boardId))) {
       return fail('FORBIDDEN', FORBIDDEN_UPLOAD, 403)
     }

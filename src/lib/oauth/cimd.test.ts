@@ -493,3 +493,26 @@ describe('resolveCimdClient: fragment client_ids', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 })
+
+describe('the log of untrusted origins stays bounded', () => {
+  it('forgets the oldest origin once 500 others were logged', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    vi.stubGlobal('fetch', (url: string) =>
+      Promise.resolve(
+        jsonResponse({ client_id: url, redirect_uris: ['http://127.0.0.1/'] }),
+      ),
+    )
+    const first = 'https://origin-first.example/client.json'
+    await resolveCimdClient(first)
+    for (let i = 0; i < 500; i++) {
+      await resolveCimdClient(`https://origin-${i}.example/client.json`)
+    }
+    await resolveCimdClient(first)
+
+    const linesFor = log.mock.calls.filter(([line]) =>
+      String(line).includes('origin=https://origin-first.example '),
+    )
+    expect(linesFor).toHaveLength(2)
+    log.mockRestore()
+  })
+})

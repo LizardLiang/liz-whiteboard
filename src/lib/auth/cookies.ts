@@ -22,7 +22,7 @@
 // because a browser would never send a Secure cookie back over plain http.
 
 import { AUTH_ERROR_CODES, SESSION_COOKIE_CONFLICT_MESSAGE } from './errors'
-import { createUserSession, validateSessionToken } from './session'
+import { newSessionSecret, validateSessionToken } from './session'
 import type { SessionCookieConflict } from './errors'
 import type { AuthSession, AuthUser } from './session'
 import type { Scheme } from '@/lib/net/origins'
@@ -33,6 +33,7 @@ import {
   originScheme,
 } from '@/lib/net/origins'
 import { requestPeer, trustedForwardedProto } from '@/lib/net/proxy'
+import { insertAuthSessionIfPassword } from '@/data/session'
 
 /** Cookie name over plain HTTP. */
 const PLAIN_COOKIE = 'session_token'
@@ -495,13 +496,25 @@ export async function writeSessionCookie(
 
 /**
  * Sign a user in on the running server function's response: create the
- * session and set its cookie (see writeSessionCookie).
+ * session and set its cookie (see writeSessionCookie). `passwordHash` is the
+ * hash the password was compared with; false, and no session, when the account
+ * has another one by now.
  */
 export async function issueSessionCookie(
   request: Request,
   userId: string,
+  passwordHash: string,
   rememberMe: boolean,
-): Promise<void> {
-  const { token } = await createUserSession(userId, rememberMe)
+): Promise<boolean> {
+  const { token, tokenHash, expiresAt } = newSessionSecret(rememberMe)
+  if (
+    !insertAuthSessionIfPassword(
+      { tokenHash, userId, expiresAt },
+      passwordHash,
+    )
+  ) {
+    return false
+  }
   await writeSessionCookie(request, token, rememberMe)
+  return true
 }

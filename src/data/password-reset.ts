@@ -15,6 +15,7 @@
 import type { PasswordResetToken } from '@/data/models'
 import { db, genId, insert, mapPasswordResetToken, nowMs, transaction } from '@/db'
 import { revokeCodesFor } from '@/lib/oauth/codes'
+import { dropPendingConsentFor } from '@/lib/oauth/pending-consent'
 import { RESET_TOKEN_TTL_MS } from '@/lib/auth/reset-token'
 import { disconnectUser } from '@/lib/auth/socket-registry'
 
@@ -228,9 +229,11 @@ export async function deleteResetTokensOlderThan(ms: number): Promise<void> {
  *     them: login no longer locks accounts)
  *   - voids every unused reset token of the user
  *   - deletes every Session row (signs out every browser session)
- *   - deletes every OauthRefreshToken row (revokes every MCP client;
- *     OauthGrant rows are left untouched, so a reconnect skips consent)
- *   - then drops the user's authorization codes, so none becomes a new login
+ *   - deletes every OauthRefreshToken row (revokes every MCP client)
+ *   - deletes every OauthGrant row, so each app asks for approval again (an
+ *     intruder may have approved one)
+ *   - then drops the user's authorization codes and waiting consent requests,
+ *     so none becomes a new login
  *
  * Deliberately NOT declared `async` (unlike the rest of this data layer) so
  * it can run its statements synchronously inside `transaction()` — the same
@@ -264,10 +267,12 @@ export function completePasswordReset(
     ).run(ts, id)
     db.prepare('DELETE FROM "Session" WHERE "userId" = ?').run(id)
     db.prepare('DELETE FROM "OauthRefreshToken" WHERE "userId" = ?').run(id)
+    db.prepare('DELETE FROM "OauthGrant" WHERE "userId" = ?').run(id)
     return id
   })
   if (userId === null) return null
   revokeCodesFor(userId)
+  dropPendingConsentFor(userId)
   // Every session just died: cut the user's live sockets too.
   disconnectUser(userId)
   return userId

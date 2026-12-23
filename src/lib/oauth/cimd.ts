@@ -23,8 +23,8 @@
 //     literals, internal suffixes, and any host resolving into a private /
 //     loopback / link-local / ULA / CGNAT / multicast range are refused). This
 //     replaces the origin allowlist's former role as the SSRF control.
-//   - No anonymous egress: /authorize defers resolution of an untrusted origin
-//     until the user is authenticated (see isUntrustedCimdCandidate in
+//   - No anonymous egress: /authorize resolves a document that is not cached
+//     only after the user is authenticated (see needsDocumentFetch in
 //     src/lib/oauth/resolve-client.ts).
 //   - Fetch is capped at 5s (AbortSignal.timeout) and the response body is
 //     capped at ~32KB, enforced while streaming (not just after buffering).
@@ -72,9 +72,10 @@ interface CacheEntry<T> {
 }
 
 /**
- * What one fetch of a document produced. `transient` marks a failed or
- * unreadable response (connection error, timeout, status, body). A host that
- * fails the address check, a DNS lookup failure included, is a refusal.
+ * What one fetch of a document produced. `transient` marks a failure that says
+ * nothing about the client: a DNS lookup with no answer, a connection error, a
+ * timeout, a status or an unreadable body. A host that fails the address check
+ * is a refusal.
  */
 type FetchOutcome =
   | { ok: true; client: OAuthClient }
@@ -170,16 +171,19 @@ const failureCache = new BoundedCache<FetchOutcome>(
 const inFlight = new Map<string, Promise<FetchOutcome>>()
 
 /**
- * Origins already logged this process, so a busy untrusted client doesn't
- * flood the log. The point of the log line is discovery — an operator
- * connecting VS Code once needs to see which origin it presented so they can
- * promote it into CIMD_TRUSTED_ORIGINS.
+ * Origins already logged, so a busy untrusted client doesn't flood the log.
+ * The point of the log line is discovery — an operator connecting VS Code once
+ * needs to see which origin it presented so they can promote it into
+ * CIMD_TRUSTED_ORIGINS. Bounded like the other caches: callers name the origin.
  */
-const loggedUntrustedOrigins = new Set<string>()
+const loggedUntrustedOrigins = new BoundedCache<true>(
+  MAX_CACHE_ENTRIES,
+  LAST_KNOWN_GOOD_TTL_MS,
+)
 
 function logUntrustedCimdOrigin(origin: string, clientName: string): void {
-  if (loggedUntrustedOrigins.has(origin)) return
-  loggedUntrustedOrigins.add(origin)
+  if (loggedUntrustedOrigins.get(origin)) return
+  loggedUntrustedOrigins.set(origin, true)
   console.log(
     `[oauth/cimd] Resolved UNVERIFIED client from origin=${origin} name=${JSON.stringify(clientName)} — ` +
       `add this origin to CIMD_TRUSTED_ORIGINS to skip the consent screen for it`,
@@ -271,6 +275,11 @@ export async function resolveCimdClient(
     : null
 }
 
+/** Whether esolveCimdClient would answer for this URL without a fetch. */
+export function hasCachedOutcome(url: string): boolean {
+  return cimdCache.get(url) !== null || failureCache.get(url) !== null
+}
+
 /** Run one fetch per URL at a time, and remember a failure. */
 function fetchOnce(url: string): Promise<FetchOutcome> {
   const running = inFlight.get(url)
@@ -306,13 +315,13 @@ async function fetchDocument(url: string): Promise<FetchOutcome> {
   // fallback.
   if (!trusted && !isOpenCimdEnabled()) return REFUSED
 
-  // SSRF guard. Structural refusal — never eligible, so no stale fallback.
+  // SSRF guard. A blocked host is never eligible, so it gets no stale fallback.
   const hostCheck = await checkPublicHost(parsedUrl.hostname, origin)
   if (!hostCheck.allowed) {
     console.warn(
       `[oauth/cimd] Refused client_id=${url} — ${hostCheck.reason ?? 'blocked host'}`,
     )
-    return REFUSED
+    return hostCheck.temporary ? TRANSIENT : REFUSED
   }
 
   let response: Response

@@ -30,7 +30,7 @@ export const DUMMY_PASSWORD_HASH =
   '$2b$12$i0JEpDz.EqrNtYlsTutaZ.5LtKOdg9Z.5jWg0kjSW5ldM4VBcg45e'
 
 export type CredentialResult =
-  | { ok: true; userId: string }
+  | { ok: true; userId: string; passwordHash: string }
   | { ok: false; reason: 'challenge' }
   | {
       ok: false
@@ -83,6 +83,6 @@ export function checkCredentials(
     }
 
     clearLoginFailures(email)
-    return { ok: true, userId: user.id }
+    return { ok: true, userId: user.id, passwordHash: user.passwordHash }
   })
 }

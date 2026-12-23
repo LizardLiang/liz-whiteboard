@@ -105,6 +105,11 @@ async function completeReset(page: Page, rawToken: string, newPassword: string) 
   await expect(
     page.getByText('Password updated. Log in with your new password.'),
   ).toBeVisible()
+  await expect(
+    page.getByText(
+      'Apps you had approved were removed and will ask for your approval again.',
+    ),
+  ).toBeVisible()
 }
 
 async function loginAsResetUser(page: Page, password: string) {

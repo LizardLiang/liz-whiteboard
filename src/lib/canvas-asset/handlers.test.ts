@@ -900,6 +900,51 @@ describe('an upload in progress when the role changes', () => {
   })
 })
 
+describe('an upload in progress when the right to make it ends', () => {
+  const rows = () =>
+    db.prepare('SELECT COUNT(*) AS n FROM "CanvasAsset"').get()
+
+  it('stores nothing when the session is ended', async () => {
+    const { editor, boardA } = await setup()
+    const request = await withSlowBody(
+      uploadRequest({
+        boardId: boardA.id,
+        bytes: PNG,
+        cookie: await cookieFor(editor.id),
+      }),
+      () => {
+        db.prepare('DELETE FROM "Session" WHERE "userId" = ?').run(editor.id)
+      },
+    )
+
+    const res = await handleCanvasAssetUpload(request)
+
+    expect(res.status).toBe(401)
+    expect(rows()).toEqual({ n: 0 })
+  })
+
+  it('stores nothing when the collab token expires', async () => {
+    const { editor, boardA } = await setup()
+    const request = await withSlowBody(
+      uploadRequest({
+        boardId: boardA.id,
+        bytes: PNG,
+        bearer: await collabToken(editor.id),
+      }),
+      () => {
+        vi.useFakeTimers({ toFake: ['Date'] })
+        vi.setSystemTime(Date.now() + 60 * 60 * 1000)
+      },
+    )
+
+    const res = await handleCanvasAssetUpload(request)
+    vi.useRealTimers()
+
+    expect(res.status).toBe(401)
+    expect(rows()).toEqual({ n: 0 })
+  })
+})
+
 describe('an upload the client abandons', () => {
   it('is answered 400, not thrown', async () => {
     const owner = makeUser()

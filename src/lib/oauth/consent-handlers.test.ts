@@ -12,17 +12,31 @@ import { _resetGrantStoreForTests, getGrant } from './grants'
 import {
   _resetPendingConsentForTests,
   createPendingConsent,
+  peekPendingConsent,
 } from './pending-consent'
 import type { AuthContext } from '@/lib/auth/middleware'
+import { completePasswordReset, createResetToken } from '@/data/password-reset'
+import { insertAuthSession } from '@/data/session'
 import { db } from '@/db'
 import { makeUser, resetDb } from '@/test/db-helpers'
 
 const REDIRECT = 'http://127.0.0.1:19999/callback'
 
+/** The stored session requireAuth would have handed the handler. */
+function sessionOf(userId: string): AuthContext['session'] {
+  const expiresAt = new Date(Date.now() + 3_600_000)
+  const { id } = insertAuthSession({
+    userId,
+    tokenHash: `hash-${userId}`,
+    expiresAt,
+  })
+  return { id, expiresAt }
+}
+
 function ctxFor(userId: string): AuthContext {
   return {
     user: { id: userId, username: 'u', email: `${userId}@example.com` },
-    session: { id: 's', expiresAt: new Date(Date.now() + 3_600_000) },
+    session: sessionOf(userId),
   }
 }
 
@@ -111,5 +125,36 @@ describe('approveConsentHandler (R21-S3)', () => {
 
     expect(result.success).toBe(true)
     expect(getGrant(userId, 'static-app')).not.toBeNull()
+  })
+})
+
+describe('approveConsentHandler and a session that ends', () => {
+  it('a reset that lands after the sign-in check: no grant, no code', async () => {
+    const { id: userId } = makeUser()
+    const client = registerClient({ redirectUris: [REDIRECT] })
+    const requestId = pendingFor(client.clientId, userId)
+    const ctx = ctxFor(userId)
+    await createResetToken(userId, 'reset-hash')
+
+    const approving = approveConsentHandler(ctx, { requestId })
+    completePasswordReset('reset-hash', 'new-hash')
+    const result = await approving
+
+    expect(result.success).toBe(false)
+    expect(result.redirectUrl).toBeUndefined()
+    expect(grantRows()).toBe(0)
+  })
+
+  it('a reset drops the requests still waiting for this user', async () => {
+    const { id: userId } = makeUser()
+    const { id: otherId } = makeUser()
+    const mine = pendingFor('some-app', userId)
+    const theirs = pendingFor('some-app', otherId)
+    await createResetToken(userId, 'reset-hash')
+
+    completePasswordReset('reset-hash', 'new-hash')
+
+    expect(peekPendingConsent(mine)).toBeNull()
+    expect(peekPendingConsent(theirs)).not.toBeNull()
   })
 })

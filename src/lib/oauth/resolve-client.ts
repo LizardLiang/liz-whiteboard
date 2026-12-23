@@ -30,21 +30,19 @@ import type { OAuthClient } from './config'
 // which is ignored in production (src/lib/oauth/cimd-origins.ts).
 
 /**
- * Whether this client_id would trigger an outbound fetch to an origin we do
- * NOT trust. Pure — parses the string and consults config, never touches the
- * network.
+ * Whether resolving this client_id would send an outbound request: a CIMD URL
+ * that may be fetched and is not cached. Never touches the network.
  *
- * /authorize uses this to decide ordering (mcp-oauth-open-cimd): resolving an
- * untrusted origin means fetching a URL an anonymous caller chose, so that
- * fetch must not happen until the session cookie has been validated.
- * Everything else (static allowlist, DCR rows, trusted CIMD origins) keeps
- * resolving in its original position, which is what leaves the existing
- * error-response shapes in src/routes/authorize.test.ts untouched.
+ * /authorize validates the session first in that case, so an anonymous caller
+ * cannot make the server fetch a URL, whatever its origin.
  */
-export function isUntrustedCimdCandidate(clientId: string): boolean {
+export async function needsDocumentFetch(clientId: string): Promise<boolean> {
   if (!clientId || !isCimdUrl(clientId)) return false
-  if (!isOpenCimdEnabled()) return false
-  return !isTrustedCimdOrigin(new URL(clientId).origin)
+  if (!isOpenCimdEnabled() && !isTrustedCimdOrigin(new URL(clientId).origin)) {
+    return false
+  }
+  const { hasCachedOutcome } = await import('./cimd')
+  return !hasCachedOutcome(clientId)
 }
 
 export interface ResolveClientOptions {

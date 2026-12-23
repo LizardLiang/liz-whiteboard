@@ -115,6 +115,8 @@ export interface HostCheckResult {
   allowed: boolean
   /** Human-readable refusal reason; null when allowed. */
   reason: string | null
+  /** The lookup gave no answer, which says nothing about the host. */
+  temporary?: boolean
 }
 
 /**
@@ -151,11 +153,15 @@ export async function checkPublicHost(
   try {
     addresses = await lookup(lower, { all: true })
   } catch {
-    return { allowed: false, reason: 'DNS lookup failed' }
+    return { allowed: false, reason: 'DNS lookup failed', temporary: true }
   }
 
   if (addresses.length === 0) {
-    return { allowed: false, reason: 'DNS returned no addresses' }
+    return {
+      allowed: false,
+      reason: 'DNS returned no addresses',
+      temporary: true,
+    }
   }
 
   // ANY blocked address disqualifies the host. A host that answers with both

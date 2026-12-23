@@ -34,6 +34,8 @@ export const en = {
     login: {
       subtitle: 'Sign in to your account',
       resetSuccess: 'Password updated. Log in with your new password.',
+      resetAppsRevoked:
+        'Apps you had approved were removed and will ask for your approval again.',
       emailPlaceholder: 'you@example.com',
       passwordPlaceholder: 'Your password',
       forgotPassword: 'Forgot password?',

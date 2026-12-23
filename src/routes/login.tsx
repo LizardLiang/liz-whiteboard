@@ -203,7 +203,8 @@ function LoginPage() {
               aria-live="polite"
               className="mb-4 rounded-md bg-green-50 border border-green-200 px-4 py-3 text-sm text-green-800 dark:bg-green-950 dark:border-green-800 dark:text-green-200"
             >
-              {t('auth.login.resetSuccess')}
+              <p>{t('auth.login.resetSuccess')}</p>
+              <p>{t('auth.login.resetAppsRevoked')}</p>
             </div>
           )}
 
