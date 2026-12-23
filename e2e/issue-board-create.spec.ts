@@ -109,17 +109,7 @@ test.describe('Navigator: create, rename, move, and delete an issue board', () =
 
     // Native HTML5 drag-and-drop (draggable + dataTransfer), so
     // Locator.dragTo is the matching driver.
-    // Wait for the move's own server round-trip: the rename toast is still on
-    // screen, so a toast assertion alone can pass before the move finishes, and
-    // the move's onSuccess then resets the dialog state and closes the Delete
-    // dialog opened below.
-    await Promise.all([
-      page.waitForResponse(
-        (res) =>
-          res.request().method() === 'POST' && res.url().includes('_serverFn'),
-      ),
-      renamedBoardLink.dragTo(folderRow),
-    ])
+    await renamedBoardLink.dragTo(folderRow)
     await expect(page.getByText('Issue board updated!').last()).toBeVisible()
 
     // The move landed server-side: expanding the folder shows the board
