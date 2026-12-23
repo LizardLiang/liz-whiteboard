@@ -63,18 +63,19 @@ export function CreateCanvasBoardDialog({
       queryClient.invalidateQueries({ queryKey: ['projects'] })
       queryClient.invalidateQueries({ queryKey: ['projects', 'tree'] })
       queryClient.invalidateQueries({ queryKey: ['project-page'] })
-      // Not a dialog opened again while this request ran.
-      if (opening.current === sentFrom) {
-        onOpenChange(false)
-        setName('')
-      }
       toast.success(t('navigator.toast.canvasBoardCreated'), {
         description: t('toast.createdDesc', { name: board.name }),
       })
-      navigate({
-        to: '/canvas/$boardId',
-        params: { boardId: board.id },
-      })
+      // Closing and moving on would both take away a dialog opened again while
+      // this request ran.
+      if (opening.current === sentFrom) {
+        onOpenChange(false)
+        setName('')
+        navigate({
+          to: '/canvas/$boardId',
+          params: { boardId: board.id },
+        })
+      }
     },
     onError: (error: Error) => {
       toast.error(t('navigator.toast.failCreateCanvasBoard'), {

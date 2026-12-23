@@ -83,19 +83,20 @@ export function CreateIssueBoardDialog({
       queryClient.invalidateQueries({ queryKey: ['projects', 'tree'] })
       queryClient.invalidateQueries({ queryKey: ['project-page'] })
       queryClient.invalidateQueries({ queryKey: ['issue-board-keys'] })
-      // Not a dialog opened again while this request ran.
+      toast.success(t('issues.navigator.created'), {
+        description: t('toast.createdDesc', { name: board.name }),
+      })
+      // Closing and moving on would both take away a dialog opened again while
+      // this request ran.
       if (opening.current === sentFrom) {
         onOpenChange(false)
         setName('')
         setTypedKey(null)
+        navigate({
+          to: '/issues/$boardId',
+          params: { boardId: board.id },
+        })
       }
-      toast.success(t('issues.navigator.created'), {
-        description: t('toast.createdDesc', { name: board.name }),
-      })
-      navigate({
-        to: '/issues/$boardId',
-        params: { boardId: board.id },
-      })
     },
     onError: (error: Error) => {
       toast.error(t('issues.navigator.failCreate'), {

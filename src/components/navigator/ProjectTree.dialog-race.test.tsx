@@ -248,6 +248,20 @@ describe('a request that finishes after the same dialog was reopened', () => {
 })
 
 describe('a delete that is running', () => {
+  it('closes a Delete dialog reopened for the item once it is deleted', async () => {
+    const answer = held(deleteWhiteboardFn)
+    await openTree()
+    const first = await rowAction('A Whiteboard', 'Delete')
+    fireEvent.click(within(first).getByRole('button', { name: 'Delete' }))
+    fireEvent.click(within(first).getByRole('button', { name: 'Cancel' }))
+    await rowAction('A Whiteboard', 'Delete')
+
+    await answer({ success: true })
+    await succeeded()
+
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('leaves Delete for another item of the same kind usable', async () => {
     held(deleteWhiteboardFn)
     await openTree()

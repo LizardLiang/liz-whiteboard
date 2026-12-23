@@ -56,18 +56,19 @@ export function CreateWhiteboardDialog({
       }
       queryClient.invalidateQueries({ queryKey: ['projects'] })
       queryClient.invalidateQueries({ queryKey: ['project-page'] })
-      // Not a dialog opened again while this request ran.
-      if (opening.current === sentFrom) {
-        onOpenChange(false)
-        setName('')
-      }
       toast.success(t('navigator.toast.whiteboardCreated'), {
         description: t('toast.createdDesc', { name: whiteboard.name }),
       })
-      navigate({
-        to: '/whiteboard/$whiteboardId',
-        params: { whiteboardId: whiteboard.id },
-      })
+      // Closing and moving on would both take away a dialog opened again while
+      // this request ran.
+      if (opening.current === sentFrom) {
+        onOpenChange(false)
+        setName('')
+        navigate({
+          to: '/whiteboard/$whiteboardId',
+          params: { whiteboardId: whiteboard.id },
+        })
+      }
     },
     onError: (error: Error) => {
       toast.error(t('navigator.toast.failCreateWhiteboard'), {

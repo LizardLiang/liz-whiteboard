@@ -35,10 +35,9 @@
 //   2. Resolve client_id and validate redirect_uri (exact/loopback match).
 //   3. Check the session_token cookie → resolve current User; redirect to
 //      /login if absent, regardless of trust.
-//      (mcp-oauth-open-cimd: steps 2 and 3 SWAP for a CIMD client_id whose
-//      document is not cached, whatever its origin — resolving one means
-//      fetching a caller-chosen URL, which never happens for an anonymous
-//      request. See the comment at the call site.)
+//      (mcp-oauth-open-cimd: steps 2 and 3 SWAP when resolving the client_id
+//      would fetch a caller-chosen URL, which never happens for an anonymous
+//      request. needsDocumentFetch decides; see the comment at the call site.)
 //   4. Three-way trust gate (see above).
 //   5. Require code_challenge + code_challenge_method=S256.
 //   6. Issue a short-lived authorization code bound to all grant params.

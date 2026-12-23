@@ -28,7 +28,8 @@ vi.mock('@/lib/issue-board/server-functions', () => ({
   listIssueBoardKeysFn: vi.fn(() => Promise.resolve([])),
 }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
-vi.mock('@tanstack/react-router', () => ({ useNavigate: () => vi.fn() }))
+const navigate = vi.hoisted(() => vi.fn())
+vi.mock('@tanstack/react-router', () => ({ useNavigate: () => navigate }))
 
 afterEach(() => {
   cleanup()
@@ -80,5 +81,7 @@ describe('a late create and a reopened dialog', () => {
     await vi.waitFor(() => expect(toast.success).toHaveBeenCalled())
 
     expect(nameInput().value).toBe('Two')
+    // Leaving the page would take the reopened dialog with it.
+    expect(navigate).not.toHaveBeenCalled()
   })
 })
