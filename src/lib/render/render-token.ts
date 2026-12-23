@@ -13,6 +13,7 @@
 //   password reset or a disconnect (src/lib/oauth/token-version.ts).
 
 import { SignJWT } from 'jose'
+import type { AppClaim } from '@/lib/oauth/token-version'
 import { getSigningKeyPair } from '@/lib/oauth/keys'
 import { jwtVerifyWithLeeway } from '@/lib/oauth/jwt-leeway'
 import {
@@ -20,7 +21,6 @@ import {
   appClaims,
   assertTokenCurrent,
 } from '@/lib/oauth/token-version'
-import type { AppClaim } from '@/lib/oauth/token-version'
 
 export const RENDER_TOKEN_AUDIENCE = 'render'
 export const RENDER_TOKEN_TTL_SECONDS = 60
