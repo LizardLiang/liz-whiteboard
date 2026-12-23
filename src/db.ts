@@ -254,6 +254,19 @@ export function addColumnIfMissing(
     database.exec(`ALTER TABLE "${table}" ADD COLUMN "${column}" ${ddl}`)
   }
 }
+// Additive column migration: `User` gained `tokenVersion`
+// (src/lib/oauth/token-version.ts). An existing row starts at 0, the version of
+// every token issued before the column existed. Exported for tests.
+export function ensureUserTokenVersionColumn(database: SqliteDatabase): void {
+  addColumnIfMissing(
+    database,
+    'User',
+    'tokenVersion',
+    'INTEGER NOT NULL DEFAULT 0',
+  )
+}
+ensureUserTokenVersionColumn(db)
+
 // Additive column migration (mcp-oauth-open-cimd, 2026-08-19): OauthGrant
 // gained `clientName` so /settings/connections can render without resolving
 // each client over the network. CREATE TABLE IF NOT EXISTS above is a no-op

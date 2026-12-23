@@ -53,6 +53,7 @@ import {
 import { SignJWT } from 'jose'
 import { getSigningKeyPair } from './keys'
 import { APP_ROWS_WHERE, appKeyFor } from './grants'
+import { TOKEN_VERSION_CLAIM, tokenVersionOf } from './token-version'
 import { getRefreshKey } from './refresh-key'
 import type { OAuthConfig } from './config'
 import { hashOpaqueToken } from '@/lib/auth/opaque-token'
@@ -89,9 +90,12 @@ interface RefreshTokenRow {
   familyCreatedAt: number | null
   /** The app this login belongs to, appKeyFor(clientId); rows are matched by equality on it. */
   appKey: string | null
+  /** The user's token version, read by the same statement as the row. */
+  tokenVersion: number
 }
 
-const ROW_COLUMNS = `tokenHash, familyId, userId, clientId, scope, resource, rotated, rotatedAt, expiresAt, createdAt, gen, superseded, familyCreatedAt, appKey`
+const ROW_COLUMNS = `tokenHash, familyId, userId, clientId, scope, resource, rotated, rotatedAt, expiresAt, createdAt, gen, superseded, familyCreatedAt, appKey,
+  (SELECT "tokenVersion" FROM "User" WHERE "User"."id" = "OauthRefreshToken".userId) AS tokenVersion`
 
 /**
  * How long after a rotation a replay of the superseded token is treated as a
@@ -228,9 +232,18 @@ function sweepExpiredAtMostOncePerMinute(): void {
   lastExpiredSweepAt = now
 }
 
-/** Sign a fresh RS256 access token bound to the given grant attributes. */
+/**
+ * Sign a fresh RS256 access token bound to the given grant attributes.
+ * `tokenVersion` is the one read with the code or refresh token being spent, so
+ * a password reset during the signing still ends the token.
+ */
 async function signAccessToken(
-  params: { userId: string; scope: string; resource: string },
+  params: {
+    userId: string
+    scope: string
+    resource: string
+    tokenVersion: number
+  },
   config: OAuthConfig,
 ): Promise<string> {
   const { kid, privateKey } = await getSigningKeyPair()
@@ -240,6 +253,7 @@ async function signAccessToken(
   return new SignJWT({
     sub: params.userId,
     scope: params.scope,
+    [TOKEN_VERSION_CLAIM]: params.tokenVersion,
   })
     .setProtectedHeader({ alg: 'RS256', kid })
     .setIssuer(config.issuer)
@@ -251,7 +265,10 @@ async function signAccessToken(
 }
 
 async function resultFor(
-  row: Pick<RefreshTokenRow, 'userId' | 'scope' | 'resource'>,
+  row: Pick<
+    RefreshTokenRow,
+    'userId' | 'scope' | 'resource' | 'tokenVersion'
+  >,
   refreshToken: string,
   config: OAuthConfig,
 ): Promise<AccessTokenResult> {
@@ -340,7 +357,9 @@ function presentedToken(
 /**
  * Issue an RS256 access token + refresh token for the given user/grant, and start
  * a new login family for it (the chain row). The caller may choose the family id,
- * so it can record which login a code produced before the row exists.
+ * so it can record which login a code produced before the row exists, and passes
+ * the token version it read when it spent the code (else it is read here, before
+ * anything is awaited).
  */
 export async function issueTokens(
   params: {
@@ -348,12 +367,18 @@ export async function issueTokens(
     clientId: string
     scope: string
     resource: string
+    tokenVersion?: number
   },
   config: OAuthConfig,
   familyId: string = randomUUID(),
 ): Promise<AccessTokenResult> {
   const accessToken = await signAccessToken(
-    { userId: params.userId, scope: params.scope, resource: params.resource },
+    {
+      userId: params.userId,
+      scope: params.scope,
+      resource: params.resource,
+      tokenVersion: params.tokenVersion ?? tokenVersionOf(params.userId),
+    },
     config,
   )
 

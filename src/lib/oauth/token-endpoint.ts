@@ -31,6 +31,7 @@ import { isCimdUrl } from '@/lib/oauth/cimd-origins'
 import { appKeyFor } from '@/lib/oauth/grants'
 import { getSigningKeyPair } from '@/lib/oauth/keys'
 import { getRefreshKey } from '@/lib/oauth/refresh-key'
+import { tokenVersionOf } from '@/lib/oauth/token-version'
 
 export async function handleTokenPost(request: Request): Promise<Response> {
   // Parse form-encoded body (OAuth 2.1 §4.1.3 requires this content-type)
@@ -235,6 +236,10 @@ async function handleAuthCodeGrant(body: URLSearchParams): Promise<Response> {
     return spentCode()
   }
 
+  // Read with the code just spent, before anything is awaited: a password reset
+  // from here on ends the access token.
+  const tokenVersion = tokenVersionOf(authCode.userId)
+
   // Issue tokens. The code learns its family before the row exists, so a replay
   // from here on can end the login.
   const { issueTokens, revokeRefreshFamily } =
@@ -247,6 +252,7 @@ async function handleAuthCodeGrant(body: URLSearchParams): Promise<Response> {
       clientId,
       scope: authCode.scope,
       resource: authCode.resource,
+      tokenVersion,
     },
     config,
     familyId,

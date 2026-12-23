@@ -228,6 +228,8 @@ export async function deleteResetTokensOlderThan(ms: number): Promise<void> {
  *   - zeroes the legacy failedLoginAttempts/lockedUntil columns (nothing reads
  *     them: login no longer locks accounts)
  *   - voids every unused reset token of the user
+ *   - raises the user's token version, which ends every access, collaboration
+ *     and render token already signed (src/lib/oauth/token-version.ts)
  *   - deletes every Session row (signs out every browser session)
  *   - deletes every OauthRefreshToken row (revokes every MCP client)
  *   - deletes every OauthGrant row, so each app asks for approval again (an
@@ -260,7 +262,7 @@ export function completePasswordReset(
     if (!claimed) return null
     const id = claimed.userId
     db.prepare(
-      'UPDATE "User" SET "passwordHash" = ?, "failedLoginAttempts" = 0, "lockedUntil" = NULL, "updatedAt" = ? WHERE "id" = ?',
+      'UPDATE "User" SET "passwordHash" = ?, "tokenVersion" = "tokenVersion" + 1, "failedLoginAttempts" = 0, "lockedUntil" = NULL, "updatedAt" = ? WHERE "id" = ?',
     ).run(newPasswordHash, ts, id)
     db.prepare(
       'UPDATE "PasswordResetToken" SET "usedAt" = ? WHERE "userId" = ? AND "usedAt" IS NULL',

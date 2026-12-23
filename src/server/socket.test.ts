@@ -632,6 +632,7 @@ describe('TC-JWT-01: valid collab JWT in auth.token accepted', () => {
     vi.mocked(validateCollabToken).mockResolvedValue({
       sub: COLLAB_USER_ID,
       exp: COLLAB_EXP,
+      tokenVersion: 0,
     })
     const { socket, nextSpy } = buildJwtSocket({
       authToken: 'valid.collab.jwt',

@@ -7,11 +7,13 @@
 //
 // Validated claims: RS256 algorithm, correct signature, iss == AS issuer,
 // token_use == 'collab', aud contains collabResourceUri, nbf and exp within
-// the clock leeway of jwt-leeway.ts.
+// the clock leeway of jwt-leeway.ts, and token_version still the user's (see
+// token-version.ts).
 
 import { getOAuthConfig } from './config'
 import { getSigningKeyPair } from './keys'
 import { jwtVerifyWithLeeway } from './jwt-leeway'
+import { TOKEN_VERSION_CLAIM, assertTokenVersionCurrent } from './token-version'
 
 /**
  * Claim marking a token as minted by /api/collab-token. OAuth-flow access
@@ -25,6 +27,8 @@ export interface CollabTokenPayload {
   sub: string
   /** JWT expiration (Unix seconds) */
   exp: number
+  /** The user's token version the token was signed under. */
+  tokenVersion: number
 }
 
 /**
@@ -59,5 +63,11 @@ export async function validateCollabToken(
     throw new Error('collab JWT missing exp claim')
   }
 
-  return { sub, exp }
+  // Last, so nothing is awaited between this read and the caller's next step.
+  const tokenVersion = assertTokenVersionCurrent(
+    sub,
+    payload[TOKEN_VERSION_CLAIM],
+  )
+
+  return { sub, exp, tokenVersion }
 }

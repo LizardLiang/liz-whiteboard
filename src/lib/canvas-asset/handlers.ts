@@ -44,6 +44,7 @@ import { getSessionFromCookie } from '@/lib/auth/cookies'
 import { hashOpaqueToken } from '@/lib/auth/opaque-token'
 import { classifyShareDenial } from '@/lib/share/canvas-handlers'
 import { verifyRenderToken } from '@/lib/render/render-token'
+import { TokenCheckUnavailableError } from '@/lib/oauth/token-version'
 import { createFixedWindowRateLimiter } from '@/lib/rate-limit'
 import { isSameOriginRequest } from '@/lib/net/origins'
 
@@ -173,7 +174,16 @@ export async function handleCanvasAssetUpload(
 async function uploaderOf(request: Request): Promise<string | Response> {
   const bearer = parseBearer(request)
   if (bearer !== null) {
-    const subject = await bearerSubject(bearer)
+    let subject: string | null
+    try {
+      subject = await bearerSubject(bearer)
+    } catch (error) {
+      if (!(error instanceof TokenCheckUnavailableError)) throw error
+      return json(
+        { error: 'SERVICE_UNAVAILABLE', message: error.message },
+        503,
+      )
+    }
     if (subject) return subject
     return json(
       {
@@ -210,7 +220,8 @@ async function bearerSubject(token: string): Promise<string | null> {
   const { validateCollabToken } = await import('@/lib/oauth/collab-verify')
   try {
     return (await validateCollabToken(token)).sub
-  } catch {
+  } catch (error) {
+    if (error instanceof TokenCheckUnavailableError) throw error
     return null
   }
 }
@@ -405,8 +416,10 @@ async function mayReadBoard(
           if (hasMinimumRole(role, 'VIEWER')) return true
         }
       }
-    } catch {
-      // A bad, expired or wrong-audience token is simply no access.
+    } catch (error) {
+      // A bad, expired or wrong-audience token is simply no access; a database
+      // that cannot be read is a server error.
+      if (error instanceof TokenCheckUnavailableError) throw error
     }
   }
 

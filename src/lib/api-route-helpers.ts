@@ -119,8 +119,9 @@ export async function authenticateCollabRequest(
     }
   }
 
-  const userId = await collabTokenSubject(token)
-  if (userId === null) return { response: invalidToken() }
+  const subject = await collabTokenSubject(token)
+  if (subject instanceof Response) return { response: subject }
+  const userId = subject.userId
 
   if (!limits.checkUser(userId)) {
     return {
@@ -135,14 +136,27 @@ export async function authenticateCollabRequest(
   return { userId }
 }
 
-/** The user a collab token names, or null when it is not valid. */
-async function collabTokenSubject(token: string): Promise<string | null> {
+/**
+ * The user a collab token names with the token version it carries, or the
+ * response to send: 401 for a token that is not valid, 503 when it could not be
+ * checked.
+ */
+export async function collabTokenSubject(
+  token: string,
+): Promise<{ userId: string; tokenVersion: number } | Response> {
   const { validateCollabToken } = await import('@/lib/oauth/collab-verify')
+  const { TokenCheckUnavailableError } = await import(
+    '@/lib/oauth/token-version'
+  )
   try {
-    return (await validateCollabToken(token)).sub
-  } catch {
+    const { sub, tokenVersion } = await validateCollabToken(token)
+    return { userId: sub, tokenVersion }
+  } catch (error) {
+    if (error instanceof TokenCheckUnavailableError) {
+      return jsonError('temporarily_unavailable', error.message, 503)
+    }
     // The verifier's message names the failing claim; it is never passed on.
-    return null
+    return invalidToken()
   }
 }
 
@@ -156,12 +170,17 @@ export function invalidToken(): Response {
 }
 
 /**
- * Whether the request's bearer token is valid now. A route asks again once the
- * body has arrived, because the token can expire while it does.
+ * Null while the request's bearer token is valid, else the response to send. A
+ * route asks again once the body has arrived, because the token can expire or
+ * be ended while it does.
  */
-export async function bearerStillValid(request: Request): Promise<boolean> {
+export async function bearerRefusal(
+  request: Request,
+): Promise<Response | null> {
   const [, token] = (request.headers.get('authorization') ?? '').split(' ')
-  return !!token && (await collabTokenSubject(token)) !== null
+  if (!token) return invalidToken()
+  const subject = await collabTokenSubject(token)
+  return subject instanceof Response ? subject : null
 }
 
 /** `readJsonBody`, refused when the bearer token expired while the body arrived. */
@@ -170,7 +189,8 @@ export async function readCollabJsonBody(
 ): Promise<{ body: unknown } | { response: Response }> {
   const read = await readJsonBody(request)
   if ('response' in read) return read
-  if (!(await bearerStillValid(request))) return { response: invalidToken() }
+  const refusal = await bearerRefusal(request)
+  if (refusal) return { response: refusal }
   return read
 }
 

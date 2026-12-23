@@ -58,7 +58,7 @@ export interface OAuthConfig {
   collabTokenTtl: number
   /** Supported scopes */
   scopes: Array<string>
-  /** Access token TTL in seconds (default 600 = 10 min) */
+  /** Access token TTL in seconds (default 3600 = 1 hr) */
   accessTokenTtl: number
   /** Refresh token TTL in seconds (default 604800 = 7 days) */
   refreshTokenTtl: number

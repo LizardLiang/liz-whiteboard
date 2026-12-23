@@ -9,11 +9,16 @@
 //     - a collab JWT never verifies here (wrong aud), and
 //     - a render token never opens a socket (collab verifier rejects its aud).
 //   The token names one board and one user. It stores nothing: no DB row to
-//   clean up and nothing to list or revoke. It expires in 60 seconds.
+//   clean up and nothing to list or revoke. It expires in 60 seconds, or at a
+//   password reset (src/lib/oauth/token-version.ts).
 
 import { SignJWT } from 'jose'
 import { getSigningKeyPair } from '@/lib/oauth/keys'
 import { jwtVerifyWithLeeway } from '@/lib/oauth/jwt-leeway'
+import {
+  TOKEN_VERSION_CLAIM,
+  assertTokenVersionCurrent,
+} from '@/lib/oauth/token-version'
 
 export const RENDER_TOKEN_AUDIENCE = 'render'
 export const RENDER_TOKEN_TTL_SECONDS = 60
@@ -38,11 +43,20 @@ export async function signRenderToken(input: {
   sub: string
   kind: RenderBoardKind
   boardId: string
+  /**
+   * The version of the collaboration token that asked, not the current one.
+   * Left out, it is 0, which any account that has reset its password refuses.
+   */
+  tokenVersion?: number
 }): Promise<{ token: string; expiresAt: number }> {
   const { kid, privateKey } = await getSigningKeyPair()
   const now = Math.floor(Date.now() / 1000)
   const exp = now + RENDER_TOKEN_TTL_SECONDS
-  const token = await new SignJWT({ kind: input.kind, boardId: input.boardId })
+  const token = await new SignJWT({
+    kind: input.kind,
+    boardId: input.boardId,
+    [TOKEN_VERSION_CLAIM]: input.tokenVersion ?? 0,
+  })
     .setProtectedHeader({ alg: 'RS256', kid })
     .setSubject(input.sub)
     .setIssuer(issuer())
@@ -82,5 +96,6 @@ export async function verifyRenderToken(
   if (typeof boardId !== 'string' || boardId.length === 0) {
     throw new Error('render token missing boardId claim')
   }
+  assertTokenVersionCurrent(sub, payload[TOKEN_VERSION_CLAIM])
   return { sub, kind, boardId, exp }
 }

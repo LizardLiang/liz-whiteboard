@@ -22,6 +22,9 @@ CREATE TABLE IF NOT EXISTS "User" (
     -- cannot drop columns, so they stay.
     "failedLoginAttempts" INTEGER NOT NULL DEFAULT 0,
     "lockedUntil" DATETIME,
+    -- Raised by a password reset; every token signed for the user carries it
+    -- (src/lib/oauth/token-version.ts).
+    "tokenVersion" INTEGER NOT NULL DEFAULT 0,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" DATETIME NOT NULL
 );

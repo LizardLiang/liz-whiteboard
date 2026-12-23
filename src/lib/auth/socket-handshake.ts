@@ -15,6 +15,7 @@
 import { parseSessionCookie, requestSchemeOf } from '@/lib/auth/cookies'
 import { validateSessionToken } from '@/lib/auth/session'
 import { validateCollabToken } from '@/lib/oauth/collab-verify'
+import { TokenCheckUnavailableError } from '@/lib/oauth/token-version'
 import {
   SERVER_ERROR_HANDSHAKE,
   UNAUTHORIZED_HANDSHAKE,
@@ -90,7 +91,13 @@ export async function authenticateSocketHandshake(
         // through to cookie path. A caller that sends auth.token but has an
         // invalid JWT should not silently succeed via cookie.
         console.warn('[collab] JWT auth failed:', jwtErr)
-        return next(new Error(UNAUTHORIZED_HANDSHAKE))
+        return next(
+          new Error(
+            jwtErr instanceof TokenCheckUnavailableError
+              ? SERVER_ERROR_HANDSHAKE
+              : UNAUTHORIZED_HANDSHAKE,
+          ),
+        )
       }
     }
 

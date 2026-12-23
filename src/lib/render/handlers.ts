@@ -18,14 +18,16 @@ import { findConnectorsByWhiteboard } from '@/data/connector'
 import { findCanvasBoardById } from '@/data/canvas-board'
 import { findCanvasElementsFitted } from '@/lib/canvas-board/group-refit'
 import { verifyRenderToken } from '@/lib/render/render-token'
+import { TokenCheckUnavailableError } from '@/lib/oauth/token-version'
 
 export type RenderDenialReason = 'INVALID' | 'EXPIRED'
 
 /**
  * Resolve a render token into the board data its page draws.
  *
- * Never throws: a bad, expired or unauthorized token resolves to
- * `{ valid: false }` so the page shows an invalid state instead of a crash.
+ * A bad, expired or unauthorized token resolves to `{ valid: false }` so the
+ * page shows an invalid state instead of a crash. A database that cannot be
+ * read throws.
  *
  * The board id and kind come from the verified token EXCLUSIVELY. The role is
  * checked again here, not only at mint time, so a membership removed inside
@@ -37,6 +39,8 @@ export async function getRenderBoardHandler(token: string) {
   try {
     claims = await verifyRenderToken(token)
   } catch (error) {
+    // Not a verdict on the token: let the call fail, so it can be tried again.
+    if (error instanceof TokenCheckUnavailableError) throw error
     const code = (error as { code?: string }).code
     return {
       valid: false as const,

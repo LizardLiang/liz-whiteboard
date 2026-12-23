@@ -74,17 +74,12 @@ export async function handleRenderTokenRequest(
     )
   }
 
-  const { validateCollabToken } = await import('@/lib/oauth/collab-verify')
-  let userId: string
-  try {
-    userId = (await validateCollabToken(token)).sub
-  } catch {
-    return jsonError(
-      'invalid_token',
-      'The collaboration token is not valid.',
-      401,
-    )
-  }
+  const { collabTokenSubject, bearerRefusal } = await import(
+    '@/lib/api-route-helpers'
+  )
+  const subject = await collabTokenSubject(token)
+  if (subject instanceof Response) return subject
+  const { userId, tokenVersion } = subject
 
   if (!checkUserRateLimit(userId)) {
     return jsonError(
@@ -110,14 +105,8 @@ export async function handleRenderTokenRequest(
     return jsonError('invalid_request', 'Could not parse request body', 400)
   }
   // Asked again, now that the body is here: the token can expire while it arrives.
-  const { bearerStillValid } = await import('@/lib/api-route-helpers')
-  if (!(await bearerStillValid(request))) {
-    return jsonError(
-      'invalid_token',
-      'The collaboration token is not valid.',
-      401,
-    )
-  }
+  const refusal = await bearerRefusal(request)
+  if (refusal) return refusal
   const parsed = bodySchema.safeParse(rawBody)
   if (!parsed.success) {
     const issue = parsed.error.issues[0]
@@ -151,7 +140,12 @@ export async function handleRenderTokenRequest(
   }
 
   const { signRenderToken } = await import('@/lib/render/render-token')
-  const signed = await signRenderToken({ sub: userId, kind, boardId })
+  const signed = await signRenderToken({
+    sub: userId,
+    kind,
+    boardId,
+    tokenVersion,
+  })
   return jsonOk({ token: signed.token, expiresAt: signed.expiresAt })
 }
 
