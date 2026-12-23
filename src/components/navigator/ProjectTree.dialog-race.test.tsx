@@ -262,6 +262,20 @@ describe('a delete that is running', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
+  it('a finished delete leaves a dialog about another item open', async () => {
+    const answer = held(deleteWhiteboardFn)
+    await openTree()
+    const first = await rowAction('A Whiteboard', 'Delete')
+    fireEvent.click(within(first).getByRole('button', { name: 'Delete' }))
+    fireEvent.click(within(first).getByRole('button', { name: 'Cancel' }))
+    await rowAction('A Folder', 'Delete')
+
+    await answer({ success: true })
+    await succeeded()
+
+    expect(screen.getByRole('dialog').textContent).toContain('A Folder')
+  })
+
   it('leaves Delete for another item of the same kind usable', async () => {
     held(deleteWhiteboardFn)
     await openTree()
@@ -300,5 +314,26 @@ describe('a delete that is running', () => {
     fireEvent.click(button)
     await answer({ success: true })
     expect(fn).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('creating a project', () => {
+  it('a second press while the first is running sends no second request', async () => {
+    const answer = held(createProjectFn)
+    await openTree()
+    fireEvent.click(screen.getByRole('button', { name: 'Create project' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.change(dialog.querySelector('input')!, {
+      target: { value: 'One' },
+    })
+    const create = within(dialog).getByRole('button', { name: 'Create' })
+
+    fireEvent.click(create)
+    await vi.waitFor(() => expect(create).toHaveProperty('disabled', true))
+    fireEvent.click(create)
+    await answer({ id: 'proj-2', name: 'One' })
+    await succeeded()
+
+    expect(createProjectFn).toHaveBeenCalledTimes(1)
   })
 })

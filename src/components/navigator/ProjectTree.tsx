@@ -1046,7 +1046,14 @@ export function ProjectTree() {
               >
                 {t('common.cancel')}
               </Button>
-              <Button type="submit" disabled={!formName.trim()}>
+              <Button
+                type="submit"
+                disabled={
+                  !formName.trim() ||
+                  (dialogState.type === 'createProject' &&
+                    createProjectMutation.isPending)
+                }
+              >
                 {dialogState.type === 'createProject'
                   ? t('common.create')
                   : t('common.save')}
