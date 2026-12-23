@@ -149,9 +149,8 @@ export async function collabTokenSubject(
     '@/lib/oauth/token-version'
   )
   try {
-    const { sub, tokenVersion, app, issuedAt } =
-      await validateCollabToken(token)
-    return { userId: sub, tokenVersion, app, issuedAt }
+    const { sub, exp: _exp, ...stamp } = await validateCollabToken(token)
+    return { userId: sub, ...stamp }
   } catch (error) {
     if (error instanceof TokenCheckUnavailableError) {
       return jsonError('temporarily_unavailable', error.message, 503)

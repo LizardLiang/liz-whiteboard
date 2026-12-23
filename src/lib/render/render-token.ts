@@ -46,12 +46,13 @@ export async function signRenderToken(input: {
   kind: RenderBoardKind
   boardId: string
   /**
-   * `tokenVersion`, `app` and `issuedAt` are those of the collaboration token
+   * `tokenVersion`, `app`, `appUnchecked` and `issuedAt` are those of the collaboration token
    * that asked, not the current values. Left out, the version is 0, which any
    * account that has reset its password refuses, and the token names no app.
    */
   tokenVersion?: number
   app?: AppClaim
+  appUnchecked?: boolean
   issuedAt?: number
 }): Promise<{ token: string; expiresAt: number }> {
   const { kid, privateKey } = await getSigningKeyPair()
@@ -61,7 +62,7 @@ export async function signRenderToken(input: {
     kind: input.kind,
     boardId: input.boardId,
     [TOKEN_VERSION_CLAIM]: input.tokenVersion ?? 0,
-    ...appClaims(input.app),
+    ...appClaims(input.app, input.appUnchecked),
   })
     .setProtectedHeader({ alg: 'RS256', kid })
     .setSubject(input.sub)

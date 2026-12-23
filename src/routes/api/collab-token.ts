@@ -163,8 +163,8 @@ export const Route = createFileRoute('/api/collab-token')({
         }
 
         // What the access token the MCP server is acting on was signed under.
-        // An older MCP server sends none of it, and gets the user's current
-        // version and a token that names no app.
+        // An older MCP server sends none or only the version, and gets a token
+        // that names no app and that no disconnect is applied to.
         const sentVersion = body.token_version
         const sentAppKey = body.app_key
         const sentAppVersion = body.app_version
@@ -243,7 +243,7 @@ export const Route = createFileRoute('/api/collab-token')({
           sub: user_id,
           token_use: COLLAB_TOKEN_USE,
           [TOKEN_VERSION_CLAIM]: tokenVersion,
-          ...appClaims(app),
+          ...appClaims(app, issuedAt === undefined),
         })
           .setProtectedHeader({ alg: 'RS256', kid })
           .setIssuer(config.issuer)

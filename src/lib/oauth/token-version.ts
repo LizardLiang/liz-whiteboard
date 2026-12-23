@@ -13,9 +13,11 @@
 // claim is version 0, the value everything has until it is first raised, so
 // tokens issued before the claims existed keep working until then.
 //
-// A token with no `app_key` names no app (signed by an app server from before
-// the claim, or for an MCP server from before it). Any disconnect by its user
-// ends it when it was issued no later than that disconnect.
+// A token with no `app_key` names no app (signed before the claim existed). Any
+// disconnect by its user ends it when it was issued no later than that
+// disconnect. A collaboration token minted for an MCP server from before the
+// claims says so (`app_unchecked`): that server keeps one token for all of a
+// user's apps, so no disconnect is applied to it.
 //
 // The liz-whiteboard-mcp server reads the same tables for access tokens.
 
@@ -24,6 +26,7 @@ import { db, nowMs } from '@/db'
 export const TOKEN_VERSION_CLAIM = 'token_version'
 export const APP_KEY_CLAIM = 'app_key'
 export const APP_VERSION_CLAIM = 'app_version'
+export const APP_UNCHECKED_CLAIM = 'app_unchecked'
 
 /** The stored version could not be read: a temporary error, not a bad token. */
 export class TokenCheckUnavailableError extends Error {
@@ -43,6 +46,8 @@ export interface AppClaim {
 export interface TokenStamp {
   tokenVersion: number
   app?: AppClaim
+  /** Minted for an MCP server that names no app: no disconnect applies. */
+  appUnchecked?: boolean
   /** The `iat` claim: what a token with no app claim is compared by. */
   issuedAt: number
 }
@@ -112,7 +117,7 @@ export function isStampCurrent(userId: string, stamp: TokenStamp): boolean {
   if (stamp.app) {
     return stamp.app.version === appVersionOf(userId, stamp.app.key)
   }
-  return !endedByDisconnectSince(userId, stamp.issuedAt)
+  return stamp.appUnchecked || !endedByDisconnectSince(userId, stamp.issuedAt)
 }
 
 /**
@@ -129,6 +134,7 @@ export function assertTokenCurrent(
   const stamp: TokenStamp = {
     tokenVersion: tokenVersion as number,
     issuedAt: typeof claims.iat === 'number' ? claims.iat : 0,
+    ...(claims[APP_UNCHECKED_CLAIM] === true ? { appUnchecked: true } : {}),
     ...(typeof appKey === 'string' && appKey !== ''
       ? { app: { key: appKey, version: appVersion as number } }
       : {}),
@@ -140,8 +146,12 @@ export function assertTokenCurrent(
 }
 
 /** The app claims of a token to be signed. */
-export function appClaims(app: AppClaim | undefined): Record<string, unknown> {
-  return app
-    ? { [APP_KEY_CLAIM]: app.key, [APP_VERSION_CLAIM]: app.version }
-    : {}
+export function appClaims(
+  app: AppClaim | undefined,
+  appUnchecked = false,
+): Record<string, unknown> {
+  if (app) {
+    return { [APP_KEY_CLAIM]: app.key, [APP_VERSION_CLAIM]: app.version }
+  }
+  return appUnchecked ? { [APP_UNCHECKED_CLAIM]: true } : {}
 }

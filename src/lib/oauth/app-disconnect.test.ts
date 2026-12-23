@@ -364,6 +364,18 @@ describe('disconnecting an app', () => {
     })
   })
 
+  // An MCP server from before the app claims names no app and keeps the
+  // collaboration token it was given, for any of the user's apps. A revoke
+  // cannot be applied to it, and must not break the user's other apps.
+  it('leaves a token minted for an older MCP server working', async () => {
+    const res = await mintRequest({ user_id: owner, token_version: 0 })
+    const { token } = (await res.json()) as { token: string }
+
+    await disconnect(owner, TRUSTED)
+
+    expect(await apiStatus(token)).toBe(200)
+  })
+
   it('answers a temporary error when the versions cannot be read', async () => {
     const mine = await connect(owner, TRUSTED)
     const collab = await collabFor(mine.accessToken)
