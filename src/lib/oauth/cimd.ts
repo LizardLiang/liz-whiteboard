@@ -27,7 +27,8 @@
 //     is authenticated (src/routes/authorize.ts).
 //   - Fetch is capped at 5s (AbortSignal.timeout) and the response body is
 //     capped at ~32KB, enforced while streaming (not just after buffering).
-//   - Redirects are NOT followed (`redirect: 'manual'`) — a redirect response
+//   - The connection goes to the checked addresses (./pinned-fetch).
+//   - Redirects are NOT followed — a redirect response
 //     is treated as a failed fetch, so one origin can't bounce the AS into
 //     fetching an arbitrary internal/external URL.
 //   - Self-reference check: the document's `client_id` field MUST equal the
@@ -43,6 +44,7 @@ import {
   isOpenCimdEnabled,
   isTrustedCimdOrigin,
 } from './cimd-origins'
+import { pinnedFetch } from './pinned-fetch'
 import { checkPublicHost } from './ssrf-guard'
 import type { OAuthClient } from './config'
 
@@ -320,9 +322,9 @@ async function fetchDocument(url: string): Promise<FetchOutcome> {
 
   let response: Response
   try {
-    response = await fetch(url, {
+    // Redirects are never followed off the requested origin.
+    response = await pinnedFetch(url, hostCheck.addresses ?? [], {
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-      redirect: 'manual', // never follow redirects off the requested origin
       headers: { Accept: 'application/json' },
     })
   } catch {
@@ -330,8 +332,7 @@ async function fetchDocument(url: string): Promise<FetchOutcome> {
     return TRANSIENT
   }
 
-  // redirect: 'manual' surfaces 3xx responses with their real status instead
-  // of following them — treat any redirect as a failed fetch.
+  // A redirect is a failed fetch.
   if (response.status >= 300 && response.status < 400) return TRANSIENT
   if (!response.ok) return TRANSIENT
 

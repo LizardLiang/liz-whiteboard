@@ -15,6 +15,13 @@ import { _resetKeyPairForTests } from '@/lib/oauth/keys'
 import { makeUser, resetDb } from '@/test/db-helpers'
 
 const lookup = vi.hoisted(() => vi.fn())
+// The network is the stubbed global fetch; pinned-fetch.test.ts covers the
+// real connection.
+vi.mock('@/lib/oauth/pinned-fetch', () => ({
+  pinnedFetch: (url: string, _addresses: unknown, init: RequestInit) =>
+    fetch(url, init),
+}))
+
 vi.mock('node:dns/promises', () => ({ lookup, default: { lookup } }))
 
 vi.stubEnv('OAUTH_ISSUER', 'http://localhost:3000')

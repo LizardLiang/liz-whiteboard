@@ -13,6 +13,13 @@ import { _resetCimdCacheForTests } from '@/lib/oauth/cimd'
 import { upsertGrant } from '@/lib/oauth/grants'
 import { makeUser, resetDb } from '@/test/db-helpers'
 
+// The network is the stubbed global fetch; pinned-fetch.test.ts covers the
+// real connection.
+vi.mock('@/lib/oauth/pinned-fetch', () => ({
+  pinnedFetch: (url: string, _addresses: unknown, init: RequestInit) =>
+    fetch(url, init),
+}))
+
 vi.mock('@/lib/oauth/ssrf-guard', () => ({
   checkPublicHost: () => Promise.resolve({ allowed: true, reason: null }),
   blockedAddressReason: () => null,

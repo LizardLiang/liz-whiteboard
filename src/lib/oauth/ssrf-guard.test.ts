@@ -109,6 +109,21 @@ describe('blockedAddressReason: IPv6 ranges', () => {
   })
 })
 
+describe('blockedAddressReason: IPv6 forms that carry or name a private address', () => {
+  it.each([
+    ['2002:7f00:1::', 'IPv4-in-IPv6 loopback'],
+    ['2002:a00:1::1', 'IPv4-in-IPv6 private'],
+    ['::7f00:1', 'IPv4-compatible'],
+    ['fec0::1', 'site-local'],
+  ])('refuses %s', (address, label) => {
+    expect(blockedAddressReason(address)).toBe(label)
+  })
+
+  it('allows a 6to4 address of a public IPv4 address', () => {
+    expect(blockedAddressReason('2002:808:808::1')).toBeNull()
+  })
+})
+
 describe('checkPublicHost: hostname-shape refusals (no DNS)', () => {
   it('refuses an IPv4 literal host', async () => {
     const result = await checkPublicHost('127.0.0.1', 'https://127.0.0.1')

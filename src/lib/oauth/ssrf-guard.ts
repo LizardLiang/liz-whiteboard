@@ -8,21 +8,14 @@
 // to be explicit. MCP spec 2026-07-28 lists SSRF protection as a hard
 // requirement for any AS that fetches client metadata.
 //
-// TECHNIQUE (tactical plan F3): pre-flight DNS lookup + IP-range denylist.
-// The alternative — resolving once and pinning the connection to the vetted
-// IP — needs a custom fetch dispatcher, which is undici-only; this app runs
-// Node in dev and Bun in prod (oven/bun:1, see Dockerfile), so a
-// dispatcher-based guard would not exist in production. The accepted cost is
-// a DNS-rebinding TOCTOU window between this lookup and fetch's own
-// resolution. Two things bound the payoff: redirects are never followed
-// (`redirect: 'manual'` in cimd.ts) and the document must self-reference the
-// exact URL it was fetched from, so a rebound host cannot vouch for another
-// identity — it can only reveal that something answered.
+// TECHNIQUE: one DNS lookup, an IP-range denylist on every answer, and the
+// fetch connects only to the addresses that passed (./pinned-fetch), so the
+// name is never looked up a second time.
 //
 // REACHABILITY: the CIMD fetch is reachable only after a logged-in session
 // (/authorize) or proof of a known client (/token: a live auth code or
 // refresh token already bound to that client_id). Anonymous requests cannot
-// trigger it, which is what keeps this accepted TOCTOU cost small.
+// trigger it.
 //
 // This module performs DNS only. It never opens a connection.
 
@@ -93,9 +86,18 @@ function blockedV6Reason(ip: string): string | null {
     return reason === null ? null : `IPv4-in-IPv6 ${reason}`
   }
 
+  // 6to4 (2002::/16) carries its IPv4 address in bytes 2 to 5.
+  if (bytes[0] === 0x20 && bytes[1] === 0x02) {
+    const reason = blockedV4Reason(bytes.slice(2, 6).join('.'))
+    return reason === null ? null : `IPv4-in-IPv6 ${reason}`
+  }
+
   if (bytes.every((b) => b === 0)) return 'unspecified'
   if (bytes.slice(0, 15).every((b) => b === 0) && bytes[15] === 1)
     return 'loopback'
+  // ::a.b.c.d, deprecated and never a public host.
+  if (bytes.slice(0, 12).every((b) => b === 0)) return 'IPv4-compatible'
+  if (bytes[0] === 0xfe && (bytes[1] & 0xc0) === 0xc0) return 'site-local'
   if ((bytes[0] & 0xfe) === 0xfc) return 'unique-local'
   if (bytes[0] === 0xfe && (bytes[1] & 0xc0) === 0x80) return 'link-local'
   if (bytes[0] === 0xff) return 'multicast'
@@ -117,6 +119,11 @@ export interface HostCheckResult {
   reason: string | null
   /** The lookup gave no answer, which says nothing about the host. */
   temporary?: boolean
+  /**
+   * The addresses that passed; the connection goes to these. Absent for a
+   * CIMD_TEST_ORIGINS entry, whose name is resolved by the fetch.
+   */
+  addresses?: Array<{ address: string; family: number }>
 }
 
 /**
@@ -149,7 +156,7 @@ export async function checkPublicHost(
     }
   }
 
-  let addresses: Array<{ address: string }>
+  let addresses: Array<{ address: string; family: number }>
   try {
     addresses = await lookup(lower, { all: true })
   } catch {
@@ -174,5 +181,5 @@ export async function checkPublicHost(
     }
   }
 
-  return { allowed: true, reason: null }
+  return { allowed: true, reason: null, addresses }
 }

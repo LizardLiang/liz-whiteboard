@@ -8,6 +8,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // The SSRF guard does real DNS; stub it so unit tests never touch the network.
 // Its own coverage lives in src/lib/oauth/ssrf-guard.test.ts.
 const checkPublicHostMock = vi.fn()
+// The network is the stubbed global fetch; pinned-fetch.test.ts covers the
+// real connection.
+vi.mock('@/lib/oauth/pinned-fetch', () => ({
+  pinnedFetch: (url: string, _addresses: unknown, init: RequestInit) =>
+    fetch(url, init),
+}))
+
 vi.mock('./ssrf-guard', () => ({
   checkPublicHost: (...args: Array<unknown>) => checkPublicHostMock(...args),
   blockedAddressReason: () => null,
