@@ -1,16 +1,23 @@
 // e2e/password-reset-ends-mcp.spec.ts
-// A password reset ends app access at once: the production app server, the real
-// MCP binary and one database (playwright.mcp-reset.config.ts). Both users sign
-// in, connect through /authorize and /token, and call tools. One resets the
-// password. Their very next call is refused; the other's still works.
+// A password reset, and revoking one app in Settings, end app access at once:
+// the production app server, the real MCP binary and one database
+// (playwright.mcp-reset.config.ts). Users sign in, connect through /authorize
+// and /token, and call tools. After the reset or the revoke the very next call
+// is refused; everyone and everything else still works.
 //
-// E2E_OLD_SIDE=app|mcp runs the same steps with one side from before token
-// versions: nothing may break, and the old token then keeps working as before.
+// E2E_OLD_SIDE=app|mcp runs the same steps with one side from before the check
+// under test: nothing may break, and the old token then keeps working as before.
+// E2E_SHOTS=<folder> saves the Settings page in both languages there.
 import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { signIn } from './helpers'
-import type { APIResponse, Browser, BrowserContext } from '@playwright/test'
+import type {
+  APIResponse,
+  Browser,
+  BrowserContext,
+  Page,
+} from '@playwright/test'
 
 const APP_URL = 'http://localhost:4810'
 const MCP_URL = 'http://localhost:4811/mcp'
@@ -40,12 +47,18 @@ async function signedIn(browser: Browser, user: Person) {
   return { context, page }
 }
 
-/** The code grant of the built-in trusted app, which has no approval row. */
-async function connect(context: BrowserContext): Promise<string> {
+/**
+ * The code grant of one app: by default the built-in trusted one, which has no
+ * approval row. Another app is approved on the consent page when it asks.
+ */
+async function connect(
+  context: BrowserContext,
+  clientId = 'mcp-claude',
+): Promise<string> {
   const verifier = randomBytes(32).toString('base64url')
   const url = new URL('/authorize', APP_URL)
   url.search = new URLSearchParams({
-    client_id: 'mcp-claude',
+    client_id: clientId,
     redirect_uri: REDIRECT_URI,
     response_type: 'code',
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
@@ -56,13 +69,25 @@ async function connect(context: BrowserContext): Promise<string> {
   const redirect = await context.request.get(url.toString(), {
     maxRedirects: 0,
   })
-  const code = new URL(redirect.headers().location).searchParams.get('code')
+  let location = new URL(redirect.headers().location, APP_URL)
+  if (location.pathname === '/oauth/consent') {
+    const page = await context.newPage()
+    await page.route(`${REDIRECT_URI}**`, (route) =>
+      route.fulfill({ status: 200, contentType: 'text/html', body: 'ok' }),
+    )
+    await page.goto(location.toString())
+    await page.getByRole('button', { name: 'Approve' }).click()
+    await page.waitForURL(`${REDIRECT_URI}**`)
+    location = new URL(page.url())
+    await page.close()
+  }
+  const code = location.searchParams.get('code')
   expect(code).toBeTruthy()
   const res = await context.request.post(`${APP_URL}/token`, {
     form: {
       grant_type: 'authorization_code',
       code: code!,
-      client_id: 'mcp-claude',
+      client_id: clientId,
       redirect_uri: REDIRECT_URI,
       code_verifier: verifier,
     },
@@ -230,4 +255,101 @@ test('a password reset ends app access at once, for that user only', async ({
     [ownerBrowser, otherBrowser, again].map((b) => b.context.close()),
   )
   await anyone.close()
+})
+
+/** The status the next tool call of a session gets. */
+async function nextStatus(session: Session): Promise<number> {
+  const res = await rpc(session, {
+    jsonrpc: '2.0',
+    id: 5,
+    method: 'tools/call',
+    params: { name: 'list_projects', arguments: {} },
+  })
+  return res.status()
+}
+
+/** Settings > Connections > Revoke on the card of one app. */
+async function revoke(page: Page, appName: string): Promise<void> {
+  await page.goto(`${APP_URL}/settings/connections`)
+  await page.waitForLoadState('networkidle')
+  const card = page.locator('[data-slot="card"]').filter({ hasText: appName })
+  await card.getByRole('button', { name: 'Revoke' }).click()
+  await expect(card).toHaveCount(0)
+}
+
+/** The Settings page as each language shows it, saved when E2E_SHOTS is set. */
+async function shootSettings(context: BrowserContext, page: Page) {
+  const folder = process.env.E2E_SHOTS
+  if (!folder) return
+  for (const locale of ['zh-TW', 'en']) {
+    await context.addCookies([{ name: 'locale', value: locale, url: APP_URL }])
+    await page.goto(`${APP_URL}/settings/connections`)
+    await page.waitForLoadState('networkidle')
+    await page.screenshot({
+      path: `${folder}/connections-${locale}.png`,
+      fullPage: true,
+    })
+  }
+}
+
+test('revoking one app ends its access at once, and nothing else', async ({
+  browser,
+}) => {
+  const owner = person('owner')
+  const other = person('other')
+  execFileSync('bun', ['run', 'e2e/seed-mcp-reset.ts'], {
+    stdio: 'inherit',
+    env: {
+      ...process.env,
+      SEED: JSON.stringify({
+        users: [owner, other],
+        resetTokenHash: randomBytes(32).toString('hex'),
+      }),
+    },
+  })
+  const ownerBrowser = await signedIn(browser, owner)
+  const otherBrowser = await signedIn(browser, other)
+  const appName = `E2E second app ${randomBytes(4).toString('hex')}`
+  const registered = await ownerBrowser.context.request.post(
+    `${APP_URL}/oauth/register`,
+    { data: { redirect_uris: [REDIRECT_URI], client_name: appName } },
+  )
+  expect(registered.status()).toBe(201)
+  const { client_id: appId } = (await registered.json()) as {
+    client_id: string
+  }
+
+  const context = ownerBrowser.context
+  const trusted = await open(context, await connect(context))
+  const second = await open(context, await connect(context, appId))
+  const theirs = await open(
+    otherBrowser.context,
+    await connect(otherBrowser.context),
+  )
+  await work(trusted, owner, 'trusted')
+  await work(second, owner, 'second')
+  await work(theirs, other, 'theirs')
+  await shootSettings(context, ownerBrowser.page)
+
+  // The built-in app, which has no approval row.
+  await revoke(ownerBrowser.page, 'Claude MCP Client')
+
+  expect(await nextStatus(trusted)).toBe(ENFORCED ? 401 : 200)
+  await work(second, owner, 'second-after')
+  await work(theirs, other, 'theirs-after')
+
+  trusted.token = await connect(context)
+  await work(trusted, owner, 'trusted-again')
+
+  // The approved app.
+  await revoke(ownerBrowser.page, appName)
+
+  expect(await nextStatus(second)).toBe(ENFORCED ? 401 : 200)
+  await work(trusted, owner, 'trusted-after')
+  await work(theirs, other, 'theirs-last')
+
+  second.token = await connect(context, appId)
+  await work(second, owner, 'second-again')
+
+  await Promise.all([ownerBrowser, otherBrowser].map((b) => b.context.close()))
 })
