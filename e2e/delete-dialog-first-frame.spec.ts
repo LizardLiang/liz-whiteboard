@@ -8,6 +8,7 @@
 // DialogContent, a click in that first frame lands on the overlay and no
 // request is sent.
 import { expect, test } from '@playwright/test'
+import { IDS } from './fixtures'
 import type { Locator, Page } from '@playwright/test'
 
 test.use({ viewport: { width: 1600, height: 1000 } })
@@ -146,3 +147,80 @@ for (const kind of KINDS) {
     await expect(sidebar.getByText(name, { exact: true })).toHaveCount(0)
   })
 }
+
+async function createIssueBoard(page: Page, name: string) {
+  await page.goto('/')
+  await page.getByRole('button', { name: /toggle e2e project tree/i }).click()
+  const projectRow = page
+    .locator('aside div.group')
+    .filter({ has: page.getByText('E2E Project', { exact: true }) })
+  await clickRowAction(page, projectRow, 'New board')
+  await page.getByRole('menuitem', { name: 'New Issue board' }).click()
+  await page.getByPlaceholder('My Issue Board').fill(name)
+  await page.getByRole('button', { name: 'Create', exact: true }).click()
+  await expect(page).toHaveURL(/\/issues\//)
+  await expect(page.getByRole('heading', { name })).toBeVisible()
+}
+
+/** Records the pointer events of `selector` in the task that inserts it. */
+async function recordFirstPointerEvents(page: Page, selector: string) {
+  await page.evaluate((wanted) => {
+    const target = window as unknown as { firstEvents: Promise<string> }
+    target.firstEvents = new Promise((done) => {
+      const observer = new MutationObserver(() => {
+        const element = document.querySelector(wanted)
+        if (!element) return
+        observer.disconnect()
+        done(getComputedStyle(element).pointerEvents)
+      })
+      observer.observe(document.body, { childList: true, subtree: true })
+    })
+  }, selector)
+}
+
+const firstEvents = (page: Page) =>
+  page.evaluate(
+    () => (window as unknown as { firstEvents: Promise<string> }).firstEvents,
+  )
+
+test("an issue's confirmation dialog takes the pointer in its first frame", async ({
+  page,
+}) => {
+  await createIssueBoard(page, `E2E First Frame alert ${Date.now()}`)
+  await page.getByRole('button', { name: /^New issue/ }).click()
+  await page.getByLabel('Title').fill('Delete me')
+  await page.keyboard.press('Control+Enter')
+  const row = page.getByTestId('issue-row').filter({ hasText: 'Delete me' })
+  await expect(row).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+
+  await page.getByRole('checkbox', { name: 'Select Delete me' }).click()
+  await page.getByRole('combobox', { name: 'Move selected to state' }).click()
+  await page.getByRole('option', { name: 'Done', exact: true }).click()
+  const clear = page.getByRole('button', { name: 'Clear 1 done' })
+  await expect(clear).toBeVisible()
+
+  await recordFirstPointerEvents(page, '[role="alertdialog"]')
+  await clear.click()
+
+  expect(await firstEvents(page)).toBe('auto')
+  await page
+    .getByRole('alertdialog')
+    .getByRole('button', { name: 'Delete' })
+    .click()
+  await expect(row).toBeHidden()
+})
+
+test('the navigator drawer takes the pointer in its first frame', async ({
+  page,
+}) => {
+  await page.goto(`/whiteboard/${IDS.whiteboard}?canvas=0`)
+  await page.waitForLoadState('networkidle')
+  const show = page.getByRole('button', { name: 'Show project navigator' })
+  await expect(show).toBeVisible()
+
+  await recordFirstPointerEvents(page, '[data-testid="navigator-drawer"]')
+  await show.click()
+
+  expect(await firstEvents(page)).toBe('auto')
+})
