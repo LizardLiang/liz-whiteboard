@@ -18,7 +18,7 @@ const { users, resetTokenHash } = JSON.parse(process.env.SEED as string) as {
   resetTokenHash: string
 }
 
-const db = new Database(process.env.E2E_DB_PATH as string)
+const db = new Database(process.env.E2E_DB_PATH)
 db.exec('PRAGMA foreign_keys = ON')
 db.exec('PRAGMA busy_timeout = 30000')
 const now = Date.now()
