@@ -46,5 +46,5 @@ export function assertTokenVersionCurrent(
   if (version !== tokenVersionOf(userId)) {
     throw new Error('the token was issued before a password reset')
   }
-  return version as number
+  return version
 }

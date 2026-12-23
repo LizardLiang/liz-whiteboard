@@ -9,13 +9,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resolveCimdClient } from './cimd'
 import { pinnedFetch } from './pinned-fetch'
 import type { AddressInfo, Server } from 'node:net'
+import type * as SsrfGuard from './ssrf-guard'
 
 const lookupMock = vi.fn()
 vi.mock('node:dns/promises', () => ({
   lookup: (...args: Array<unknown>) => lookupMock(...args),
 }))
 vi.mock('./ssrf-guard', async (importActual) => {
-  const actual = await importActual<typeof import('./ssrf-guard')>()
+  const actual = await importActual<typeof SsrfGuard>()
   return { ...actual, checkPublicHost: vi.fn(actual.checkPublicHost) }
 })
 
@@ -126,7 +127,7 @@ describe('a CIMD fetch and a DNS answer that changes', () => {
     lookupMock.mockResolvedValue([{ address: '192.0.2.1', family: 4 }])
     vi.mocked(checkPublicHost).mockImplementationOnce(async (_host, origin) => {
       const actual =
-        await vi.importActual<typeof import('./ssrf-guard')>('./ssrf-guard')
+        await vi.importActual<typeof SsrfGuard>('./ssrf-guard')
       return actual.checkPublicHost('public.example', origin)
     })
 
