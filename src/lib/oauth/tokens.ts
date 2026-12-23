@@ -53,7 +53,12 @@ import {
 import { SignJWT } from 'jose'
 import { getSigningKeyPair } from './keys'
 import { APP_ROWS_WHERE, appKeyFor } from './grants'
-import { TOKEN_VERSION_CLAIM, tokenVersionOf } from './token-version'
+import {
+  TOKEN_VERSION_CLAIM,
+  appClaims,
+  appVersionOf,
+  tokenVersionOf,
+} from './token-version'
 import { getRefreshKey } from './refresh-key'
 import type { OAuthConfig } from './config'
 import { hashOpaqueToken } from '@/lib/auth/opaque-token'
@@ -92,10 +97,13 @@ interface RefreshTokenRow {
   appKey: string | null
   /** The user's token version, read by the same statement as the row. */
   tokenVersion: number
+  /** The app's version for this user, read the same way; null until a disconnect. */
+  appVersion: number | null
 }
 
 const ROW_COLUMNS = `tokenHash, familyId, userId, clientId, scope, resource, rotated, rotatedAt, expiresAt, createdAt, gen, superseded, familyCreatedAt, appKey,
-  (SELECT "tokenVersion" FROM "User" WHERE "User"."id" = "OauthRefreshToken".userId) AS tokenVersion`
+  (SELECT "tokenVersion" FROM "User" WHERE "User"."id" = "OauthRefreshToken".userId) AS tokenVersion,
+  (SELECT "version" FROM "OauthAppVersion" AS v WHERE v."userId" = "OauthRefreshToken".userId AND v."appKey" = "OauthRefreshToken".appKey) AS appVersion`
 
 /**
  * How long after a rotation a replay of the superseded token is treated as a
@@ -234,8 +242,9 @@ function sweepExpiredAtMostOncePerMinute(): void {
 
 /**
  * Sign a fresh RS256 access token bound to the given grant attributes.
- * `tokenVersion` is the one read with the code or refresh token being spent, so
- * a password reset during the signing still ends the token.
+ * `tokenVersion` and `appVersion` are the ones read with the code or refresh
+ * token being spent, so a password reset or a disconnect during the signing
+ * still ends the token.
  */
 async function signAccessToken(
   params: {
@@ -243,6 +252,8 @@ async function signAccessToken(
     scope: string
     resource: string
     tokenVersion: number
+    appKey: string
+    appVersion: number
   },
   config: OAuthConfig,
 ): Promise<string> {
@@ -254,6 +265,7 @@ async function signAccessToken(
     sub: params.userId,
     scope: params.scope,
     [TOKEN_VERSION_CLAIM]: params.tokenVersion,
+    ...appClaims({ key: params.appKey, version: params.appVersion }),
   })
     .setProtectedHeader({ alg: 'RS256', kid })
     .setIssuer(config.issuer)
@@ -265,15 +277,18 @@ async function signAccessToken(
 }
 
 async function resultFor(
-  row: Pick<
-    RefreshTokenRow,
-    'userId' | 'scope' | 'resource' | 'tokenVersion'
-  >,
+  row: RefreshTokenRow,
   refreshToken: string,
   config: OAuthConfig,
 ): Promise<AccessTokenResult> {
+  // A row with no app key is read by the key its client_id has.
+  const appKey = row.appKey ?? appKeyFor(row.clientId)
+  const appVersion =
+    row.appKey === null
+      ? appVersionOf(row.userId, appKey)
+      : (row.appVersion ?? 0)
   return {
-    accessToken: await signAccessToken(row, config),
+    accessToken: await signAccessToken({ ...row, appKey, appVersion }, config),
     tokenType: 'Bearer',
     expiresIn: config.accessTokenTtl,
     refreshToken,
@@ -358,9 +373,9 @@ function presentedToken(
  * Issue an RS256 access token + refresh token for the given user/grant, and start
  * a new login family for it (the chain row). The caller may choose the family id,
  * so it can record which login a code produced before the row exists, and passes
- * the token version it read when it spent the code (else it is read here, before
- * anything is awaited). A password reset since then leaves no row, so the refresh
- * token returned here rotates into nothing.
+ * the token and app versions it read when it spent the code (else they are read
+ * here, before anything is awaited). A password reset or a disconnect since then
+ * leaves no row, so the refresh token returned here rotates into nothing.
  */
 export async function issueTokens(
   params: {
@@ -369,28 +384,34 @@ export async function issueTokens(
     scope: string
     resource: string
     tokenVersion?: number
+    appVersion?: number
   },
   config: OAuthConfig,
   familyId: string = randomUUID(),
 ): Promise<AccessTokenResult> {
+  // One app is one app key: a CIMD app is its origin, whatever path each login's
+  // client_id carries (the same key /settings/connections revokes by).
+  const appKey = appKeyFor(params.clientId)
   const tokenVersion = params.tokenVersion ?? tokenVersionOf(params.userId)
+  const appVersion = params.appVersion ?? appVersionOf(params.userId, appKey)
   const accessToken = await signAccessToken(
     {
       userId: params.userId,
       scope: params.scope,
       resource: params.resource,
       tokenVersion,
+      appKey,
+      appVersion,
     },
     config,
   )
 
   const now = nowMs()
-  // One app is one app key: a CIMD app is its origin, whatever path each login's
-  // client_id carries (the same key /settings/connections revokes by).
-  const appKey = appKeyFor(params.clientId)
   transaction(() => {
-    // Read with the insert: the reset deletes the rows that exist when it runs.
+    // Read with the insert: a reset or a disconnect deletes the rows that exist
+    // when it runs.
     if (tokenVersionOf(params.userId) !== tokenVersion) return
+    if (appVersionOf(params.userId, appKey) !== appVersion) return
     db.prepare(
       `
       INSERT INTO "OauthRefreshToken"

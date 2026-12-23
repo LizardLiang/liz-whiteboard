@@ -79,7 +79,7 @@ export async function handleRenderTokenRequest(
   )
   const subject = await collabTokenSubject(token)
   if (subject instanceof Response) return subject
-  const { userId, tokenVersion } = subject
+  const { userId, ...stamp } = subject
 
   if (!checkUserRateLimit(userId)) {
     return jsonError(
@@ -144,7 +144,7 @@ export async function handleRenderTokenRequest(
     sub: userId,
     kind,
     boardId,
-    tokenVersion,
+    ...stamp,
   })
   return jsonOk({ token: signed.token, expiresAt: signed.expiresAt })
 }

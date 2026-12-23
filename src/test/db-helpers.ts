@@ -33,6 +33,7 @@ const ALL_TABLES = [
   'ProjectEmailInvite',
   'EmailInviteSend',
   'PasswordResetToken',
+  'OauthAppVersion',
   'SignupToken',
   'ProjectMember',
   'Session',

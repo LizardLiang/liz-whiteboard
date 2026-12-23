@@ -5,8 +5,9 @@
 // SECURITY MODEL:
 //   - Caller must be the trusted MCP confidential client.
 //   - Auth: client_id + client_secret in the JSON body (not a public client).
-//   - `token_version` in the body names the version of the access token the MCP
-//     server is acting on; one a password reset has ended is refused.
+//   - `token_version`, `app_key` and `app_version` in the body (`token_iat` for a
+//     token that names no app) are those of the access token the MCP server is
+//     acting on; one a password reset or a disconnect has ended is refused.
 //   - The returned JWT has: iss=AS issuer, aud=collabResourceUri, sub=userId,
 //     exp=now+collabTokenTtl (120s), signed with the AS RS256 key.
 //   - The collab server validates the JWT via the AS public key (same process).
@@ -161,13 +162,32 @@ export const Route = createFileRoute('/api/collab-token')({
           )
         }
 
-        // The token version of the access token the MCP server is acting on.
-        // An older MCP server sends none, and gets the user's current version.
+        // What the access token the MCP server is acting on was signed under.
+        // An older MCP server sends none of it, and gets the user's current
+        // version and a token that names no app.
         const sentVersion = body.token_version
-        if (sentVersion !== undefined && !Number.isInteger(sentVersion)) {
+        const sentAppKey = body.app_key
+        const sentAppVersion = body.app_version
+        const sentIssuedAt = body.token_iat
+        for (const [name, value] of [
+          ['token_version', sentVersion],
+          ['app_version', sentAppVersion],
+          ['token_iat', sentIssuedAt],
+        ] as const) {
+          if (value !== undefined && !Number.isInteger(value)) {
+            return collabTokenError(
+              'invalid_request',
+              `${name} must be an integer`,
+            )
+          }
+        }
+        if (
+          sentAppKey !== undefined &&
+          (typeof sentAppKey !== 'string' || sentAppKey === '')
+        ) {
           return collabTokenError(
             'invalid_request',
-            'token_version must be an integer',
+            'app_key must be a non-empty string',
           )
         }
 
@@ -182,21 +202,38 @@ export const Route = createFileRoute('/api/collab-token')({
         // The collaboration token is signed under the version read here, so a
         // password reset during the signing still ends it.
         const tokenVersion = Number(userRow.tokenVersion)
-        if (sentVersion !== undefined && sentVersion !== tokenVersion) {
-          return collabTokenError(
+        const ended = () =>
+          collabTokenError(
             'token_revoked',
-            'The access token was issued before a password reset',
+            'The access token was ended by a password reset or a disconnect',
             401,
           )
+        if (sentVersion !== undefined && sentVersion !== tokenVersion) {
+          return ended()
+        }
+        const {
+          TOKEN_VERSION_CLAIM,
+          appClaims,
+          appVersionOf,
+          endedByDisconnectSince,
+        } = await import('@/lib/oauth/token-version')
+        let app: { key: string; version: number } | undefined
+        // For an access token that names no app, its own issue time goes on.
+        let issuedAt: number | undefined
+        if (typeof sentAppKey === 'string') {
+          const version = appVersionOf(user_id, sentAppKey)
+          if ((sentAppVersion ?? 0) !== version) return ended()
+          app = { key: sentAppKey, version }
+        } else if (typeof sentIssuedAt === 'number') {
+          if (endedByDisconnectSince(user_id, sentIssuedAt)) return ended()
+          issuedAt = sentIssuedAt
         }
 
         // Issue the collab-audience JWT
         const { getSigningKeyPair } = await import('@/lib/oauth/keys')
         const { SignJWT } = await import('jose')
         const { COLLAB_TOKEN_USE } = await import('@/lib/oauth/collab-verify')
-        const { TOKEN_VERSION_CLAIM } = await import(
-          '@/lib/oauth/token-version'
-        )
+
 
         const { kid, privateKey } = await getSigningKeyPair()
         const now = Math.floor(Date.now() / 1000)
@@ -206,11 +243,12 @@ export const Route = createFileRoute('/api/collab-token')({
           sub: user_id,
           token_use: COLLAB_TOKEN_USE,
           [TOKEN_VERSION_CLAIM]: tokenVersion,
+          ...appClaims(app),
         })
           .setProtectedHeader({ alg: 'RS256', kid })
           .setIssuer(config.issuer)
           .setAudience(config.collabResourceUri)
-          .setIssuedAt(now)
+          .setIssuedAt(Math.min(issuedAt ?? now, now))
           .setNotBefore(now)
           .setExpirationTime(exp)
           .sign(privateKey)

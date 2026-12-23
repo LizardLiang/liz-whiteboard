@@ -9,6 +9,7 @@
 // calls these routes directly with no x-forwarded-for, so a per-IP bucket alone would be one
 // shared bucket for every MCP user.
 
+import type { TokenStamp } from '@/lib/oauth/token-version'
 import type { z } from 'zod'
 import { createFixedWindowRateLimiter, extractClientIp } from '@/lib/rate-limit'
 
@@ -137,20 +138,20 @@ export async function authenticateCollabRequest(
 }
 
 /**
- * The user a collab token names with the token version it carries, or the
- * response to send: 401 for a token that is not valid, 503 when it could not be
- * checked.
+ * The user a collab token names with the stamp it carries, or the response to
+ * send: 401 for a token that is not valid, 503 when it could not be checked.
  */
 export async function collabTokenSubject(
   token: string,
-): Promise<{ userId: string; tokenVersion: number } | Response> {
+): Promise<({ userId: string } & TokenStamp) | Response> {
   const { validateCollabToken } = await import('@/lib/oauth/collab-verify')
   const { TokenCheckUnavailableError } = await import(
     '@/lib/oauth/token-version'
   )
   try {
-    const { sub, tokenVersion } = await validateCollabToken(token)
-    return { userId: sub, tokenVersion }
+    const { sub, tokenVersion, app, issuedAt } =
+      await validateCollabToken(token)
+    return { userId: sub, tokenVersion, app, issuedAt }
   } catch (error) {
     if (error instanceof TokenCheckUnavailableError) {
       return jsonError('temporarily_unavailable', error.message, 503)

@@ -14,6 +14,8 @@
 
 import type { IncomingMessage } from 'node:http'
 import type { GuardedSocket } from '@/lib/auth/socket-registry'
+import type { TokenStamp } from '@/lib/oauth/token-version'
+import { isStampCurrent } from '@/lib/oauth/token-version'
 import { db } from '@/db'
 import { findEffectiveRole } from '@/data/permission'
 import { warnRefusedOrigin } from '@/lib/auth/origin-guard'
@@ -308,6 +310,22 @@ export async function admitSocket(
   if (!projectId) {
     socket.disconnect(true)
     return null
+  }
+  // A reset or a disconnect during the role check found no socket to close.
+  // Nothing is awaited from this read to the socket being tracked.
+  const stamp = socket.data.tokenStamp as TokenStamp | undefined
+  if (stamp) {
+    let current: boolean
+    try {
+      current = isStampCurrent(socket.data.userId as string, stamp)
+    } catch {
+      cut(socket, SERVER_ERROR_EVENT)
+      return null
+    }
+    if (!current) {
+      cut(socket, SESSION_EXPIRED_EVENT)
+      return null
+    }
   }
   bindSocketProject(socket, projectId)
   trackSocket(socket)

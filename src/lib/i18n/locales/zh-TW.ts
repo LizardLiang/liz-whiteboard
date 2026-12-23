@@ -145,7 +145,7 @@ export const zhTW: DeepStringRecord<Dictionary> = {
     connections: {
       title: '已連線的應用程式',
       description:
-        '您已核准透過 OAuth 存取 ER Whiteboard 帳號的應用程式。在此撤銷存取權後，用戶端下次更新權杖時將被拒絕；已發出的存取權杖最長仍有效 1 小時。',
+        '您已核准透過 OAuth 存取 ER Whiteboard 帳號的應用程式。在此撤銷存取權後，該應用程式的存取權立即失效：其下一個要求即遭拒絕，須重新連線才能再次存取。',
       connectMcp: '連接 MCP 用戶端',
       connectMcpHint: '讓 AI 程式設計助理讀取並編輯此圖表。',
       empty: '尚無已連線的應用程式。',

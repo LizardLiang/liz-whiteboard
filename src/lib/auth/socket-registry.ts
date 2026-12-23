@@ -115,6 +115,22 @@ export function disconnectUser(userId: string): number {
   return cutWhere((data) => data.userId === userId, SESSION_EXPIRED_EVENT)
 }
 
+/**
+ * Disconnect the sockets `userId` opened through one app (the user disconnected
+ * it). A token that names no app (`appKey` unset) could be any app's, so its
+ * socket closes too and is dialled again if its token still holds. Browser
+ * sockets stay.
+ */
+export function disconnectApp(userId: string, appKey: string): number {
+  return cutWhere(
+    (data) =>
+      data.userId === userId &&
+      data.viaAgent === true &&
+      (data.appKey === undefined || data.appKey === appKey),
+    SESSION_EXPIRED_EVENT,
+  )
+}
+
 /** Empties the registry. For tests only. */
 export function _resetSocketRegistryForTests(): void {
   registry().clear()

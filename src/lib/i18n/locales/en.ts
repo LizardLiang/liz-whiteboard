@@ -149,7 +149,7 @@ export const en = {
     connections: {
       title: 'Connected applications',
       description:
-        "Applications you've approved to access your ER Whiteboard account via OAuth. Revoking access here stops a client's next token refresh — an already-issued access token remains valid for up to 1 hour.",
+        "Applications you've approved to access your ER Whiteboard account via OAuth. Revoking access here ends that application's access at once: its next request is refused, and it must be connected again to get back in.",
       connectMcp: 'Connect an MCP client',
       connectMcpHint: 'Let an AI coding assistant read and edit this diagram.',
       empty: 'No connected applications yet.',

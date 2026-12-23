@@ -10,15 +10,17 @@
 //     - a render token never opens a socket (collab verifier rejects its aud).
 //   The token names one board and one user. It stores nothing: no DB row to
 //   clean up and nothing to list or revoke. It expires in 60 seconds, or at a
-//   password reset (src/lib/oauth/token-version.ts).
+//   password reset or a disconnect (src/lib/oauth/token-version.ts).
 
 import { SignJWT } from 'jose'
 import { getSigningKeyPair } from '@/lib/oauth/keys'
 import { jwtVerifyWithLeeway } from '@/lib/oauth/jwt-leeway'
 import {
   TOKEN_VERSION_CLAIM,
-  assertTokenVersionCurrent,
+  appClaims,
+  assertTokenCurrent,
 } from '@/lib/oauth/token-version'
+import type { AppClaim } from '@/lib/oauth/token-version'
 
 export const RENDER_TOKEN_AUDIENCE = 'render'
 export const RENDER_TOKEN_TTL_SECONDS = 60
@@ -44,10 +46,13 @@ export async function signRenderToken(input: {
   kind: RenderBoardKind
   boardId: string
   /**
-   * The version of the collaboration token that asked, not the current one.
-   * Left out, it is 0, which any account that has reset its password refuses.
+   * `tokenVersion`, `app` and `issuedAt` are those of the collaboration token
+   * that asked, not the current values. Left out, the version is 0, which any
+   * account that has reset its password refuses, and the token names no app.
    */
   tokenVersion?: number
+  app?: AppClaim
+  issuedAt?: number
 }): Promise<{ token: string; expiresAt: number }> {
   const { kid, privateKey } = await getSigningKeyPair()
   const now = Math.floor(Date.now() / 1000)
@@ -56,12 +61,15 @@ export async function signRenderToken(input: {
     kind: input.kind,
     boardId: input.boardId,
     [TOKEN_VERSION_CLAIM]: input.tokenVersion ?? 0,
+    ...appClaims(input.app),
   })
     .setProtectedHeader({ alg: 'RS256', kid })
     .setSubject(input.sub)
     .setIssuer(issuer())
     .setAudience(RENDER_TOKEN_AUDIENCE)
-    .setIssuedAt(now)
+    // A token that names no app is compared by its age, so it keeps the age of
+    // the token it was made from.
+    .setIssuedAt(Math.min(input.issuedAt ?? now, now))
     .setNotBefore(now)
     .setExpirationTime(exp)
     .sign(privateKey)
@@ -96,6 +104,6 @@ export async function verifyRenderToken(
   if (typeof boardId !== 'string' || boardId.length === 0) {
     throw new Error('render token missing boardId claim')
   }
-  assertTokenVersionCurrent(sub, payload[TOKEN_VERSION_CLAIM])
+  assertTokenCurrent(sub, payload)
   return { sub, kind, boardId, exp }
 }

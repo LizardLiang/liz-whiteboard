@@ -633,6 +633,7 @@ describe('TC-JWT-01: valid collab JWT in auth.token accepted', () => {
       sub: COLLAB_USER_ID,
       exp: COLLAB_EXP,
       tokenVersion: 0,
+      issuedAt: COLLAB_EXP - 120,
     })
     const { socket, nextSpy } = buildJwtSocket({
       authToken: 'valid.collab.jwt',

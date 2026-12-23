@@ -12,10 +12,9 @@
 //
 // revokeGrant() MUST also delete the matching OauthRefreshToken rows (that
 // table already carries both userId and clientId — src/lib/oauth/tokens.ts)
-// so a revoked client's access stops at the next refresh instead of
-// surviving it for the remainder of the refresh token's 7-day TTL. Access
-// tokens themselves (1h TTL, in-memory JWTs) are not individually revocable
-// — this is a documented, accepted tradeoff (tactical plan Assumptions).
+// so a revoked client gets no new token. It also raises the user's version of
+// the app (token-version.ts), which ends the access, collaboration and render
+// tokens already signed for it, and closes its live sockets.
 //
 // Trusted/first-party clients never get a row here — they hit the
 // unconditional auto-approve branch in authorize.ts and never reach the
@@ -31,6 +30,8 @@ import { createHash } from 'node:crypto'
 import { isCimdUrl } from './cimd-origins'
 import { appKeyFor } from './app-key'
 import { revokeCodesFor } from './codes'
+import { endAppTokens } from './token-version'
+import { disconnectApp } from '@/lib/auth/socket-registry'
 import { db, nowMs, transaction } from '@/db'
 
 export interface OauthGrant {
@@ -208,9 +209,9 @@ function escapeLike(value: string): string {
 /**
  * Revoke an app for a user: every consent row under its origin, every
  * OauthRefreshToken row of the app (APP_ROWS_WHERE) and every authorization
- * code of the app, so a revoked client stops working at the next refresh and
- * gains no new login. Idempotent: revoking a non-existent grant is a
- * no-op success.
+ * code of the app, so a revoked client gains no new token. The tokens it holds
+ * for this user are refused from now on, and its sockets are closed. Idempotent:
+ * revoking a non-existent grant is a success.
  */
 export function revokeGrant(userId: string, clientId: string): void {
   // `clientId` may be a stored grant key (full client_id + '#hash'), a bare
@@ -229,8 +230,10 @@ export function revokeGrant(userId: string, clientId: string): void {
           AND (clientId = ? OR clientId LIKE ? ESCAPE '\\'
                OR clientId LIKE ? ESCAPE '\\')`,
     ).run(userId, key, originPrefix, `${escapeLike(key)}#%`)
+    endAppTokens(userId, key)
   })
   revokeCodesFor(userId, key)
+  disconnectApp(userId, key)
 }
 
 /**

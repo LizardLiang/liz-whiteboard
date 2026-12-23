@@ -270,6 +270,17 @@ CREATE TABLE IF NOT EXISTS "OauthGrant" (
 CREATE INDEX IF NOT EXISTS "OauthGrant_userId_idx" ON "OauthGrant"("userId");
 DROP INDEX IF EXISTS "OauthGrant_clientId_idx";
 
+-- One row per user and app (appKeyFor) that was ever disconnected: "version"
+-- counts the disconnects, "endedAt" is the time of the last one. Every token
+-- signed for the app carries the version (src/lib/oauth/token-version.ts).
+CREATE TABLE IF NOT EXISTS "OauthAppVersion" (
+    "userId"  TEXT    NOT NULL,
+    "appKey"  TEXT    NOT NULL,
+    "version" INTEGER NOT NULL DEFAULT 0,
+    "endedAt" INTEGER NOT NULL,
+    PRIMARY KEY ("userId", "appKey")
+);
+
 CREATE TABLE IF NOT EXISTS "ProjectInvite" (
     "id" TEXT NOT NULL PRIMARY KEY,
     "projectId" TEXT NOT NULL,

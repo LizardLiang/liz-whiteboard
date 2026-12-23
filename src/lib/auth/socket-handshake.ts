@@ -84,6 +84,8 @@ export async function authenticateSocketHandshake(
         socket.data.userId = payload.sub
         socket.data.sessionId = '' // no DB session for JWT auth path
         socket.data.viaAgent = true // MCP agent: the change log marks its edits
+        socket.data.appKey = payload.app?.key
+        socket.data.tokenStamp = payload // compared again at admission
         socket.data.sessionExpiresAt = payload.exp * 1000
         return next()
       } catch (jwtErr) {
