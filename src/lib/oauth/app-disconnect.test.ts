@@ -17,7 +17,7 @@ import type { AuthContext } from '@/lib/auth/middleware'
 import type { GuardedSocket } from '@/lib/auth/socket-registry'
 import {
   Route as CollabTokenRoute,
-  _resetIpRateLimitForTests,
+  _resetRateLimitsForTests,
 } from '@/routes/api/collab-token'
 import { handleRenderTokenRequest } from '@/routes/api/render-token'
 import { verifyRenderToken } from '@/lib/render/render-token'
@@ -59,7 +59,7 @@ beforeEach(() => {
   _resetTokenStoresForTests()
   _resetCodesForTests()
   _resetTokenRateLimitForTests()
-  _resetIpRateLimitForTests()
+  _resetRateLimitsForTests()
   _resetSocketRegistryForTests()
   owner = makeUser().id
   other = makeUser().id

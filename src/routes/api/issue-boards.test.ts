@@ -627,15 +627,19 @@ describe('Agents manage issues over MCP: states and labels', () => {
 })
 
 describe('Agents manage issues over MCP: rate limits', () => {
-  it('blocks the 601st request from one IP with 429 and Retry-After', async () => {
+  it('blocks the 601st failed credential from one IP with 429 and Retry-After, and no valid one', async () => {
     const { owner, board } = await setup()
     const token = await mintCollabToken(owner.id)
     for (let i = 0; i < 601; i++) checkIpRateLimit('unknown')
     const resp = await handleIssueBoardRequest(
-      post({ op: 'state_list', boardId: board.id }, token),
+      post({ op: 'state_list', boardId: board.id }),
     )
     expect(resp.status).toBe(429)
     expect(resp.headers.get('Retry-After')).toBe('60')
+    const valid = await handleIssueBoardRequest(
+      post({ op: 'state_list', boardId: board.id }, token),
+    )
+    expect(valid.status).toBe(200)
   })
 
   it('blocks a subject past 120 requests but still serves another on the same IP', async () => {

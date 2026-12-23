@@ -515,17 +515,23 @@ describe('TC-CBD-13: pre-auth per-IP flood guard', () => {
     expect(checkIpRateLimit('10.1.0.3')).toBe(true)
   })
 
-  it('returns 429 with Retry-After once the window is exhausted', async () => {
+  it('answers 429 to failed credentials once the window is exhausted, never to a valid one', async () => {
     const { owner, project } = await setup()
     const token = await mintCollabToken(owner.id)
     for (let i = 0; i < 601; i++) checkIpRateLimit('unknown')
 
     const resp = await handleCanvasBoardRequest(
-      post({ op: 'create', name: 'Board', projectId: project.id }, token),
+      post({ op: 'create', name: 'Board', projectId: project.id }),
     )
 
     expect(resp.status).toBe(429)
     expect(resp.headers.get('Retry-After')).toBe('60')
+
+    const valid = await handleCanvasBoardRequest(
+      post({ op: 'create', name: 'Board', projectId: project.id }, token),
+    )
+
+    expect(valid.status).toBe(200)
   })
 })
 

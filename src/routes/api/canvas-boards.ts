@@ -27,8 +27,8 @@
 //   - The acting user is the JWT `sub`. Never a body field.
 //   - Authorization: `requireServerFnRole(sub, projectId, 'EDITOR')`, the same
 //     guard and the same role model the session-cookie server functions use.
-//   - Rate limit: 600/60s per IP pre-auth (flood guard) plus 120/60s per
-//     JWT subject post-auth (the real per-actor budget). See
+//   - Rate limit: 120/60s per JWT subject (the real per-actor budget);
+//     600/60s per IP for failed credentials only. See
 //     src/lib/api-route-helpers.ts.
 //
 // KNOWN WIDENING (flagged for security review): a collab-audience JWT used to
@@ -52,11 +52,11 @@ import {
   readCollabJsonBody,
 } from '@/lib/api-route-helpers'
 
-// Rate limiting: 600/60s per IP before auth, 120/60s per JWT subject after (see
+// Rate limiting: 120/60s per JWT subject; 600/60s per IP for failed credentials only (see
 // src/lib/api-route-helpers.ts). In-process; reset on restart.
 const limits = createRouteRateLimits()
 
-/** Pre-auth flood guard. Exported for unit testing. */
+/** Counts one failed credential against an address. Exported for unit testing. */
 export const checkIpRateLimit = limits.checkIp
 
 /** The per-actor budget, keyed on the JWT subject. Exported for unit testing. */

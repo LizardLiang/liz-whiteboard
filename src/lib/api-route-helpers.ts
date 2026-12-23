@@ -3,12 +3,12 @@
 // /api/mcp-lifecycle, /api/table-references) shares: JSON responses, the two rate-limit
 // buckets, the bearer-token prologue, a size-capped JSON body read, and the one 403 answer.
 //
-// Rate limit: 600/60s per IP before auth (a flood guard for the token check and the body
-// read), then 120/60s per JWT subject (the real per-actor budget). `extractClientIp` answers
-// the TCP peer's own address unless that peer is listed in TRUSTED_PROXY_IPS, and the MCP server
-// calls these routes directly with no x-forwarded-for, so a per-IP bucket alone would be one
-// shared bucket for every MCP user.
-
+// Rate limit: 120/60s per JWT subject (the real per-actor budget), counted after the token is
+// verified. Only a request whose token is missing or refused is counted against the address
+// (600/60s, then 429). `extractClientIp` answers the TCP peer's own address unless that peer is
+// listed in TRUSTED_PROXY_IPS, and the MCP server calls these routes directly with no
+// x-forwarded-for, so every MCP user arrives from one address: a limit there on all requests
+// would let one person use up the allowance of everyone. A valid token never reads that count.
 import type { TokenStamp } from '@/lib/oauth/token-version'
 import type { z } from 'zod'
 import { createFixedWindowRateLimiter, extractClientIp } from '@/lib/rate-limit'
@@ -70,7 +70,10 @@ export function formatZodIssue(error: z.ZodError): string {
   return rendered || 'Invalid request body'
 }
 
-/** The two in-process rate-limit buckets of one route. */
+/**
+ * The two in-process rate-limit buckets of one route. checkIp counts against an
+ * address: the collab-JWT routes give it failed credentials only.
+ */
 export function createRouteRateLimits(opts: { userMax?: number } = {}) {
   const ip = createFixedWindowRateLimiter({ max: 600, windowMs: 60_000 })
   const user = createFixedWindowRateLimiter({
@@ -90,38 +93,54 @@ export function createRouteRateLimits(opts: { userMax?: number } = {}) {
 export type RouteRateLimits = ReturnType<typeof createRouteRateLimits>
 
 /**
- * Pre-auth flood guard, bearer-token check and per-user budget. Returns the acting user (the
- * JWT `sub`, never a body field) or the response to send.
+ * The answer to a request with no valid token, counted against its address:
+ * `refusal`, or 429 once the address has failed too often. A check that could
+ * not be made (503) is not the caller's failure and is not counted.
+ */
+export function countFailedAuth(
+  request: Request,
+  limits: Pick<RouteRateLimits, 'checkIp'>,
+  refusal: Response,
+): Response {
+  if (refusal.status !== 401 || limits.checkIp(extractClientIp(request))) {
+    return refusal
+  }
+  return jsonError(
+    'too_many_requests',
+    'Rate limit exceeded. Try again in 60 seconds.',
+    429,
+    { 'Retry-After': '60' },
+  )
+}
+
+/**
+ * Bearer-token check and per-user budget. Returns the acting user (the JWT `sub`, never a
+ * body field) or the response to send.
  */
 export async function authenticateCollabRequest(
   request: Request,
   limits: RouteRateLimits,
 ): Promise<{ userId: string } | { response: Response }> {
-  if (!limits.checkIp(extractClientIp(request))) {
-    return {
-      response: jsonError(
-        'too_many_requests',
-        'Rate limit exceeded. Try again in 60 seconds.',
-        429,
-        { 'Retry-After': '60' },
-      ),
-    }
-  }
-
   const authHeader = request.headers.get('authorization') ?? ''
   const [scheme, token] = authHeader.split(' ')
   if (scheme.toLowerCase() !== 'bearer' || !token) {
     return {
-      response: jsonError(
-        'invalid_token',
-        'Authorization: Bearer <collab token> is required.',
-        401,
+      response: countFailedAuth(
+        request,
+        limits,
+        jsonError(
+          'invalid_token',
+          'Authorization: Bearer <collab token> is required.',
+          401,
+        ),
       ),
     }
   }
 
   const subject = await collabTokenSubject(token)
-  if (subject instanceof Response) return { response: subject }
+  if (subject instanceof Response) {
+    return { response: countFailedAuth(request, limits, subject) }
+  }
   const userId = subject.userId
 
   if (!limits.checkUser(userId)) {
@@ -145,9 +164,8 @@ export async function collabTokenSubject(
   token: string,
 ): Promise<({ userId: string } & TokenStamp) | Response> {
   const { validateCollabToken } = await import('@/lib/oauth/collab-verify')
-  const { TokenCheckUnavailableError } = await import(
-    '@/lib/oauth/token-version'
-  )
+  const { TokenCheckUnavailableError } =
+    await import('@/lib/oauth/token-version')
   try {
     const { sub, exp: _exp, ...stamp } = await validateCollabToken(token)
     return { userId: sub, ...stamp }

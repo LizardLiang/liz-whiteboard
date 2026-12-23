@@ -18,7 +18,7 @@
 
 import { createFileRoute } from '@tanstack/react-router'
 import { z } from 'zod'
-import { createFixedWindowRateLimiter, extractClientIp } from '@/lib/rate-limit'
+import { createFixedWindowRateLimiter } from '@/lib/rate-limit'
 
 const _ipRateLimiter = createFixedWindowRateLimiter({
   max: 600,
@@ -30,7 +30,7 @@ const _userRateLimiter = createFixedWindowRateLimiter({
   windowMs: 60_000,
 })
 
-/** Pre-auth flood guard. Exported for unit tests. */
+/** Counts one failed credential against an address. Exported for unit tests. */
 export function checkIpRateLimit(ip: string): boolean {
   return _ipRateLimiter.check(ip)
 }
@@ -55,32 +55,26 @@ const bodySchema = z.object({
 export async function handleRenderTokenRequest(
   request: Request,
 ): Promise<Response> {
-  if (!checkIpRateLimit(extractClientIp(request))) {
-    return jsonError(
-      'too_many_requests',
-      'Rate limit exceeded. Try again in 60 seconds.',
-      429,
-      { 'Retry-After': '60' },
-    )
-  }
+  const { collabTokenSubject, bearerRefusal, countFailedAuth } =
+    await import('@/lib/api-route-helpers')
+  const failed = (refusal: Response) =>
+    countFailedAuth(request, { checkIp: checkIpRateLimit }, refusal)
 
   const authHeader = request.headers.get('authorization') ?? ''
   const [scheme, token] = authHeader.split(' ')
   if (scheme.toLowerCase() !== 'bearer' || !token) {
-    return jsonError(
-      'invalid_token',
-      'Authorization: Bearer <collab token> is required.',
-      401,
+    return failed(
+      jsonError(
+        'invalid_token',
+        'Authorization: Bearer <collab token> is required.',
+        401,
+      ),
     )
   }
 
-  const { collabTokenSubject, bearerRefusal } = await import(
-    '@/lib/api-route-helpers'
-  )
   const subject = await collabTokenSubject(token)
-  if (subject instanceof Response) return subject
+  if (subject instanceof Response) return failed(subject)
   const { userId, ...stamp } = subject
-
   if (!checkUserRateLimit(userId)) {
     return jsonError(
       'too_many_requests',
@@ -119,9 +113,8 @@ export async function handleRenderTokenRequest(
   }
   const { kind, boardId } = parsed.data
 
-  const { getCanvasBoardProjectId, getWhiteboardProjectId } = await import(
-    '@/data/resolve-project'
-  )
+  const { getCanvasBoardProjectId, getWhiteboardProjectId } =
+    await import('@/data/resolve-project')
   const projectId =
     kind === 'canvas'
       ? await getCanvasBoardProjectId(boardId)

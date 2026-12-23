@@ -19,58 +19,74 @@
 // Instead it obtains a separate credential whose audience is the collab server.
 
 import { createFileRoute } from '@tanstack/react-router'
+import { readBodyWithLimit } from '@/lib/api-route-helpers'
 import { createFixedWindowRateLimiter, extractClientIp } from '@/lib/rate-limit'
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Per-IP fixed-window rate limiter (in-process; resets on restart).
-// 15 attempts per 60-second window per IP. Shared implementation with
-// src/routes/oauth/register.ts (W5 fix); see src/lib/rate-limit.ts for the
-// trusted-proxy IP extraction rationale (W2).
+// Two in-process rate limiters (reset on restart), both applied AFTER the secret
+// is read and compared. Every MCP user's request arrives from the one address of
+// the MCP server, so a limit on the address alone lets one person use up the
+// tokens of everyone.
+//
+//   - A request with the right secret is counted against its user_id only:
+//     MAX_MINTS_PER_USER_PER_MINUTE.
+//   - A request with a wrong client_id or secret is counted against its address:
+//     MAX_FAILURES_PER_ADDRESS_PER_MINUTE, then it is answered 429. That count
+//     is never read for a right secret, so failed requests cannot block the MCP
+//     server, whether or not it shares the address with them. It caps the noise
+//     from a guesser; it does not stop a right guess, so MCP_CLIENT_SECRET must
+//     be long and random.
 // ─────────────────────────────────────────────────────────────────────────────
-const _rateLimiter = createFixedWindowRateLimiter({
-  max: 15,
+export const MAX_FAILURES_PER_ADDRESS_PER_MINUTE = 15
+export const MAX_MINTS_PER_USER_PER_MINUTE = 60
+/** The body is read before the secret is known, so it is kept small. */
+const MAX_BODY_BYTES = 64 * 1024
+
+const _failureLimiter = createFixedWindowRateLimiter({
+  max: MAX_FAILURES_PER_ADDRESS_PER_MINUTE,
+  windowMs: 60_000,
+})
+const _userLimiter = createFixedWindowRateLimiter({
+  max: MAX_MINTS_PER_USER_PER_MINUTE,
   windowMs: 60_000,
 })
 
-/**
- * Returns true if the request is within the rate limit, false if it exceeds it.
- * Exported for unit testing; do not call from outside this module in production.
- */
-export function checkIpRateLimit(ip: string): boolean {
-  return _rateLimiter.check(ip)
+/** Clears both in-process rate-limit maps. For tests only. */
+export function _resetRateLimitsForTests(): void {
+  _failureLimiter.reset()
+  _userLimiter.reset()
 }
 
-/** Clears the in-process rate-limit map. For tests only. */
-export function _resetIpRateLimitForTests(): void {
-  _rateLimiter.reset()
+function tooManyRequests(retryAfterSeconds: number): Response {
+  return new Response(
+    JSON.stringify({
+      error: 'too_many_requests',
+      error_description: `Rate limit exceeded. Try again in ${retryAfterSeconds} seconds.`,
+    }),
+    {
+      status: 429,
+      headers: {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'no-store',
+        'Retry-After': String(retryAfterSeconds),
+      },
+    },
+  )
+}
+
+/** The answer to a wrong client_id or secret, counted against the address. */
+function refusedClient(request: Request, description: string): Response {
+  const address = extractClientIp(request)
+  if (!_failureLimiter.check(address)) {
+    return tooManyRequests(_failureLimiter.retryAfterSeconds(address))
+  }
+  return collabTokenError('invalid_client', description, 401)
 }
 
 export const Route = createFileRoute('/api/collab-token')({
   server: {
     handlers: {
       POST: async ({ request }) => {
-        // ── Rate limiting (per-IP, fixed window) ──────────────────────────────
-        // Applied before body parsing to avoid resource exhaustion on the body
-        // decode path.
-        const clientIp = extractClientIp(request)
-        if (!checkIpRateLimit(clientIp)) {
-          return new Response(
-            JSON.stringify({
-              error: 'too_many_requests',
-              error_description:
-                'Rate limit exceeded. Try again in 60 seconds.',
-            }),
-            {
-              status: 429,
-              headers: {
-                'Content-Type': 'application/json',
-                'Cache-Control': 'no-store',
-                'Retry-After': '60',
-              },
-            },
-          )
-        }
-
         let rawBody: unknown
         try {
           const contentType = request.headers.get('content-type') ?? ''
@@ -81,7 +97,15 @@ export const Route = createFileRoute('/api/collab-token')({
               400,
             )
           }
-          rawBody = await request.json()
+          const bytes = await readBodyWithLimit(request, MAX_BODY_BYTES)
+          if (bytes === null) {
+            return collabTokenError(
+              'invalid_request',
+              'The request body is too large',
+              413,
+            )
+          }
+          rawBody = JSON.parse(new TextDecoder().decode(bytes))
         } catch {
           return collabTokenError(
             'invalid_request',
@@ -89,7 +113,6 @@ export const Route = createFileRoute('/api/collab-token')({
             400,
           )
         }
-
         // ── Type validation ────────────────────────────────────────────────────
         // Prevents Buffer.from(<non-string>) from throwing an uncaught 500 and
         // enforces a predictable contract before any secret comparison.
@@ -138,7 +161,7 @@ export const Route = createFileRoute('/api/collab-token')({
         }
 
         if (client_id !== config.mcpClientId) {
-          return collabTokenError('invalid_client', 'Unknown client_id', 401)
+          return refusedClient(request, 'Unknown client_id')
         }
 
         // ── Constant-time secret comparison ───────────────────────────────────
@@ -155,11 +178,7 @@ export const Route = createFileRoute('/api/collab-token')({
           .update(client_secret)
           .digest()
         if (!timingSafeEqual(expectedDigest, providedDigest)) {
-          return collabTokenError(
-            'invalid_client',
-            'Invalid client_secret',
-            401,
-          )
+          return refusedClient(request, 'Invalid client_secret')
         }
 
         // What the access token the MCP server is acting on was signed under.
@@ -229,11 +248,16 @@ export const Route = createFileRoute('/api/collab-token')({
           issuedAt = sentIssuedAt
         }
 
+        // Counted here, so a token that a reset or a disconnect has ended spends
+        // none of the user's allowance.
+        if (!_userLimiter.check(user_id)) {
+          return tooManyRequests(_userLimiter.retryAfterSeconds(user_id))
+        }
+
         // Issue the collab-audience JWT
         const { getSigningKeyPair } = await import('@/lib/oauth/keys')
         const { SignJWT } = await import('jose')
         const { COLLAB_TOKEN_USE } = await import('@/lib/oauth/collab-verify')
-
 
         const { kid, privateKey } = await getSigningKeyPair()
         const now = Math.floor(Date.now() / 1000)

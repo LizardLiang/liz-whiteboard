@@ -39,9 +39,9 @@
 //       folder      EDITOR+          EDITOR+   EDITOR+
 //       whiteboard  EDITOR+          EDITOR+   EDITOR+
 //
-//   - Rate limit: 600/60s per IP pre-auth as a flood guard, 120/60s per
-//     JWT subject post-auth as the real per-actor budget. See
-//     src/lib/api-route-helpers.ts for why one per-IP bucket is wrong here.
+//   - Rate limit: 120/60s per JWT subject (the real per-actor budget);
+//     600/60s per IP for failed credentials only. See
+//     src/lib/api-route-helpers.ts.
 //
 // KNOWN WIDENING (flagged for security review): a collab-audience JWT already
 // meant "may join a collaboration namespace" and, since the canvas board wave,
@@ -75,12 +75,12 @@ import {
   readCollabJsonBody,
 } from '@/lib/api-route-helpers'
 
-// Rate limiting: 600/60s per IP before auth, 120/60s per JWT subject after (see
+// Rate limiting: 120/60s per JWT subject; 600/60s per IP for failed credentials only (see
 // src/lib/api-route-helpers.ts for why one per-IP bucket is wrong for the MCP server).
 // In-process; reset on restart.
 const limits = createRouteRateLimits()
 
-/** Pre-auth flood guard. Exported for unit testing. */
+/** Counts one failed credential against an address. Exported for unit testing. */
 export const checkIpRateLimit = limits.checkIp
 
 /** The per-actor budget, keyed on the JWT subject. Exported for unit testing. */

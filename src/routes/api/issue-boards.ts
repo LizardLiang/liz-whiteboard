@@ -12,7 +12,7 @@
 //     its project from the stored row; board_list, board_create and a code
 //     lookup by projectId take it from the body, and the role check runs on
 //     that project before a code or title is looked up.
-//   - Rate limit: 600/60s per IP pre-auth, 120/60s per JWT subject post-auth.
+//   - Rate limit: 120/60s per JWT subject; 600/60s per IP for failed credentials only.
 //   - Issues created here carry `source: 'ai'` and the caller's `sourceLabel`.
 //
 // IDENTITY: an issue is addressed by its uuid (`issueId`) or by its code
@@ -39,11 +39,11 @@ import {
   readCollabJsonBody,
 } from '@/lib/api-route-helpers'
 
-// Rate limiting: 600/60s per IP before auth, 120/60s per JWT subject after (see
+// Rate limiting: 120/60s per JWT subject; 600/60s per IP for failed credentials only (see
 // src/lib/api-route-helpers.ts). In-process; reset on restart.
 const limits = createRouteRateLimits()
 
-/** Pre-auth flood guard. Exported for unit testing. */
+/** Counts one failed credential against an address. Exported for unit testing. */
 export const checkIpRateLimit = limits.checkIp
 
 /** The per-actor budget, keyed on the JWT subject. Exported for unit testing. */

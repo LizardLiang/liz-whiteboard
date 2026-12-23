@@ -504,12 +504,25 @@ describe('/api/table-references pre-auth per-IP flood guard', () => {
     expect(checkIpRateLimit('10.2.0.3')).toBe(true)
   })
 
-  it('returns 429 with Retry-After once the window is exhausted', async () => {
+  it('answers 429 to failed credentials once the window is exhausted, never to a valid one', async () => {
     const { owner, local, source, sourceTable, idCol } = await setup()
     const token = await mintCollabToken(owner.id)
     for (let i = 0; i < 601; i++) checkIpRateLimit('unknown')
 
     const resp = await handleTableReferenceRequest(
+      post({
+        op: 'create',
+        whiteboardId: local.id,
+        sourceWhiteboardId: source.id,
+        sourceTableId: sourceTable.id,
+        sourceColumnIds: [idCol.id],
+      }),
+    )
+
+    expect(resp.status).toBe(429)
+    expect(resp.headers.get('Retry-After')).toBe('60')
+
+    const valid = await handleTableReferenceRequest(
       post(
         {
           op: 'create',
@@ -522,8 +535,7 @@ describe('/api/table-references pre-auth per-IP flood guard', () => {
       ),
     )
 
-    expect(resp.status).toBe(429)
-    expect(resp.headers.get('Retry-After')).toBe('60')
+    expect(valid.status).toBe(200)
   })
 })
 

@@ -17,7 +17,7 @@ import {
   vi,
 } from 'vitest'
 import { jwtVerify } from 'jose'
-import { _resetIpRateLimitForTests, checkIpRateLimit } from './collab-token'
+import { Route, _resetRateLimitsForTests } from './collab-token'
 import { getOAuthConfig } from '@/lib/oauth/config'
 import { _resetKeyPairForTests, getSigningKeyPair } from '@/lib/oauth/keys'
 import { makeUser, resetDb } from '@/test/db-helpers'
@@ -129,7 +129,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   resetDb()
-  _resetIpRateLimitForTests()
+  _resetRateLimitsForTests()
   const user = makeUser()
   testUserId = user.id
 })
@@ -345,42 +345,63 @@ describe('TC-CTK-10: constant-time compare rejects wrong-length secret with 401 
   })
 })
 
-// TC-CTK-11: per-IP rate limiter (WARNING-2)
-// Tests the exported checkIpRateLimit helper directly to verify that it
-// allows RATE_LIMIT_MAX requests in a window and blocks the next one.
+// TC-CTK-11: per-address limiter for failed secrets (WARNING-2)
+// Drives the real route handler. Right secrets are limited per user instead
+// (shared-address-limits.test.ts).
 describe('TC-CTK-11: per-IP rate limiter blocks after threshold (WARNING-2)', () => {
-  it('allows the first 15 requests from the same IP', () => {
+  async function guess(address: string): Promise<number> {
+    const { handlers } = (
+      Route.options as unknown as {
+        server: {
+          handlers: { POST: (ctx: { request: Request }) => Promise<Response> }
+        }
+      }
+    ).server
+    const res = await handlers.POST({
+      request: new Request('http://localhost:3000/api/collab-token', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-liz-peer-ip': address,
+        },
+        body: JSON.stringify({
+          client_id: TEST_CLIENT_ID,
+          client_secret: 'wrong-secret',
+          user_id: testUserId,
+        }),
+      }),
+    })
+    return res.status
+  }
+  const exhaust = async (address: string) => {
+    for (let i = 0; i < 15; i++) await guess(address)
+  }
+
+  it('allows the first 15 requests from the same IP', async () => {
     for (let i = 0; i < 15; i++) {
-      expect(checkIpRateLimit('10.0.0.1')).toBe(true)
+      expect(await guess('10.0.0.1')).toBe(401)
     }
   })
 
-  it('blocks the 16th request from the same IP', () => {
-    for (let i = 0; i < 15; i++) {
-      checkIpRateLimit('10.0.0.2')
-    }
-    expect(checkIpRateLimit('10.0.0.2')).toBe(false)
+  it('blocks the 16th request from the same IP', async () => {
+    await exhaust('10.0.0.2')
+    expect(await guess('10.0.0.2')).toBe(429)
   })
 
-  it('does not block a different IP that has not exceeded its limit', () => {
-    for (let i = 0; i < 15; i++) {
-      checkIpRateLimit('10.0.0.3')
-    }
-    // 10.0.0.3 is over limit; 10.0.0.4 has never been seen
-    expect(checkIpRateLimit('10.0.0.4')).toBe(true)
+  it('does not block a different IP that has not exceeded its limit', async () => {
+    await exhaust('10.0.0.3')
+    expect(await guess('10.0.0.4')).toBe(401)
   })
 
-  it('resets window after RATE_LIMIT_WINDOW_MS has elapsed', () => {
-    // Exhaust limit for an IP
-    for (let i = 0; i < 16; i++) {
-      checkIpRateLimit('10.0.0.5')
+  it('resets window after RATE_LIMIT_WINDOW_MS has elapsed', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      await exhaust('10.0.0.5')
+      expect(await guess('10.0.0.5')).toBe(429)
+      vi.advanceTimersByTime(61_000)
+      expect(await guess('10.0.0.5')).toBe(401)
+    } finally {
+      vi.useRealTimers()
     }
-    expect(checkIpRateLimit('10.0.0.5')).toBe(false)
-
-    // Manually force the window to have started 61 seconds ago
-    // by clearing and re-populating the internal map entry.
-    _resetIpRateLimitForTests()
-    // After reset the IP gets a fresh window
-    expect(checkIpRateLimit('10.0.0.5')).toBe(true)
   })
 })
