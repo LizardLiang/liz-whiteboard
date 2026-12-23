@@ -150,6 +150,16 @@ describe('access tokens', () => {
     expect(versionIn((await pending).accessToken)).toBe(0)
   })
 
+  it('a code grant overtaken by a reset leaves no refresh token that rotates', async () => {
+    const pending = issueTokens(grant(owner), getOAuthConfig())
+    await reset(owner)
+    const { refreshToken } = await pending
+
+    await expect(
+      rotateRefreshToken(refreshToken, 'mcp-claude', getOAuthConfig()),
+    ).resolves.toBeNull()
+  })
+
   it('signed while the password is reset keep the old version (rotation)', async () => {
     const issued = await issueTokens(grant(owner), getOAuthConfig())
     const pending = rotateRefreshToken(

@@ -168,8 +168,8 @@ export async function handleCanvasAssetUpload(
 }
 
 /**
- * The user the upload's bearer token or session cookie names now, or the 401
- * to send. Asked before the body is read and again before the write.
+ * The user the upload's bearer token or session cookie names now, or the
+ * response to send: 401, or 503 when a token could not be checked. Asked before the body is read and again before the write.
  */
 async function uploaderOf(request: Request): Promise<string | Response> {
   const bearer = parseBearer(request)

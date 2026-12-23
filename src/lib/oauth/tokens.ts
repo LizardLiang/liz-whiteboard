@@ -359,7 +359,8 @@ function presentedToken(
  * a new login family for it (the chain row). The caller may choose the family id,
  * so it can record which login a code produced before the row exists, and passes
  * the token version it read when it spent the code (else it is read here, before
- * anything is awaited).
+ * anything is awaited). A password reset since then leaves no row, so the refresh
+ * token returned here rotates into nothing.
  */
 export async function issueTokens(
   params: {
@@ -372,12 +373,13 @@ export async function issueTokens(
   config: OAuthConfig,
   familyId: string = randomUUID(),
 ): Promise<AccessTokenResult> {
+  const tokenVersion = params.tokenVersion ?? tokenVersionOf(params.userId)
   const accessToken = await signAccessToken(
     {
       userId: params.userId,
       scope: params.scope,
       resource: params.resource,
-      tokenVersion: params.tokenVersion ?? tokenVersionOf(params.userId),
+      tokenVersion,
     },
     config,
   )
@@ -387,6 +389,8 @@ export async function issueTokens(
   // client_id carries (the same key /settings/connections revokes by).
   const appKey = appKeyFor(params.clientId)
   transaction(() => {
+    // Read with the insert: the reset deletes the rows that exist when it runs.
+    if (tokenVersionOf(params.userId) !== tokenVersion) return
     db.prepare(
       `
       INSERT INTO "OauthRefreshToken"
