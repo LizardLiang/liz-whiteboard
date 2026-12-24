@@ -50,4 +50,16 @@ test('a server-function request that cannot be read is answered 400', async ({
     headers,
   })
   expect(unknown.status()).toBe(400)
+  // In the form the page's call understands: it rejects with this message.
+  expect(await unknown.text()).toContain('The request could not be read')
+
+  // The same call from a page on another site is refused (src/start.ts).
+  const foreign = await page.request.get(real.url(), {
+    headers: {
+      ...headers,
+      'sec-fetch-site': 'cross-site',
+      origin: 'https://other.example',
+    },
+  })
+  expect(foreign.status()).toBe(403)
 })

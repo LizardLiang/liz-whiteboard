@@ -30,11 +30,19 @@ import { isSameOriginRequest } from '@/lib/net/origins'
 import { processShared } from '@/lib/process-shared'
 
 const LOG_WINDOW_MS = 10 * 60_000
-/** Lines the whole process writes per window, whoever sends the refused requests. */
+/** Lines of one kind the whole process writes per window, whoever sends the requests. */
 const LOG_LINES_PER_WINDOW = 20
 /** Refused keys counted after the budget is spent, so the summary can name repeat offenders. */
 const SUPPRESSED_KEYS_TRACKED = 50
 const SUMMARY_KEYS_NAMED = 5
+
+/** Each kind has its own lines, so that a flood of one cannot hide another. */
+type LogKind =
+  | 'refused addresses'
+  | 'redirects to the issuer'
+  | 'refused logins'
+  | 'refused socket tokens'
+  | 'unreadable requests'
 
 interface RefusalLog {
   /** When each refused address was last logged, so a retrying user fills the log once per window. */
@@ -47,24 +55,29 @@ interface RefusalLog {
 }
 
 // The budget is the process's, and server.prod.ts loads this module twice.
-const state = processShared<RefusalLog>('refusedOriginLog', () => ({
-  logged: new Map(),
-  suppressedKeys: new Map(),
-  windowStart: 0,
-  lines: 0,
-  suppressed: 0,
-}))
+const logs = processShared('refusalLogs', () => new Map<LogKind, RefusalLog>())
+
+function logOf(kind: LogKind): RefusalLog {
+  let log = logs.get(kind)
+  if (!log) {
+    log = {
+      logged: new Map(),
+      suppressedKeys: new Map(),
+      windowStart: 0,
+      lines: 0,
+      suppressed: 0,
+    }
+    logs.set(kind, log)
+  }
+  return log
+}
 
 /** Forget every counter (tests). */
 export function resetRefusalLog(): void {
-  state.logged.clear()
-  state.suppressedKeys.clear()
-  state.windowStart = 0
-  state.lines = 0
-  state.suppressed = 0
+  logs.clear()
 }
 
-function suppressedSummary(): string {
+function suppressedSummary(state: RefusalLog): string {
   const repeated = [...state.suppressedKeys]
     .filter(([, n]) => n > 1)
     .sort((a, b) => b[1] - a[1])
@@ -77,18 +90,22 @@ function suppressedSummary(): string {
 
 /**
  * Write one warning line unless the window already holds a line for this key or
- * `LOG_LINES_PER_WINDOW` lines in all, so a client that sends a fresh junk value
+ * `LOG_LINES_PER_WINDOW` lines of this kind, so a client that sends a fresh junk value
  * per request cannot grow the log without bound. The first line of the next
  * window says how many the line budget dropped (repeats of a key already logged
  * are not counted). The window rolls forward when the clock steps backwards too.
- * Every line in this module shares this budget, because anyone can cause one
- * without signing in, and the summary counts the lines of all kinds.
  */
-function logWithinBudget(key: string, line: string, now: number): void {
+function logWithinBudget(
+  kind: LogKind,
+  key: string,
+  line: string,
+  now: number,
+): void {
+  const state = logOf(kind)
   if (now < state.windowStart || now - state.windowStart >= LOG_WINDOW_MS) {
     if (state.suppressed > 0) {
       console.warn(
-        `[auth] ${state.suppressed} more log lines (refusals, redirects and failed requests) were not logged in the last ${LOG_WINDOW_MS / 60_000} minutes.${suppressedSummary()}`,
+        `[auth] ${state.suppressed} more log lines (${kind}) were not logged in the last ${LOG_WINDOW_MS / 60_000} minutes.${suppressedSummary(state)}`,
       )
     }
     state.logged.clear()
@@ -119,6 +136,7 @@ export function warnRefusedOrigin(
 ): void {
   const key = (origin ?? `(no Origin) Host ${host ?? 'none'}`).slice(0, 200)
   logWithinBudget(
+    'refused addresses',
     key,
     `[auth] Refused ${key} (Host ${host?.slice(0, 200) ?? 'none'}). If this is the address users open, ` +
       'set PUBLIC_ORIGIN (docker stack) or APP_BASE_URL / CLIENT_URL to it; ' +
@@ -135,7 +153,8 @@ export function warnAuthorizeRedirected(
 ): void {
   const shown = host.slice(0, 255)
   logWithinBudget(
-    `/authorize ${shown}`,
+    'redirects to the issuer',
+    shown,
     `[oauth] /authorize reached ${shown}, not the issuer: redirecting to ${target}`,
     now,
   )
@@ -147,7 +166,8 @@ export function warnLoginRateLimited(
   now: number = Date.now(),
 ): void {
   logWithinBudget(
-    `login-limit ${ip}`,
+    'refused logins',
+    ip,
     `[auth] Login refused: IP rate limit reached (ip=${ip})`,
     now,
   )
@@ -159,15 +179,23 @@ function shortError(error: unknown): string {
   return `${error.name}: ${JSON.stringify(error.message.slice(0, 200))}`
 }
 
-/** A socket handshake whose token was refused, once per window for each kind of error. */
+/**
+ * A socket handshake whose token was refused, once per window for each kind of
+ * error, with the cause (a database that cannot be read) where there is one.
+ */
 export function warnRefusedSocketToken(
   error: unknown,
   now: number = Date.now(),
 ): void {
-  const { name, code } = (error ?? {}) as { name?: string; code?: string }
+  const { name, code, cause } = (error ?? {}) as {
+    name?: string
+    code?: string
+    cause?: unknown
+  }
   logWithinBudget(
-    `socket-token ${code ?? name}`,
-    `[collab] JWT auth failed: ${shortError(error)}`,
+    'refused socket tokens',
+    `${code ?? name}`,
+    `[collab] JWT auth failed: ${shortError(error)}${cause instanceof Error ? ` (${shortError(cause)})` : ''}`,
     now,
   )
 }
@@ -178,7 +206,8 @@ export function warnUnreadableServerFn(
   now: number = Date.now(),
 ): void {
   logWithinBudget(
-    'server-fn-unreadable',
+    'unreadable requests',
+    'server-fn',
     `[server-fn] Refused a call whose request could not be read: ${shortError(error)}`,
     now,
   )

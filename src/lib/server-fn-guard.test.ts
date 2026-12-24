@@ -9,6 +9,8 @@ import { resetRefusalLog } from '@/lib/auth/origin-guard'
 import { dropConsoleErrors } from '@/lib/drop-console-errors'
 
 const signal = new AbortController().signal
+/** What the page's call rejects with: an error with a message, answered 400. */
+const UNREADABLE = { message: 'The request could not be read', status: 400 }
 let errors: ReturnType<typeof vi.fn<(...args: Array<unknown>) => void>>
 let warn: ReturnType<typeof vi.fn<(...args: Array<unknown>) => void>>
 
@@ -32,23 +34,68 @@ function frameworkFailure(error: Error): { response: Response } {
 
 describe('guardServerFnRequest', () => {
   it('answers 400 and drops the dump when the request was not decoded', async () => {
-    const answer = await guardServerFnRequest(signal, () =>
-      Promise.resolve(frameworkFailure(new SyntaxError('Unexpected token'))),
-    )
-
-    expect((answer as Response).status).toBe(400)
+    await expect(
+      guardServerFnRequest(signal, () =>
+        Promise.resolve(
+          frameworkFailure(new SyntaxError('Unexpected end of JSON input')),
+        ),
+      ),
+    ).rejects.toMatchObject(UNREADABLE)
     expect(errors).not.toHaveBeenCalled()
     expect(warn).toHaveBeenCalledTimes(1)
   })
 
   it('answers 400 when the framework throws before the function, as for an unknown id', async () => {
-    const answer = await guardServerFnRequest(signal, () =>
-      Promise.reject(new Error('Server function info not found for nope')),
-    )
-
-    expect(answer.status).toBe(400)
+    await expect(
+      guardServerFnRequest(signal, () =>
+        Promise.reject(new Error('Server function info not found for nope')),
+      ),
+    ).rejects.toMatchObject(UNREADABLE)
     expect(errors).not.toHaveBeenCalled()
   })
+
+  // The messages of Bun and Node for `{`, `null`, `5` and a broken form.
+  it.each([
+    new SyntaxError("JSON Parse error: Expected '}'"),
+    new SyntaxError("Expected property name or '}' in JSON at position 1"),
+    new TypeError("null is not an object (evaluating 'source.f')"),
+    new TypeError("Cannot read properties of null (reading 'f')"),
+    new Error('Seroval Error (step: 3)'),
+    new TypeError('FormData parse error missing final boundary'),
+    new TypeError("Can't decode form data from body because of MIME type"),
+    new Error('Payload too large'),
+    new Error('Invariant failed'),
+  ])('counts "$message" as the caller\'s', async (error) => {
+    await expect(
+      guardServerFnRequest(signal, () =>
+        Promise.resolve(frameworkFailure(error)),
+      ),
+    ).rejects.toMatchObject(UNREADABLE)
+    expect(errors).not.toHaveBeenCalled()
+  })
+
+  // R7-2: a fault before the function starts is not the caller's.
+  it.each([
+    Object.assign(new Error("ENOENT: no such file 'formData-x.js'"), {
+      code: 'ENOENT',
+    }),
+    new SyntaxError('Unexpected identifier in board.ts'),
+    new Error('Server function module not resolved for abc'),
+  ])(
+    'leaves the server fault "$message" and its log as they are',
+    async (error) => {
+      const failed = await guardServerFnRequest(signal, () =>
+        Promise.resolve(frameworkFailure(error)),
+      )
+      expect(failed.response.status).toBe(500)
+      await expect(
+        guardServerFnRequest(signal, () => Promise.reject(error)),
+      ).rejects.toBe(error)
+
+      expect(errors.mock.calls).toEqual([[error]])
+      expect(warn).not.toHaveBeenCalled()
+    },
+  )
 
   it('leaves a failure after the function started as it is, log included', async () => {
     const failed = { response: new Response('{}', { status: 500 }) }

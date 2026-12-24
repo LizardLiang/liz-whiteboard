@@ -13,6 +13,7 @@ import {
   warnUnreadableServerFn,
 } from './origin-guard'
 import { originRefusedMessage } from './errors'
+import { TokenCheckUnavailableError } from '@/lib/oauth/token-version'
 
 /** A production deployment that lists app.example (https). */
 const prod = (extra: Record<string, string> = {}) =>
@@ -256,6 +257,27 @@ describe('lines an anonymous caller can cause', () => {
     expect(warn.mock.calls).toEqual([
       ['[auth] Login refused: IP rate limit reached (ip=203.0.113.7)'],
     ])
+  })
+
+  // R7-1: lines anyone can cause do not use up those of another kind.
+  it('still logs a refused login after a flood of junk origins', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    for (let i = 0; i < 50; i++)
+      warnRefusedOrigin(`http://junk-${i}.test`, 'app')
+    warn.mockClear()
+    warnLoginRateLimited('203.0.113.7')
+    warnRefusedSocketToken(new Error('bad token'))
+    warnUnreadableServerFn(new Error('unreadable'))
+    expect(warn).toHaveBeenCalledTimes(3)
+    expect(String(warn.mock.calls[0][0])).toContain('ip=203.0.113.7')
+  })
+
+  it('names why a token could not be checked', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    warnRefusedSocketToken(
+      new TokenCheckUnavailableError(new Error('disk I/O error')),
+    )
+    expect(String(warn.mock.calls[0][0])).toContain('disk I/O error')
   })
 
   it('writes one short line per kind of refused socket token', () => {

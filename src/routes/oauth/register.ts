@@ -313,7 +313,7 @@ export const Route = createFileRoute('/oauth/register')({
         })
 
         console.log(
-          `[oauth/register] Registered DCR client=${client.clientId} name=${clientName ?? '(none)'}`,
+          `[oauth/register] Registered DCR client=${client.clientId} name=${clientName === undefined ? '(none)' : JSON.stringify(clientName)}`,
         )
 
         return new Response(

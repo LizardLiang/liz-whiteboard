@@ -111,6 +111,24 @@ describe('registration is limited per network and bounded by eviction (R20-S2)',
     expect((await register('2001:db8:abce::1')).status).toBe(201)
   })
 
+  // R7-3: the name is the caller's text; it must not start a line of its own.
+  it('logs the client name on one line, whatever it holds', async () => {
+    const req = new Request('http://localhost/oauth/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        redirect_uris: ['http://127.0.0.1:9/cb'],
+        client_name: 'x\n[auth] User logged in: forged',
+      }),
+    })
+    Object.defineProperty(req, 'ip', { value: '203.0.113.99' })
+    expect((await post({ request: req })).status).toBe(201)
+
+    const line = String(vi.mocked(console.log).mock.calls.at(-1)?.[0])
+    expect(line).toContain('User logged in: forged')
+    expect(line).not.toContain('\n')
+  })
+
   it('one IPv4 /24 shares a bucket, and another /24 does not', async () => {
     for (let i = 0; i < NETWORK_REGISTRATION_BURST; i++) {
       expect((await register(`198.51.100.${i + 1}`)).status).toBe(201)
