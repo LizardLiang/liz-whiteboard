@@ -69,6 +69,36 @@ describe('FieldsGrid', () => {
     expect(screen.getByRole('columnheader', { name: '中文名稱' })).toBeTruthy()
   })
 
+  it('leaves out the table-definition columns no field uses, so Comment stays in view', () => {
+    const table = makeTable()
+    const { rerender } = render(
+      <FieldsGrid table={{ ...table, columns: [table.columns[1]] }} />,
+    )
+    const heads = () =>
+      screen.getAllByRole('columnheader').map((h) => h.textContent)
+    expect(heads()).toEqual(['Name', 'Type', 'Key', 'Nullable', 'Comment'])
+    // One used column brings back that column only.
+    rerender(
+      <FieldsGrid
+        table={{
+          ...table,
+          columns: [
+            table.columns[1],
+            { ...table.columns[1], id: 'c3', length: '20' },
+          ],
+        }}
+      />,
+    )
+    expect(heads()).toEqual([
+      'Name',
+      'Type',
+      'Key',
+      'Nullable',
+      'Length',
+      'Comment',
+    ])
+  })
+
   it('shows a muted dash for an empty comment', () => {
     render(<FieldsGrid table={makeTable()} />)
     const comments = screen.getAllByTestId('fields-drawer-comment')

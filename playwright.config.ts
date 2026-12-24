@@ -71,6 +71,8 @@ function slotServer(i: number) {
       VITE_CACHE_DIR: slotViteCacheDir(i),
       // No file watching: a source edit mid-run must not reload pages.
       E2E_FREEZE_SOURCE: '1',
+      // The devtools badge covers buttons in the bottom-right corner.
+      VITE_HIDE_DEVTOOLS: '1',
       // board-render.spec.ts reads the same variable, default included.
       MCP_CLIENT_SECRET:
         process.env.MCP_CLIENT_SECRET ?? 'e2e-mcp-secret-0123456789abcdefgh',
@@ -108,6 +110,9 @@ export default defineConfig({
     '**/canvas-table-coedit.spec.ts',
     '**/mcp-cimd-open.spec.ts',
     '**/issue-realtime-prod.spec.ts',
+    // Needs the production build behind a TLS front (playwright.https.config.ts,
+    // `bun run test:e2e:https`).
+    '**/session-cookie-https.spec.ts',
     // Needs the MCP server binary (playwright.mcp-reset.config.ts).
     '**/password-reset-ends-mcp.spec.ts',
   ],

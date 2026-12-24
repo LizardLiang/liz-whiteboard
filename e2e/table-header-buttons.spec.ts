@@ -88,7 +88,8 @@ async function expectWholeTextVisible(page: Page) {
 
 for (const [label, name] of [
   ['long', 'user_id_with_longer_name'],
-  ['CJK', '使用者識別碼欄位名稱很長很長很長'],
+  // Two characters more pass the 500px table limit with the Windows fonts.
+  ['CJK', '使用者識別碼欄位名稱很長很長'],
 ]) {
   test(`the column editor grows with a ${label} typed name (nothing scrolls inside it)`, async ({
     page,

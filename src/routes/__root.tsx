@@ -190,7 +190,9 @@ function RootHtml({ children }: { children: React.ReactNode }) {
             )}
             <SessionExpiredModal />
             <Toaster />
-            {import.meta.env.DEV && (
+            {/* The e2e servers hide it: its badge covers whatever a page has in
+                that corner, and no production page has it. */}
+            {import.meta.env.DEV && !import.meta.env.VITE_HIDE_DEVTOOLS && (
               <TanStackDevtools
                 config={{
                   position: 'bottom-right',
