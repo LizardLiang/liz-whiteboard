@@ -117,9 +117,11 @@ test.describe('Navigator: create, rename, move, and delete an issue board', () =
     const sidebarFolderRow = sidebar
       .locator('div.group')
       .filter({ hasText: folderName })
-    await sidebarFolderRow.locator('button:not([title])').click({
-      force: true,
-    })
+    // The arrow is enabled once the folder holds the board. The toast above can be the rename's, so
+    // it does not prove that the move is done, and a forced click on a disabled arrow does nothing.
+    const folderArrow = sidebarFolderRow.locator('button:not([title])')
+    await expect(folderArrow).toBeEnabled()
+    await folderArrow.click({ force: true })
 
     const movedBoardLink = sidebar.getByRole('link', {
       name: renamedBoardName,
