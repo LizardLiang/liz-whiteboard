@@ -2,6 +2,10 @@ import { configDefaults, defineConfig } from 'vitest/config'
 import viteReact from '@vitejs/plugin-react'
 import viteTsConfigPaths from 'vite-tsconfig-paths'
 
+// Node 25 and later define their own localStorage, which is undefined without a
+// file and hides the one of jsdom.
+const NO_NODE_STORAGE = '--no-experimental-webstorage'
+
 export default defineConfig({
   plugins: [
     viteTsConfigPaths({
@@ -12,6 +16,9 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     globals: false,
+    execArgv: process.allowedNodeEnvironmentFlags.has(NO_NODE_STORAGE)
+      ? [NO_NODE_STORAGE]
+      : [],
     setupFiles: ['./src/test/setup.ts'],
     // Collect only the project's own unit tests. Playwright specs (e2e/,
     // dogfood-output/) use @playwright/test's `test`/`expect`; build output

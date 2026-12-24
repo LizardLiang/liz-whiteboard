@@ -48,7 +48,11 @@ interface ExportedFunction {
 }
 
 function exportedFunctions(file: string): Array<ExportedFunction> {
-  const text = readFileSync(join(SRC, 'data', file), 'utf8')
+  // A Windows checkout can have CRLF, and the end-of-function search below needs LF.
+  const text = readFileSync(join(SRC, 'data', file), 'utf8').replaceAll(
+    '\r\n',
+    '\n',
+  )
   const found: Array<ExportedFunction> = []
   const start = /^export (?:async )?function (\w+)/gm
   for (const match of text.matchAll(start)) {
@@ -137,7 +141,7 @@ describe('schema change log coverage', () => {
     const direct =
       /\b(?:update|insert)\('(?:DiagramTable|Column|Relationship|Area)'|(?:INSERT INTO|UPDATE|DELETE FROM) "(?:DiagramTable|Column|Relationship|Area)"/
     const offenders = sourceFiles(SRC)
-      .map((file) => relative(SRC, file))
+      .map((file) => relative(SRC, file).replaceAll('\\', '/'))
       .filter(
         (file) =>
           !file.startsWith('data/') &&

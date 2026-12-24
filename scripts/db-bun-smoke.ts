@@ -15,6 +15,19 @@ assert.ok(
 )
 
 const dir = mkdtempSync(join(tmpdir(), 'liz-db-bun-smoke-'))
+
+function removeTempDir() {
+  try {
+    rmSync(dir, { recursive: true, force: true })
+  } catch (error) {
+    // Windows does not delete an open file, and db.ts keeps its database open.
+    // src/db-bun-runtime.test.ts removes the directory after this process ended.
+    const { code } = error as NodeJS.ErrnoException
+    const stillOpen = code === 'EBUSY' || code === 'EPERM'
+    if (process.platform !== 'win32' || !stillOpen) throw error
+  }
+}
+
 process.env.DATABASE_URL = `file:${join(dir, 'smoke.db')}`
 
 try {
@@ -77,5 +90,5 @@ try {
 
   console.log('db-bun-smoke: ok')
 } finally {
-  rmSync(dir, { recursive: true, force: true })
+  removeTempDir()
 }
