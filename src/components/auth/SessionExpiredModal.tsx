@@ -1,10 +1,11 @@
 // src/components/auth/SessionExpiredModal.tsx
 // Modal shown when a session expires (HTTP 401 or WebSocket session_expired event)
 
-import { useRouter } from '@tanstack/react-router'
+import { useRouter, useRouterState } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
 import { useAuthContext } from './AuthContext'
 import { getCurrentUser } from '@/routes/api/auth'
+import { isSignInPath } from '@/lib/safe-redirect'
 import {
   Dialog,
   DialogContent,
@@ -31,6 +32,12 @@ export function SessionExpiredModal() {
   const { sessionExpired, dismissSessionExpired } = useAuthContext()
   const router = useRouter()
   const t = useT()
+  // A 401 can arrive after the user is already on the sign-in page: a query of
+  // the page they left, or a refetch started by logout. The dialog would cover
+  // the form, and its button would make /login the page to return to.
+  const onSignInPage = useRouterState({
+    select: (s) => isSignInPath(s.location.pathname),
+  })
   // Asked once per expiry, before the dialog opens, so a cookie conflict never
   // flashes the "inactivity" text.
   const [verdict, setVerdict] = useState<'pending' | 'expired' | 'conflict'>(
@@ -40,6 +47,10 @@ export function SessionExpiredModal() {
   useEffect(() => {
     if (!sessionExpired) {
       setVerdict('pending')
+      return undefined
+    }
+    if (onSignInPage) {
+      dismissSessionExpired()
       return undefined
     }
     let cancelled = false
@@ -63,12 +74,10 @@ export function SessionExpiredModal() {
         if (result !== 'conflict') return
         dismissSessionExpired()
         // The sign-in page asks the same question and shows the message.
-        if (window.location.pathname !== '/login') {
-          router.navigate({
-            to: '/login',
-            search: { redirect: window.location.pathname },
-          })
-        }
+        router.navigate({
+          to: '/login',
+          search: { redirect: window.location.pathname },
+        })
       },
       () => {
         if (!cancelled) setVerdict('expired')
@@ -77,7 +86,8 @@ export function SessionExpiredModal() {
     return () => {
       cancelled = true
     }
-  }, [sessionExpired, dismissSessionExpired, router])
+  }, [sessionExpired, onSignInPage, dismissSessionExpired, router])
+
   const handleLogin = () => {
     dismissSessionExpired()
     const currentPath =
@@ -90,7 +100,7 @@ export function SessionExpiredModal() {
 
   return (
     <Dialog
-      open={sessionExpired && verdict === 'expired'}
+      open={sessionExpired && !onSignInPage && verdict === 'expired'}
       onOpenChange={(open) => !open && handleLogin()}
     >
       <DialogContent

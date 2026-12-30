@@ -63,9 +63,14 @@ function currentOrigin(): string {
     : PLACEHOLDER_ORIGIN
 }
 
+/** True for the pages a user signs in or signs up on. */
+export function isSignInPath(pathname: string): boolean {
+  return /^\/(login|register)\/*$/.test(pathname)
+}
+
 /**
  * The URL `path` resolves to on this site, or null when it is not a same-origin
- * path. The WHATWG URL parser drops tab, LF and CR, treats `\` as `/` and
+ * path or is a sign-in page (returning there would show the form again). The WHATWG URL parser drops tab, LF and CR, treats `\` as `/` and
  * removes dot segments, so `/\t/evil.example` and `/.//evil.example` would
  * both come out as `//evil.example`: unsafe characters refuse the value, the
  * resolved origin must equal the one resolved against, and a resolved path
@@ -84,6 +89,7 @@ function resolveSameOrigin(path: string): URL | null {
   }
   if (resolved.origin !== origin) return null
   if (resolved.pathname.startsWith('//')) return null
+  if (isSignInPath(resolved.pathname)) return null
   return resolved
 }
 

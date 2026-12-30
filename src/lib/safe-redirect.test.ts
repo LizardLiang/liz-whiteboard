@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   isSafeRedirect,
+  isSignInPath,
   redirectSearchSchema,
   sanitizeRedirect,
   sanitizeRedirectHref,
@@ -155,6 +156,37 @@ describe('sanitizeRedirect', () => {
 
   it('supports a custom fallback', () => {
     expect(sanitizeRedirect('//evil.com', '/dashboard')).toBe('/dashboard')
+  })
+})
+
+describe('a sign-in page is never a return address', () => {
+  it.each([
+    '/login',
+    '/login/',
+    '/login//',
+    '/login?redirect=/x',
+    '/login#h',
+    '/register',
+    '/register/',
+    '/a/../login',
+  ])('refuses %j and falls back to /', (value) => {
+    expect(isSafeRedirect(value)).toBe(false)
+    expect(sanitizeRedirect(value)).toBe('/')
+    expect(sanitizeRedirectHref(value)).toBe(new URL('/', location.origin).href)
+  })
+
+  it.each(['/login-help', '/project/login', '/oauth/register'])(
+    'keeps %j',
+    (value) => {
+      expect(sanitizeRedirect(value)).toBe(value)
+    },
+  )
+
+  it('isSignInPath judges the pathname alone', () => {
+    expect(isSignInPath('/login')).toBe(true)
+    expect(isSignInPath('/register/')).toBe(true)
+    expect(isSignInPath('/')).toBe(false)
+    expect(isSignInPath('/login-help')).toBe(false)
   })
 })
 

@@ -22,12 +22,19 @@ vi.mock('./AuthContext', () => ({
   }),
 }))
 const router = { navigate, invalidate }
+let pathname = '/'
 vi.mock('@tanstack/react-router', () => ({
   useRouter: () => router,
+  useRouterState: ({
+    select,
+  }: {
+    select: (s: { location: { pathname: string } }) => unknown
+  }) => select({ location: { pathname } }),
 }))
 
 beforeEach(() => {
   vi.clearAllMocks()
+  pathname = '/'
 })
 
 describe('SessionExpiredModal: one server call decides', () => {
@@ -50,6 +57,19 @@ describe('SessionExpiredModal: one server call decides', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(getCurrentUser).toHaveBeenCalledTimes(1)
   })
+
+  it.each(['/login', '/register'])(
+    'on %s dismisses the expiry and never opens',
+    (path) => {
+      pathname = path
+      getCurrentUser.mockResolvedValue(null)
+      render(<SessionExpiredModal />)
+      expect(dismiss).toHaveBeenCalled()
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(getCurrentUser).not.toHaveBeenCalled()
+      expect(navigate).not.toHaveBeenCalled()
+    },
+  )
 
   it('recovers when another tab signed in', async () => {
     getCurrentUser.mockResolvedValue({ user: { id: 'u1' } })
