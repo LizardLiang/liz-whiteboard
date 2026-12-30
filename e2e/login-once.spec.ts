@@ -5,11 +5,14 @@
 //
 // Signs in through the real form, so it starts unauthenticated.
 import { expect, test } from '@playwright/test'
-import { E2E_USER, IDS } from './fixtures'
+import { E2E_USER, IDS, markTourSeen } from './fixtures'
 import { signIn } from './helpers'
 import type { BrowserContext, Page, Request } from '@playwright/test'
 
 test.use({ storageState: { cookies: [], origins: [] } })
+
+// The first-visit tour on a whiteboard is a dialog too, and is not under test.
+test.beforeEach(({ context }) => markTourSeen(context))
 
 /** How long no server function may start or finish before the page is settled. */
 const QUIET_MS = 1500
