@@ -169,6 +169,10 @@ describe('a sign-in page is never a return address', () => {
     '/register',
     '/register/',
     '/a/../login',
+    // The router matches these to the sign-in pages too.
+    '/Login',
+    '/REGISTER',
+    '/%6Cogin',
   ])('refuses %j and falls back to /', (value) => {
     expect(isSafeRedirect(value)).toBe(false)
     expect(sanitizeRedirect(value)).toBe('/')

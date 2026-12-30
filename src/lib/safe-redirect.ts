@@ -65,7 +65,7 @@ function currentOrigin(): string {
 
 /** True for the pages a user signs in or signs up on. */
 export function isSignInPath(pathname: string): boolean {
-  return /^\/(login|register)\/*$/.test(pathname)
+  return /^\/(login|register)\/*$/i.test(pathname)
 }
 
 /**
@@ -89,7 +89,8 @@ function resolveSameOrigin(path: string): URL | null {
   }
   if (resolved.origin !== origin) return null
   if (resolved.pathname.startsWith('//')) return null
-  if (isSignInPath(resolved.pathname)) return null
+  // Decoded, as the router reads it. hasUnsafeCharacter proved it decodes.
+  if (isSignInPath(decodeURIComponent(resolved.pathname))) return null
   return resolved
 }
 
